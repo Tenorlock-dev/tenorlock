@@ -1,0 +1,78 @@
+---
+// Status: what has been demonstrated and what is only planned. Claim only demonstrated capabilities
+// (MVP-PLAN §19). Product phases P0 to P8 come from docs/ROADMAP.md (D6, D7). Update with every phase.
+import Base from '../layouts/Base.astro'
+const updated = '2026-12-18'
+type State = 'Works locally' | 'In progress' | 'Planned' | 'Not planned'
+type Row = { item: string, state: State, note: string }
+const today: Row[] = [
+  { item: 'Commitment lab (synthetic)', state: 'Works locally', note: 'Five open obligations, a reserve and exact affordability checks on fictional DEMO units.' },
+  { item: 'Read-only demo API v0.1', state: 'Works locally', note: 'GET /health and GET /api/v1/demo. Runs offline and under Cloudflare’s local emulator.' },
+]
+const phases: Row[] = [
+  { item: 'P0 · Baseline', state: 'Works locally', note: 'Clean install from the lockfile, type check, offline tests and local Cloudflare emulation all pass.' },
+  { item: 'P1 · Make time visible', state: 'Planned', note: 'Due dates and a 1, 7 or 30 day schedule for the synthetic lab.' },
+  { item: 'P2 · Local MCP', state: 'Planned', note: 'Two read-only tools for agents over the same synthetic data as the API, tested with a local client.' },
+  { item: 'P3 · Domain engine', state: 'Planned', note: 'Exact amounts with a scale per asset, obligations, reserves and coverage, in pure tested code.' },
+  { item: 'P4 · Workspaces and safeguards', state: 'Planned', note: 'Isolated operator workspaces, access checks, revocable agent tokens, export and delete. This gate comes before any real data.' },
+  { item: 'P5 · Register and imports', state: 'Planned', note: 'Entering and importing obligations, with previews and history. Synthetic data only until private staging.' },
+  { item: 'P6 · Robinhood Chain Testnet reader', state: 'Planned', note: 'Read-only testnet balances. No signing, no transfers.' },
+  { item: 'P7 · Agent interface and dashboard', state: 'Planned', note: 'Read-only tools for agents and a dashboard for operators, giving the same results.' },
+  { item: 'P8 · Private staging', state: 'Planned', note: 'A private test with a small number of invited operators. This is the MVP finish line.' },
+]
+const site: Row[] = [
+  { item: 'W0 · Site foundations', state: 'Works locally', note: 'A static site served by the same Cloudflare Worker as the demo API.' },
+  { item: 'W1 · Pages and content', state: 'Works locally', note: 'Home, developer notes, this page, legal drafts and llms.txt.' },
+  { item: 'W2 · Lab on the site', state: 'In progress', note: 'The lab and a live check on Home work. The schedule view follows P1.' },
+  { item: 'W3 · Robinhood Chain Testnet panel', state: 'Planned', note: 'One fixed demo address, read-only. Follows P6 and needs the owner’s approval for network calls.' },
+  { item: 'W4 · Interview sign-up', state: 'Planned', note: 'Needs a published privacy policy first.' },
+  { item: 'W5 · Developer surface', state: 'Planned', note: 'The full API contract and MCP connection notes.' },
+  { item: 'W6 · Staging', state: 'Planned', note: 'A private staging copy on Cloudflare.' },
+  { item: 'W7 · Public launch', state: 'Planned', note: 'Until then the domain shows a holding page.' },
+]
+const outOfScope: Row[] = [
+  { item: 'Signing, custody, transfers or payments', state: 'Not planned', note: 'TENORLOCK reads and simulates. It never holds or moves funds.' },
+  { item: 'A token, mainnet use or price data', state: 'Not planned', note: 'Mainnet would need a separate owner decision.' },
+]
+const sections = [
+  { id: 'today', title: 'What works today', rows: today },
+  { id: 'phases', title: 'Product phases', rows: phases },
+  { id: 'website', title: 'Website', rows: site },
+  { id: 'out-of-scope', title: 'Out of scope', rows: outOfScope },
+]
+const cls = (s: State) => s.toLowerCase().replace(/ /g, '-')
+---
+<Base title="Status" description="What TENORLOCK has demonstrated and what is only planned, phase by phase. Updated with each phase.">
+  <h1>Status</h1>
+  <p class="lede">What has been demonstrated, and what is only planned. The prototype runs locally on synthetic data. Nothing on this page describes a live service.</p>
+  <p class="muted">Last updated <time datetime={updated}>{updated}</time>. “Works locally” means shown on a developer machine and Cloudflare’s local emulator, not deployed.</p>
+  {sections.map(s => (
+    <section aria-labelledby={s.id}>
+      <h2 id={s.id}>{s.title}</h2>
+      <ul class="status-list">
+        {s.rows.map(r => (
+          <li data-state={r.state}>
+            <h3>{r.item}</h3>
+            <p class="state-line"><span class="visually-hidden">State: </span><span class:list={['state', cls(r.state)]}>{r.state}</span></p>
+            <p class="note">{r.note}</p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  ))}
+  <p>A contact route arrives with the interview sign-up.</p>
+</Base>
+
+<style>
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap }
+  .status-list { list-style: none; padding: 0; margin: 0 }
+  .status-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-1) var(--s-4); padding: var(--s-3) 0; border-bottom: 1px solid var(--c-rule) }
+  .status-list h3 { margin: 0; font-size: var(--t-base) }
+  .state-line { margin: 0; grid-column: 2; grid-row: 1 }
+  .note { margin: 0; grid-column: 1 / -1; color: var(--c-muted); font-size: var(--t-sm) }
+  .state { display: inline-block; font: var(--t-xs) var(--f-mono); padding: 2px var(--s-2); border-radius: 99px; border: 1px solid var(--c-panel); white-space: nowrap }
+  .works-locally { background: var(--c-lime); color: var(--c-lime-ink) }
+  .in-progress { background: var(--c-warn-bg) }
+  .planned { background: transparent }
+  .not-planned { background: transparent; border-style: dashed }
+</style>

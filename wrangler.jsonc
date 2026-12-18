@@ -1,0 +1,64 @@
+{
+  "name": "tenorlock-lab",
+  "main": "src/worker.ts",
+  "compatibility_date": "2025-10-01",
+  // MCP (/mcp): the Agents SDK stateless handler imports node:async_hooks. nodejs_als enables only that module.
+  "compatibility_flags": ["nodejs_als"],
+  "workers_dev": false,
+  "preview_urls": false,
+  // The public site is built by Astro into dist/ (decision D3). Wrangler runs the build before dev and deploy.
+  "build": {"command": "npm run build", "watch_dir": "site"},
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page",
+    "html_handling": "drop-trailing-slash",
+    // Dynamic routes always reach the Worker, never the 404 page.
+    "run_worker_first": ["/api/*", "/health", "/mcp"]
+  },
+  // Top level = local only (`wrangler dev`, tests). The all-zero ID is a local placeholder.
+  "d1_databases": [{
+    "binding":"DB",
+    "database_name":"tenorlock-lab",
+    "database_id":"00000000-0000-0000-0000-000000000000",
+    "migrations_dir":"migrations"
+  }],
+  // Remote environments (owner decision D10). Never run a bare `wrangler deploy`: always pass --env.
+  // assets and build are inherited; d1_databases and vars are not, so each env declares its own.
+  "env": {
+    // Development site. The owner allows deploys here without asking each time.
+    // D11: no search engine or bot may read dev. A dev-only guard runs first on every request
+    // (robots.txt disallow, 403 for bots, X-Robots-Tag everywhere). main and local never use it.
+    "dev": {
+      "name": "tenorlock-public-dev",
+      "main": "site/worker/dev-guard.ts",
+      "workers_dev": true,
+      "preview_urls": false,
+      "assets": {
+        "directory": "./dist",
+        "binding": "ASSETS",
+        "not_found_handling": "404-page",
+        "html_handling": "drop-trailing-slash",
+        "run_worker_first": true
+      },
+      "d1_databases": [{
+        "binding":"DB",
+        "database_name":"tenorlock-lab-dev",
+        "database_id":"0147f845-bb9f-4392-9cb4-3120580fad8c",
+        "migrations_dir":"migrations"
+      }]
+    },
+    // Production site. Every deploy needs the owner's explicit permission. The owner attaches tenorlock.com
+    // to this Worker when ready (moving it from tenorlock-soon). workers_dev lets the owner check it first.
+    "main": {
+      "name": "tenorlock-public-main",
+      "workers_dev": true,
+      "preview_urls": false,
+      "d1_databases": [{
+        "binding":"DB",
+        "database_name":"tenorlock-lab-main",
+        "database_id":"05a23682-1455-4715-91b5-62d1f8950fe0",
+        "migrations_dir":"migrations"
+      }]
+    }
+  }
+}

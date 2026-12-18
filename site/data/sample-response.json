@@ -1,0 +1,40 @@
+{
+  "mode": "demo",
+  "asset": "DEMO",
+  "decimals": 6,
+  "obligations": [
+    {
+      "id": "01",
+      "label": "Compute reservation",
+      "amount": "250000000"
+    },
+    {
+      "id": "02",
+      "label": "Inference credits",
+      "amount": "150000000"
+    },
+    {
+      "id": "03",
+      "label": "Research agreement",
+      "amount": "100000000"
+    },
+    {
+      "id": "04",
+      "label": "API renewals",
+      "amount": "80000000"
+    },
+    {
+      "id": "05",
+      "label": "Milestone payable",
+      "amount": "120000000"
+    }
+  ],
+  "balance": "1000000000",
+  "reserve": "150000000",
+  "proposal": "200000000",
+  "committed": "700000000",
+  "available": "150000000",
+  "after": "-50000000",
+  "shortfall": "50000000",
+  "fits": false
+}

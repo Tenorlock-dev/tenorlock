@@ -1,0 +1,80 @@
+---
+// Home. Copy starts from the approved narration (decision D4, WEBSITE-PLAN.md section 1) and follows
+// "Brand and claims": prototype language, synthetic figures, no partnership or solvency claims.
+import Base from '../layouts/Base.astro'
+import Card from '../components/Card.astro'
+import NumberRow from '../components/NumberRow.astro'
+import Callout from '../components/Callout.astro'
+import { example as x } from '../data/example'
+import { formatUnits } from '../lib/format'
+const questions = [
+  { q: 'What does it own?', a: 'The funds it holds right now: a balance any chain reader can see.' },
+  { q: 'What does it owe?', a: 'Invoices, renewals and usage bills that are due but not yet paid.' },
+  { q: 'What has it promised?', a: 'Payments its operator agreed to make later: reservations, milestones, work by other agents.' },
+  { q: 'What can it still afford?', a: 'What is left once those promises and a safety reserve are set aside.' },
+]
+---
+<Base title="TENORLOCK" description="The commitment layer for the agent economy. A wallet balance only tells half the story: TENORLOCK is building a way for agents and their operators to see what they own, owe and have promised before they commit to more.">
+  <p class="label tagline">The commitment layer for the agent economy</p>
+  <h1>A wallet balance only tells half the story.</h1>
+  <p class="lede">AI agents already spend money for the people who run them. They pay for APIs and compute, hire other agents and agree to pay later. Every one of those promises is money already spoken for, and most of it never shows up in a wallet balance.</p>
+  <p class="lede">TENORLOCK is building a way for agents, and their operators, to see what they own, what they owe, what they have promised and what they can still afford, before they commit to more.</p>
+  <div class="actions">
+    <a class="button button-primary" href="/lab">Try the commitment lab</a>
+    <a class="button button-secondary" href="/developers">Read the developer notes</a>
+  </div>
+
+  <h2>Four questions before the next payment</h2>
+  <ul class="grid questions">
+    {questions.map(({ q, a }) => <li><h3>{q}</h3><p>{a}</p></li>)}
+  </ul>
+  <p>A balance answers the first question. The other three live in contracts, invoices and arrangements operators make on their agents' behalf, which a chain reader alone cannot see. The TENORLOCK prototype keeps them in one register and does the arithmetic exactly, down to the smallest unit.</p>
+
+  <h2>Try it, in synthetic DEMO units</h2>
+  <div data-lab-card>
+    <Card tone="panel" title="One fictional agent wallet" headingLevel={3}>
+      <dl class="numbers">
+        <NumberRow label="Wallet balance" atomic={x.balance} scale={x.decimals} unit={x.asset} field="balance" />
+        <NumberRow label={`Open obligations (${x.obligations})`} atomic={x.committed} scale={x.decimals} unit={x.asset} field="committed" />
+        <NumberRow label="Safety reserve" atomic={x.reserve} scale={x.decimals} unit={x.asset} field="reserve" />
+        <NumberRow label="Available to commit" atomic={x.available} scale={x.decimals} unit={x.asset} field="available" emphasis />
+      </dl>
+      <form class="check" hidden>
+        <label for="card-amount">New expense in DEMO</label>
+        <input id="card-amount" name="amount" inputmode="decimal" autocomplete="off" required maxlength="37" value={formatUnits(x.proposal, x.decimals).replace(/,/g, '')}>
+        <button class="button button-primary">Check</button>
+      </form>
+      <output class="verdict" aria-live="polite">A new expense of {formatUnits(x.proposal, x.decimals)} {x.asset} would leave this wallet short by {formatUnits(x.shortfall, x.decimals)} {x.asset}, even though the balance shows {formatUnits(x.balance, x.decimals)}.</output>
+      <p><a href="/lab">Open the full lab to see every obligation</a></p>
+    </Card>
+  </div>
+
+  <h2>Built for Robinhood Chain</h2>
+  <p>TENORLOCK is being built for Robinhood Chain, an Ethereum layer 2. The plan is a read-only view: an on-chain balance shown next to the commitments the chain cannot see. The design does not sign transactions, hold funds or move money.</p>
+  <p>Today the lab runs on synthetic data only. A read-only reader for Robinhood Chain Testnet is planned. Network details are on the <a href="/developers#robinhood-chain">developer page</a>.</p>
+
+  <Callout label="Where this stands">
+    <p>This is an early prototype with synthetic data. It does not hold, verify or guarantee anyone's funds. The <a href="/status">status page</a> lists what is built and what is only planned.</p>
+  </Callout>
+</Base>
+
+<script>
+  import { mount } from '../scripts/lab-card.ts'
+  mount(document.querySelector('[data-lab-card]'))
+</script>
+
+<style>
+  .tagline { margin: var(--s-7) 0 0; color: var(--c-muted) }
+  .tagline + h1 { margin-top: var(--s-3) }
+  .questions { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)) }
+  .questions li { background: var(--c-surface); border: 1px solid var(--c-rule); border-radius: var(--radius-sm); padding: var(--s-4) }
+  .questions h3 { margin: 0 0 var(--s-2); font: normal var(--t-lg)/1.3 var(--f-serif) }
+  .questions p { margin: 0; font-size: var(--t-sm) }
+  .numbers { margin: 0 0 var(--s-4) }
+  .check { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); margin: var(--s-4) 0 }
+  .check[hidden] { display: none }
+  .check label { flex: 1 1 10em }
+  .check input { width: 10em; padding: var(--s-3); font: inherit; border-radius: var(--radius-sm); border: 1px solid #728d83 }
+  .check button { cursor: pointer; font: inherit; font-weight: bold }
+  .verdict { display: block; font-weight: bold; margin: 0 0 var(--s-4); min-height: 1.5em }
+</style>

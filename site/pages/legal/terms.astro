@@ -1,0 +1,31 @@
+---
+// DRAFT. Not reviewed by a lawyer. The operator, governing law and contact must be added before launch (W7).
+import Base from '../../layouts/Base.astro'
+import Callout from '../../components/Callout.astro'
+const updated = '2026-12-18'
+---
+<Base title="Terms" description="Draft terms of use for the TENORLOCK prototype website.">
+  <h1>Terms of use</h1>
+  <Callout kind="caution" label="Draft">
+    <p>These terms are a draft and have not been reviewed by a lawyer. The operator’s details and governing law will be added before the site launches.</p>
+  </Callout>
+  <p class="muted">Last updated <time datetime={updated}>{updated}</time>.</p>
+
+  <h2>A prototype on synthetic data</h2>
+  <p>TENORLOCK is an early experiment. The lab, the API and every figure on this site use fictional DEMO units. Nothing here holds funds, moves money, signs transactions or connects to a wallet.</p>
+
+  <h2>No advice and no guarantee</h2>
+  <p>Results from the lab and the API are illustrations. They are not financial, legal or investment advice. They do not verify that anyone can pay, and they do not reserve or guarantee funds. Do not rely on them for real decisions.</p>
+
+  <h2>Fair use of the API</h2>
+  <p>You may call the public demo API for testing and evaluation. Do not send real account data, credentials or private agreements to it, and do not try to overload or disrupt the service. We may limit or stop access at any time.</p>
+
+  <h2>Provided as is</h2>
+  <p>The site and the API are provided as is, without warranties of any kind, to the extent the law allows. They may change, break or be withdrawn without notice.</p>
+
+  <h2>Robinhood Chain</h2>
+  <p>TENORLOCK is independent and not affiliated with or endorsed by Robinhood. Robinhood Chain is referred to only to describe the network TENORLOCK is being built for.</p>
+
+  <h2>Changes</h2>
+  <p>We will update these terms as the prototype changes and show the date of the latest version above.</p>
+</Base>

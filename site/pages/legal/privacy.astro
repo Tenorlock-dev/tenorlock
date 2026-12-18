@@ -1,0 +1,35 @@
+---
+// DRAFT. Not reviewed by a lawyer. The operator's legal name, address, jurisdiction and contact
+// must be added and the text reviewed before W4 (forms) and W7 (launch).
+import Base from '../../layouts/Base.astro'
+import Callout from '../../components/Callout.astro'
+const updated = '2026-12-18'
+---
+<Base title="Privacy" description="Draft privacy notice for the TENORLOCK prototype website.">
+  <h1>Privacy</h1>
+  <Callout kind="caution" label="Draft">
+    <p>This notice is a draft and has not been reviewed by a lawyer. Operator details and a contact address will be added before the site launches.</p>
+  </Callout>
+  <p class="muted">Last updated <time datetime={updated}>{updated}</time>.</p>
+
+  <h2>What this site collects today</h2>
+  <ul>
+    <li><strong>No accounts, no forms and no cookies.</strong> You can use every page and the lab without giving us anything about yourself.</li>
+    <li><strong>Amounts you type into the lab.</strong> The lab sends the number to our server to compute a result on synthetic data. We do not store it.</li>
+    <li><strong>Technical request data.</strong> The site runs on Cloudflare. To deliver pages and protect the service, Cloudflare processes data such as your IP address, browser type and the page requested. See <a href="https://www.cloudflare.com/privacypolicy/" rel="noopener">Cloudflare’s privacy policy</a>.</li>
+  </ul>
+
+  <h2>What we never ask for</h2>
+  <p>Do not send us passwords, API keys, wallet seed phrases, private keys or confidential agreements. The site has no place to enter them, and future forms will say so too.</p>
+
+  <h2>Planned changes</h2>
+  <p>Before any of the following goes live, this notice will be updated to describe it:</p>
+  <ul>
+    <li>Cookieless visitor statistics (Cloudflare Web Analytics).</li>
+    <li>A sign-up form for operator interviews, with a stated retention period and a way to ask for deletion.</li>
+    <li>A read-only panel that shows public Robinhood Chain Testnet data for one fixed demo address.</li>
+  </ul>
+
+  <h2>Your rights</h2>
+  <p>Depending on where you live, you may have rights to access, correct or delete personal data. A contact address for requests will be published here before launch.</p>
+</Base>

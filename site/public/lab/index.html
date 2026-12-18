@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TENORLOCK · Commitment lab</title>
+<meta name="description" content="Try a new expense against a fictional agent wallet with five open obligations. Synthetic DEMO units only.">
+<meta name="robots" content="noindex">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+*{box-sizing:border-box}body{font:16px/1.5 system-ui;color:#183836;background:#f4f5ef;margin:0}
+main{max-width:840px;margin:auto;padding:5vh 5%}header,li,form{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{letter-spacing:.14em;font: bold 14px monospace;border-bottom:1px solid #b2c8bf;padding-bottom:20px}
+small{font:13px monospace;letter-spacing:0}h1{font:normal clamp(32px,6vw,52px)/1.12 Georgia;margin:44px 0 16px}
+ul{padding:0}li{padding:8px 0;border-bottom:1px solid #d4dcd5;font-variant-numeric:tabular-nums}
+section{background:#113c39;color:#fff;border-radius:16px;padding:26px;margin:28px 0}
+section li{border-color:#365654}section li:last-child{color:#c7f2a1;border:0;font-size:21px}
+form{flex-wrap:wrap}input,button,select{padding:12px;font:inherit;border-radius:7px;border:1px solid #728d83}
+select{background:#fff;color:#183836;margin-left:8px}h3{font-size:16px;margin:22px 0 0}time{white-space:nowrap}#schedule li:nth-last-child(-n+2){font-weight:bold}
+input{width:10em}button{background:#c7f2a1;cursor:pointer;color:#143831;font-weight:bold}
+output{display:block;padding:18px 0;font-weight:bold}footer{font-size:14px;color:#516963}
+header a{color:inherit;text-decoration:none}nav{display:flex;flex-wrap:wrap;gap:4px 16px;font:normal 14px system-ui;letter-spacing:0}nav a{padding:8px 0}nav a:hover{text-decoration:underline}@media(max-width:400px){nav{column-gap:12px}}footer a{color:#183836}
+</style>
+<main>
+<header><a href="/">TENORLOCK</a> <nav aria-label="Main"><a href="/">Home</a><a href="/developers">Developers</a><a href="/status">Status</a></nav></header>
+<p><small>01 / SYNTHETIC DEMO</small></p>
+<h1>How much can your agent commit?</h1>
+<p>Try a new expense against a wallet with five outstanding obligations. All amounts are in fictional DEMO units.</p>
+<section><ul id="summary"></ul>
+<form><label for="amount">Proposed expense</label>
+<input id="amount" inputmode="decimal" required maxlength="37" value="200">
+<button>Check amount</button></form>
+<output aria-live="polite"></output></section>
+<h2>Outstanding obligations</h2><ul id="items"></ul>
+<h2 id="due-title">When they fall due</h2>
+<p><label for="days">Window</label><select id="days"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option></select></p>
+<p id="schedule-note" aria-live="polite"></p>
+<ul id="schedule" aria-labelledby="due-title"></ul>
+<div id="groups"></div>
+<footer><p>Only the commitments listed here count toward the total. This simulation never reserves or transfers funds.</p>
+<p>TENORLOCK is independent and not affiliated with or endorsed by Robinhood.</p>
+<p><a href="/legal/privacy">Privacy</a> · <a href="/legal/terms">Terms</a></p></footer>
+</main>
+<script>
+const $ = s => document.querySelector(s)
+function format(value){
+  const n=BigInt(value), digits=(n<0n?-n:n).toString().padStart(7,'0')
+  return (n<0n?'−':'')+BigInt(digits.slice(0,-6)).toLocaleString('en-US')+'.'+digits.slice(-6).replace(/0+$/,'').padEnd(2,'0')
+}
+function row(label,amount){
+  const li=document.createElement('li'), b=document.createElement('b')
+  b.textContent=format(amount)
+  li.append(label,b)
+  return li
+}
+let revision=0
+$('#amount').oninput=()=>{revision++;$('output').textContent=''}
+async function check(){
+  const current=++revision
+  const value=$('#amount').value.trim()
+  const out=$('output')
+  if(!/^[0-9]{1,30}(\.[0-9]{1,6})?$/.test(value)){
+    out.textContent='Enter a positive number with up to six decimal places.';return
+  }
+  const [whole,fraction='']=value.split('.')
+  const atomic=BigInt(whole+fraction.padEnd(6,'0'))
+  if(!atomic){out.textContent='Enter an amount above zero.';return}
+  out.textContent='Checking…'
+  try{
+    const r=await fetch('/api/v1/demo?proposal='+atomic)
+    if(!r.ok) throw Error()
+    const data=await r.json()
+    if(current!==revision)return
+    $('#summary').replaceChildren(row('Wallet balance',data.balance),row('Open obligations',data.committed),row('Safety reserve',data.reserve),row('Available',data.available))
+    $('#items').replaceChildren(...data.obligations.map(x=>row(x.label,x.amount)))
+    out.textContent=data.fits?'Fits this snapshot. Remaining balance '+format(data.after)+' DEMO.':'Short by '+format(data.shortfall)+' DEMO.'
+  }catch{if(current===revision)out.textContent='Snapshot unavailable. Try again.'}
+}
+$('form').onsubmit=e=>{e.preventDefault();check()}
+const day=iso=>iso.slice(0,10)
+const GROUPS=[
+  ['overdue',d=>'Overdue (due before '+day(d.asOf)+')'],
+  ['dueWithinWindow',d=>'Due '+day(d.asOf)+' to '+day(d.cutoff)+', both days included'],
+  ['dueLater',d=>'Due after '+day(d.cutoff)]
+]
+let scheduleRevision=0
+function clearSchedule(message){
+  $('#schedule').replaceChildren();$('#groups').replaceChildren();$('#schedule-note').textContent=message
+}
+async function loadSchedule(){
+  const current=++scheduleRevision
+  $('#schedule-note').textContent='Loading schedule…'
+  try{
+    const r=await fetch('/api/v1/demo/schedule?days='+encodeURIComponent($('#days').value))
+    const data=await r.json()
+    if(current!==scheduleRevision)return
+    if(!r.ok){
+      clearSchedule(data.error==='schedule_incomplete'?'Schedule incomplete: some open obligations have no due date, so no window is shown.':'Schedule unavailable. Try again.')
+      return
+    }
+    $('#schedule').replaceChildren(
+      row('Overdue',data.overdue),row('Due within '+data.days+(data.days===1?' day':' days'),data.dueWithinWindow),
+      row('Due later',data.dueLater),row('Total open obligations',data.committed),
+      row('Available after all commitments and reserve',data.unallocatedAfterAll))
+    $('#groups').replaceChildren(...GROUPS.flatMap(([key,title])=>{
+      const h=document.createElement('h3'), list=document.createElement('ul')
+      h.textContent=title(data)
+      const items=data.obligations.filter(x=>x.group===key).map(x=>{
+        const label=document.createElement('span'), due=document.createElement('time')
+        due.dateTime=x.dueAt;due.textContent=day(x.dueAt)
+        label.append(x.label+' · due ',due)
+        return row(label,x.amount)
+      })
+      if(items.length)list.replaceChildren(...items)
+      else{const none=document.createElement('li');none.textContent='None';list.replaceChildren(none)}
+      return [h,list]
+    }))
+    $('#schedule-note').textContent='As of '+day(data.asOf)+' UTC, a fixed synthetic date. Overdue amounts still count in full. No future income is assumed.'
+  }catch{if(current===scheduleRevision)clearSchedule('Schedule unavailable. Try again.')}
+}
+$('#days').onchange=loadSchedule
+Promise.all([check(),loadSchedule()])
+</script></html>

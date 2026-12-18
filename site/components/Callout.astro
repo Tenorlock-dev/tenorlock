@@ -1,0 +1,17 @@
+---
+// A short boxed note. kind="note" for context, kind="caution" for limits and drafts.
+// The label text carries the meaning, so colour is never the only signal.
+interface Props { kind?: 'note' | 'caution', label?: string }
+const { kind = 'note', label = kind === 'caution' ? 'Caution' : 'Note' } = Astro.props
+---
+<aside class:list={['callout', kind]} aria-label={label}>
+  <p class="label">{label}</p>
+  <slot />
+</aside>
+
+<style>
+  .callout { border-left: 4px solid var(--c-panel); background: var(--c-note-bg); padding: var(--s-4) var(--s-5); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; margin: var(--s-5) 0 }
+  .callout :global(> :last-child) { margin-bottom: 0 }
+  .caution { border-left-color: var(--c-warn-line); background: var(--c-warn-bg) }
+  .label { margin: 0 0 var(--s-2); font-weight: bold }
+</style>

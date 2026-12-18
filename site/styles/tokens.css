@@ -1,0 +1,45 @@
+/* TENORLOCK design tokens. Extends the lab's visual language: deep green panels, lime highlight,
+   serif headlines, monospace labels. System fonts only: no web-font requests. */
+:root {
+  /* Colour */
+  --c-ink: #183836;          /* body text on paper */
+  --c-paper: #f4f5ef;        /* page background */
+  --c-surface: #ffffff;      /* light card */
+  --c-panel: #113c39;        /* deep green panel */
+  --c-panel-ink: #ffffff;    /* text on panel */
+  --c-panel-line: #365654;   /* rules inside panel */
+  --c-lime: #c7f2a1;         /* highlight, primary button */
+  --c-lime-ink: #143831;     /* text on lime */
+  --c-muted: #4d645e;        /* secondary text on paper */
+  --c-rule: #d4dcd5;         /* light rule */
+  --c-rule-strong: #b2c8bf;  /* header rule */
+  --c-link: #0f5a4f;
+  --c-focus: #0b6bcb;        /* focus ring, distinct from brand greens */
+  --c-note-bg: #e8efe3;
+  --c-warn-bg: #fbf1d9;
+  --c-warn-line: #a3781b;
+
+  /* Type */
+  --f-serif: Georgia, 'Times New Roman', serif;
+  --f-sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --f-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --t-xs: 13px;
+  --t-sm: 14px;
+  --t-base: 16px;
+  --t-lg: 19px;
+  --t-xl: clamp(22px, 3.4vw, 28px);
+  --t-hero: clamp(32px, 6vw, 52px);
+
+  /* Spacing and shape */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+  --s-8: 72px;
+  --radius: 16px;
+  --radius-sm: 7px;
+  --measure: 840px;
+}

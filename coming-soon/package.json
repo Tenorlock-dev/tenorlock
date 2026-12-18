@@ -1,0 +1,13 @@
+{
+  "name": "tenorlock-soon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=24.12"},
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "dev": "wrangler dev --local --port 8790",
+    "check:deploy": "wrangler deploy --dry-run"
+  },
+  "devDependencies": {"wrangler": "^4.176.0"}
+}

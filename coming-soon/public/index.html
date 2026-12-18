@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TENORLOCK · Coming soon</title>
+<meta name="description" content="A wallet balance only tells half the story. TENORLOCK is building the commitment layer for the agent economy.">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#03262a">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/site.css">
+<script src="/assets/demo.js" defer></script>
+</head>
+<body>
+<header>
+<span class="brand"><svg viewBox="0 0 96 96" aria-hidden="true"><rect width="96" height="96" rx="24" fill="#05353B"/><path d="M34.5 37.5V30a13.5 13.5 0 0 1 27 0v7.5" stroke="#9CC1C3" stroke-width="4.8" fill="none" stroke-linecap="round"/><path d="M24 39h48M48 39v22.5" stroke="#D6F05A" stroke-width="7.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/><circle cx="48" cy="73.5" r="5.7" fill="#FFFFFF"/></svg>TENORLOCK</span>
+<span class="status"><i aria-hidden="true"></i>In development<span> · prototype</span></span>
+</header>
+
+<main>
+<section class="hero">
+<svg class="mark" viewBox="0 0 96 96" role="img" aria-label="TENORLOCK mark: a T built from a lock">
+<rect width="96" height="96" rx="24" fill="#05353B" stroke="rgb(156 193 195 / 0.25)"/>
+<path class="shackle" d="M34.5 37.5V30a13.5 13.5 0 0 1 27 0v7.5" stroke="#9CC1C3" stroke-width="4.8" fill="none" stroke-linecap="round"/>
+<path d="M24 39h48M48 39v22.5" stroke="#D6F05A" stroke-width="7.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<circle class="keyhole" cx="48" cy="73.5" r="5.7" fill="#FFFFFF"/>
+</svg>
+
+<p class="eyebrow">Coming soon</p>
+<h1>TENORLOCK</h1>
+<p class="lead">A wallet balance only tells half the story.</p>
+<p class="tagline">The commitment layer for the agent economy</p>
+<p class="sub">AI agents already spend money for the people who run them: they buy compute, hire other agents and agree to pay later. TENORLOCK is building a way for agents, and their operators, to see what they can still afford.</p>
+<a class="button" href="#example">Try the example</a>
+</section>
+
+<section class="section" id="example" aria-labelledby="example-title">
+<p class="kicker">Illustrative example</p>
+<h2 id="example-title">Your agent has $1,000. Can it spend $200?</h2>
+<p class="intro">The balance says yes. Here is what the balance does not show.</p>
+
+<div class="example">
+<div class="panel">
+<table class="ledger">
+<caption>One fictional agent wallet</caption>
+<tbody>
+<tr class="balance"><th scope="row">Wallet balance</th><td>$1,000.00</td></tr>
+<tr><th scope="row"><span class="sw owes" aria-hidden="true"></span>Unpaid invoices</th><td>−$250.00</td></tr>
+<tr><th scope="row"><span class="sw promised" aria-hidden="true"></span>Reserved compute</th><td>−$300.00</td></tr>
+<tr><th scope="row"><span class="sw promised" aria-hidden="true"></span>Work hired from other agents</th><td>−$150.00</td></tr>
+<tr><th scope="row"><span class="sw reserve" aria-hidden="true"></span>Safety reserve</th><td>−$150.00</td></tr>
+<tr class="available"><th scope="row"><span class="sw available" aria-hidden="true"></span>Available to commit</th><td>$150.00</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="panel" id="check" data-balance="$1,000.00" data-available="$150.00" data-deductions="250.00 300.00 150.00 150.00">
+<p class="kicker">Where the $1,000 goes</p>
+<div class="bar" role="img" aria-label="Of $1,000: $250 owed now, $450 promised for later, $150 safety reserve, $150 available to commit">
+<span class="owes"></span><span class="promised"></span><span class="reserve"></span><span class="available"></span>
+</div>
+<div class="bar-label" aria-hidden="true"><span>Owed $250 · Promised $450 · Reserve $150</span><span>Free $150</span></div>
+
+<div class="controls" data-controls hidden>
+<label for="amount">Try another amount</label>
+<div class="field"><span aria-hidden="true">$</span><input id="amount" inputmode="decimal" autocomplete="off" spellcheck="false" maxlength="16" value="200" aria-describedby="example-note"></div>
+<div class="presets" role="group" aria-label="Example amounts">
+<button type="button" data-amount="50">$50</button>
+<button type="button" data-amount="100">$100</button>
+<button type="button" data-amount="150">$150</button>
+<button type="button" data-amount="200">$200</button>
+<button type="button" data-amount="500">$500</button>
+</div>
+</div>
+
+<div class="result" data-result data-state="short" aria-live="polite">
+<p class="proposed" data-proposed>Proposed expense: $200.00</p>
+<p class="verdict" data-verdict><b>Short by $50.00.</b> The balance says yes. The commitments say no.</p>
+</div>
+<p class="note" id="example-note">Illustrative example with synthetic figures. Nothing here reads, holds or moves real funds.</p>
+</div>
+</div>
+</section>
+
+<section class="section" aria-labelledby="why-title">
+<p class="kicker">Why it matters</p>
+<h2 id="why-title">Agents already act with money for the people who run them.</h2>
+<ul class="uses">
+<li><span>01</span>They buy compute.</li>
+<li><span>02</span>They pay for APIs.</li>
+<li><span>03</span>They hire other agents.</li>
+<li><span>04</span>They agree to pay later.</li>
+</ul>
+<p class="punch"><b>Every commitment changes what an agent can afford next.</b> TENORLOCK is building the commitment layer behind those decisions.</p>
+</section>
+
+<section class="section" aria-labelledby="agents-title">
+<p class="kicker">Agent interface</p>
+<h2 id="agents-title">Built for agents. Visible to operators.</h2>
+<div class="chat">
+<p class="msg agent"><span class="who">Agent</span>Can I hire another research agent for $200?</p>
+<p class="msg reply"><span class="who">TENORLOCK</span>Your wallet holds $1,000.00. Unpaid invoices, existing commitments and the safety reserve already take $850.00, so $150.00 is free. Hiring for $200.00 would leave you $50.00 short.</p>
+</div>
+<p class="note">Illustrative exchange with synthetic figures. TENORLOCK does not answer agents yet.</p>
+<ul class="chips" aria-label="Development status">
+<li>Commitment lab <b>· Prototype</b></li>
+<li>REST API <b>· Prototype</b></li>
+<li class="planned">MCP tools <b>· Planned</b></li>
+</ul>
+</section>
+
+<section class="section chain">
+<p><b>Built for Robinhood Chain.</b> The design is read-only: TENORLOCK will not sign transactions, hold funds or move money. Today it runs on synthetic data only.</p>
+</section>
+</main>
+
+<footer>
+<span>© 2026 TENORLOCK</span>
+<p>TENORLOCK has no token and no token sale. Any token using the TENORLOCK name is not ours.</p>
+<p class="disclaimer">TENORLOCK is independent and not affiliated with or endorsed by Robinhood.</p>
+</footer>
+</body>
+</html>

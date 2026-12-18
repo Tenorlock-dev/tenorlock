@@ -1,0 +1,20 @@
+---
+// A content card. tone="panel" is the lab's deep green panel; tone="light" is a white card.
+interface Props { tone?: 'panel' | 'light', title?: string, headingLevel?: 2 | 3, label?: string }
+const { tone = 'light', title, headingLevel = 3, label } = Astro.props
+const H = headingLevel === 2 ? 'h2' : 'h3'
+const id = title ? 'card-' + title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') : undefined
+---
+<section class:list={['card', tone]} aria-labelledby={id} aria-label={title ? undefined : label}>
+  {title && <H class="card-title" id={id}>{title}</H>}
+  <slot />
+</section>
+
+<style>
+  .card { border-radius: var(--radius); padding: var(--s-5); margin: var(--s-5) 0 }
+  .card :global(> :last-child) { margin-bottom: 0 }
+  .light { background: var(--c-surface); border: 1px solid var(--c-rule) }
+  .panel { background: var(--c-panel); color: var(--c-panel-ink) }
+  .panel :global(a) { color: var(--c-lime) }
+  .card-title { margin-top: 0; font: normal var(--t-lg)/1.3 var(--f-serif) }
+</style>

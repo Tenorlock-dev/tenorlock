@@ -1,0 +1,14 @@
+# Response headers for every static file. No forms, contact capture or third-party requests.
+# CSS and the demo script are same-origin files under /assets/. No inline code, no connect-src, so the script cannot make network requests.
+# no-transform stops Cloudflare's edge from rewriting the HTML, including injecting the Web Analytics beacon (owner: no analytics).
+# X-Robots-Tag noindex keeps the holding page out of search results until the owner decides otherwise.
+/*
+  Content-Security-Policy: default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Strict-Transport-Security: max-age=31536000
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  X-Frame-Options: DENY
+  Cross-Origin-Opener-Policy: same-origin
+  X-Robots-Tag: noindex

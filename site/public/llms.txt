@@ -1,0 +1,25 @@
+# TENORLOCK
+
+The commitment layer for the agent economy.
+
+> A prototype commitment register. A wallet balance only tells half the story: TENORLOCK is building a way for agents, and the people who run them, to see what they own, what they owe, what they have promised and what they can still afford before committing to more. Status: early prototype, synthetic data only, nothing deployed for real use.
+
+Facts for machine readers:
+- All figures are synthetic, in a fictional asset called DEMO with 6 decimals. Amounts are decimal strings in atomic units (1 DEMO = "1000000").
+- The API is read-only. It has no accounts or keys and does not hold, move, reserve or verify funds.
+- TENORLOCK is being built for Robinhood Chain (an Ethereum layer 2). No chain connection exists yet. A read-only Robinhood Chain Testnet reader is planned. TENORLOCK is independent and not affiliated with or endorsed by Robinhood.
+- MCP tools (get_commitments, check_affordability) are proposed, not built.
+
+## Pages
+- [Home](/): the idea and a small live check on synthetic data
+- [Commitment lab](/lab): try an expense against a fictional wallet with five open obligations
+- [Developer notes](/developers): REST contract v0.1, proposed MCP tools, Robinhood Chain network identifiers
+- [Status](/status): what is built and what is only planned
+
+## API
+- [GET /health](/health): liveness only, returns {"ok":true,"mode":"demo"}
+- [GET /api/v1/demo?proposal=200000000](/api/v1/demo?proposal=200000000): synthetic snapshot plus an affordability check for one positive integer proposal in atomic units
+
+## Optional
+- [Privacy (draft)](/legal/privacy)
+- [Terms (draft)](/legal/terms)

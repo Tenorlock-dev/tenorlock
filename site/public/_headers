@@ -1,0 +1,11 @@
+# Workers Static Assets response headers. Applies to static files only; Worker routes (/api/*, /health) set their own.
+# 'unsafe-inline' is needed because the lab and Astro inline small scripts and styles. Tighten to hashes in W1/W2.
+# HSTS is added in W7, once the domain (O2) is known.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  X-Frame-Options: DENY
+  Cross-Origin-Opener-Policy: same-origin
+  X-Robots-Tag: noindex

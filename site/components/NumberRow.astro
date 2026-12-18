@@ -1,0 +1,21 @@
+---
+// One labelled amount. Values arrive as atomic-unit decimal strings and are formatted exactly (no floats).
+// Use inside <dl class="numbers">. emphasis marks the bottom-line row (lime, larger).
+import { formatUnits } from '../lib/format'
+// field (optional) names the API response field, so a script can update the value in place.
+interface Props { label: string, atomic: string, scale: number, unit: string, emphasis?: boolean, field?: string }
+const { label, atomic, scale, unit, emphasis = false, field } = Astro.props
+---
+<div class:list={['row', { emphasis }]}>
+  <dt>{label}</dt>
+  <dd><span class="value" data-field={field}>{formatUnits(atomic, scale)}</span> <span class="unit">{unit}</span></dd>
+</div>
+
+<style>
+  .row { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s-3); padding: var(--s-2) 0; border-bottom: 1px solid var(--c-panel-line); font-variant-numeric: tabular-nums }
+  dt { margin: 0 }
+  dd { margin: 0; text-align: right; white-space: nowrap }
+  .value { font-weight: bold }
+  .unit { font: var(--t-xs) var(--f-mono) }
+  .emphasis { color: var(--c-lime); border-bottom: 0; font-size: var(--t-lg) }
+</style>
