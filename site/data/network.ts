@@ -1,5 +1,5 @@
 // Robinhood Chain network identifiers, copied from owner decision D1 in docs/DECISIONS.md.
-// site/tests/build.test.mjs checks that each value still appears in DECISIONS.md.
+// site/tests/build.test.mjs checks that each value still appears in DECISIONS.md when the local docs/ folder exists.
 // Recheck against https://docs.robinhood.com/chain/ before W3 and before launch (W7).
 export const checkedOn = '2026-12-18'
 export const source = 'https://docs.robinhood.com/chain/connecting/'

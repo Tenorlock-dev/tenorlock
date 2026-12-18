@@ -50,7 +50,7 @@ To go live, the owner moves the tenorlock.com custom domain from `tenorlock-soon
 - docs/ holds the owner's local working documents: product definition (PRODUCT.md), HTTP and MCP contract (CONTRACT.md), roadmap, plans, decisions and evidence. It is never committed, so every docs/ reference in this README points to the owner's local copy.
 
 ## Verification record
-Nine tests passed with Node 24.24, built-in SQLite and an in-memory UI harness. The authoring sandbox denied socket binding and npm registry access. Real browser layout, TypeScript checking, Wrangler, D1 emulation and deployment remain unverified. No lockfile was fabricated. This repository uses native Worker handlers and plain HTML to keep the offline path dependency-free. Vue, Hono and MCP are follow-up choices.
+Nine tests passed with Node 24.24, built-in SQLite and an in-memory UI harness. The first test environment had no socket binding and no npm registry access. Real browser layout, TypeScript checking, Wrangler, D1 emulation and deployment remain unverified. No lockfile was fabricated. This repository uses native Worker handlers and plain HTML to keep the offline path dependency-free. Vue, Hono and MCP are follow-up choices.
 
 ### W0 record · 2026-12-18 · Node 24.15.0, npm 11.12.1
 Local:
@@ -74,7 +74,7 @@ Remote: none. No Cloudflare resource, deploy, DNS change or Robinhood Chain call
 This record adds the MVP baseline (MVP-PLAN P0) to the W0 record above. Both together are the P0 evidence.
 
 Local:
-- `npm ci` from package-lock.json installed 268 packages cleanly in a scratch copy of package.json and the lockfile (Wrangler 4.176.0, TypeScript 5.9.3, Astro 7.5.2). The shared node_modules was left in place because other sessions use it. `npm ls` there shows one extraneous package, tslib 2.9.1, which is not in the lockfile.
+- `npm ci` from package-lock.json installed 268 packages cleanly in a scratch copy of package.json and the lockfile (Wrangler 4.176.0, TypeScript 5.9.3, Astro 7.5.2). The existing node_modules was left in place. `npm ls` there shows one extraneous package, tslib 2.9.1, which is not in the lockfile.
 - `npm run check` (tsc with the DOM lib) passed.
 - `wrangler types` generated runtime types for the top level and both envs (`DB: D1Database`, plus `ASSETS` for dev). src/core.ts and src/worker.ts also pass tsc against those runtime types with no DOM lib. The generated file is not adopted into tsconfig yet: that changes the type-check setup that site/worker shares, and is planned for P2 when the Worker gains MCP.
 - `node test/lab.test.mjs` and `npm test`: 9 of 9 passed. `npm run test:site`: 32 of 32 passed.
@@ -82,7 +82,7 @@ Local:
 Emulated (Wrangler local, workerd, local D1 in an isolated `--persist-to` folder):
 - `wrangler d1 migrations apply tenorlock-lab --local` applied 0001_demo.sql.
 - Eight requests were compared with the offline SQLite adapter: proposals 200, 150 and 150.000001 DEMO, the default, proposal 0, a repeated proposal, /health and an unknown /api route. Status codes and bodies were byte-identical, all with `Cache-Control: no-store`. POST returned 405 get_only.
-- In the in-app Chromium browser, /lab was checked at 320x700, 375x812 (mobile emulation) and 1280x800. No width scrolled sideways. Keyboard only (type, Enter, then Tab to the button and Enter): 150 fit exactly and 150.000001 was short by 0.000001 DEMO. The console showed no errors. At 320 px the header's Status link wraps to a second line, which is cosmetic and was reported to the website session.
+- In a Chromium browser, /lab was checked at 320x700, 375x812 (mobile emulation) and 1280x800. No width scrolled sideways. Keyboard only (type, Enter, then Tab to the button and Enter): 150 fit exactly and 150.000001 was short by 0.000001 DEMO. The console showed no errors. At 320 px the header's Status link wraps to a second line, which is cosmetic.
 
 Remote: none. No Cloudflare resource, deploy, DNS change or Robinhood Chain call was made.
 
@@ -99,7 +99,7 @@ Local:
 Emulated (Wrangler local, workerd, local D1 in an isolated `--persist-to` folder):
 - The first version of the due_at format check used one long GLOB pattern. Node's SQLite accepted it, but D1 rejected the migration with "LIKE or GLOB pattern too complex", so the check now uses strftime(). D1 and Node's SQLite also differ on 24:00:00, which Node keeps as is, so hour 24 is excluded explicitly. Under D1 the final migration applied, and it rejected "soon", an empty string, a leading space, a date without a time, a +00:00 offset, 2026-02-30 and 24:00:00, while accepting 2026-12-31T23:59:59Z.
 - 14 requests, including the schedule at 1, 7 and 30 days, the default window, and invalid and repeated days, were byte-identical with the offline adapter. POST to the schedule returned 405.
-- In the in-app Chromium browser, /lab at 375x812 and 1280x800 showed the grouped schedule with no sideways scrolling and no console errors. With the keyboard alone, the window selector changed to 30 days and updated the groups. The full-horizon check still read "Short by 50.00 DEMO."
+- In a Chromium browser, /lab at 375x812 and 1280x800 showed the grouped schedule with no sideways scrolling and no console errors. With the keyboard alone, the window selector changed to 30 days and updated the groups. The full-horizon check still read "Short by 50.00 DEMO."
 
 Remote: none. Remote D1 databases (tenorlock-lab-dev and tenorlock-lab-main) do not have 0002 yet. Until it is applied there, the schedule route on those Workers returns 503 snapshot_unavailable while /api/v1/demo keeps working. Applying it is a remote action that needs the owner's approval.
 
@@ -129,20 +129,20 @@ Emulated (Wrangler local, workerd, local D1, port 8797):
 - MCP Inspector 2.19.0 CLI (installed in a scratch folder, not the project; the one-week-old release rather than 2.20.0, published the same day) completed `initialize`, `tools/list` and `tools/call`. It listed both tools as read-only. It got 200 DEMO short by 50, 150 an exact fit, and proposal 0 an `isError` invalid_proposal.
 - Agent demonstration (D9):
   - Setup:
-    - Client: Claude Code 2.1.352 in print mode.
-    - Connection: only the local /mcp server, through `--mcp-config` with `--strict-mcp-config`. No built-in tools and no user or project settings.
-    - Model: claude-opus-5-5. Anthropic is the only model provider that received the synthetic demo data.
+    - Client: a command-line MCP client in non-interactive mode.
+    - Connection: only the local /mcp server. No other tools and no user or project settings.
+    - Model: one hosted language model. Its provider is the only one that received the synthetic demo data.
   - Question: "I have an opportunity to hire another agent for $200. Considering my existing commitments, can I afford it?"
-  - Finding, before the fix: in 5 runs against the first tool output (atomic units only), every agent called `check_affordability` with "200000000" (or "150000000") and stated the right verdict. But 3 of 5 answers listed open obligations as 550 instead of 700, so their tables did not add up. All 5 also offered spending advice, such as using the reserve or cutting obligations. Claude Code passes the model `structuredContent`, not the text block, so the model re-added the atomic amounts itself.
+  - Finding, before the fix: in 5 runs against the first tool output (atomic units only), every agent called `check_affordability` with "200000000" (or "150000000") and stated the right verdict. But 3 of 5 answers listed open obligations as 550 instead of 700, so their tables did not add up. All 5 also offered spending advice, such as using the reserve or cutting obligations. The client passes the model `structuredContent`, not the text block, so the model re-added the atomic amounts itself.
   - Fix (tool output only; the arithmetic is unchanged): structuredContent gained `display` (human DEMO figures) and `summary` (the explanation). The descriptions and server instructions now say to quote rather than recompute, and that TENORLOCK gives no spending advice.
   - After the fix, all 5 runs passed. The three 200 runs called `check_affordability` with "200000000" and answered that it does not fit, 50 DEMO short, because 1000 - 700 (five obligations) - 150 reserve = 150. The two 150 runs answered an exact fit, with 0 left. Every answer called the figures synthetic DEMO, not dollars, and none gave spending advice.
-  - Transcripts and a summary are in docs/evidence/p2/ (local only, never committed).
+  - Transcripts and a summary are kept locally, outside the repository.
 - Measurements:
   - Bundle (`wrangler deploy --dry-run`, no upload): 1,338.78 KiB, 225.03 KiB gzip. The REST-only part alone is about 5 KiB (2 KiB gzip), so the MCP SDK is nearly the whole bundle. Rechecked on 2026-12-18: the Workers Free size limit is 64 MiB uncompressed, with no compressed limit (see docs/evidence/P0-P2-REPORT.md).
   - Client-side wall time against local workerd (300 calls each, after warm-up): REST demo median 5.4 ms (p95 7.0), schedule 5.2 ms (p95 6.6), MCP tools/list 5.2 ms (p95 6.8), MCP check_affordability 5.5 ms (p95 7.4). These are local timings, not Cloudflare CPU time.
 
 Blocked or not done:
-- Cloudflare CPU time per call and cold start need a deployed Worker, which this handoff does not authorize.
+- Cloudflare CPU time per call and cold start need a deployed Worker, which was not authorized at this stage.
 - The dev Worker's bot guard (site/worker/dev-guard.ts) does not forward /mcp yet, so /mcp on the dev URL would fall through to static assets. Scripted MCP clients get 403 there in any case.
 - `npm audit` still reports the 4 moderate advisories already in the W0 record.
 

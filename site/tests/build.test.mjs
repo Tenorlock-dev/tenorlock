@@ -171,12 +171,20 @@ test('developer sample response matches the real handler', async () => {
   assert.deepEqual(JSON.parse(readFileSync('site/data/sample-response.json', 'utf8')), await handler())
 })
 
-test('Robinhood Chain identifiers match owner decision D1', async () => {
-  const decisions = readFileSync('docs/DECISIONS.md', 'utf8')
+test('developer page shows every Robinhood Chain identifier', async () => {
   const { networks } = await import('../data/network.ts')
-  for (const n of networks) for (const v of [n.chainId, n.rpc, n.explorer]) assert.ok(decisions.includes(v), v)
   const html = read('developers.html')
   for (const n of networks) assert.ok(html.includes(n.chainId) && html.includes(n.rpc))
+})
+
+// docs/ is local only and never committed, so a fresh clone skips this cross-check.
+const decisionsFile = 'docs/DECISIONS.md'
+test('Robinhood Chain identifiers match owner decision D1', {
+  skip: !existsSync(decisionsFile) && 'docs/DECISIONS.md is local only, not in this checkout',
+}, async () => {
+  const decisions = readFileSync(decisionsFile, 'utf8')
+  const { networks } = await import('../data/network.ts')
+  for (const n of networks) for (const v of [n.chainId, n.rpc, n.explorer]) assert.ok(decisions.includes(v), v)
 })
 
 test('formatUnits is exact', async () => {
