@@ -64,7 +64,7 @@ test('page submits exact decimals to the actual handler',async()=>{
   assert.match(nodes.output.textContent,/0\.000001 DEMO/)
   nodes['#amount'].value='150.0000001'
   await sandbox.check()
-  assert.match(nodes.output.textContent,/six decimal/)
+  assert.match(nodes.output.textContent,/up to 6 decimal places/)
 })
 test('page shows the 7-day schedule grouped and reconciled',async()=>{
   const {nodes}=await lab()
@@ -112,4 +112,69 @@ test('page reports an incomplete schedule and keeps the full-horizon check',asyn
   assert.equal(nodes['#schedule'].rows.length,0)
   assert.equal(nodes['#groups'].rows.length,0)
   assert.equal(nodes.output.textContent,'Short by 51.00 DEMO.')
+})
+// P3: the page formats at the scale the API reports, not a fixed 6 decimals.
+const json=body=>new Response(JSON.stringify(body),{status:200,headers:{'content-type':'application/json'}})
+test('page formats 18-decimal amounts exactly and accepts their precision',async()=>{
+  const wei=(whole,fraction='')=>(whole+fraction.padEnd(18,'0')).replace(/^0+(?=.)/,'')
+  const asked=[]
+  const eth=async path=>{
+    asked.push(path)
+    if(path.startsWith('/api/v1/demo/schedule'))return json({decimals:18,asOf:'2026-12-18T00:00:00Z',cutoff:'2026-12-25T00:00:00Z',days:7,
+      overdue:'0',dueWithinWindow:wei('1','000000000000000001'),dueLater:'0',committed:wei('1','000000000000000001'),
+      unallocatedAfterAll:'-'+wei('0','5'),obligations:[]})
+    const proposal=new URL('http://x'+path).searchParams.get('proposal')
+    return json({asset:'ETH',decimals:18,balance:wei('1234'),committed:wei('1','000000000000000001'),reserve:'0',
+      available:'-'+wei('0','000000000000000001'),after:String(-1n-BigInt(proposal)),shortfall:String(1n+BigInt(proposal)),
+      fits:false,obligations:[{label:'Gas float',amount:'1'}]})
+  }
+  const {nodes,sandbox}=await lab(eth)
+  assert.deepEqual(lines(nodes['#summary']),[['Wallet balance','1,234.00'],['Open obligations','1.000000000000000001'],
+    ['Safety reserve','0.00'],['Available','−0.000000000000000001']])
+  assert.deepEqual(lines(nodes['#items']),[['Gas float','0.000000000000000001']])
+  assert.equal(nodes.output.textContent,'Short by 200.000000000000000001 ETH.')
+  assert.deepEqual(lines(nodes['#schedule']).slice(1,2),[['Due within 7 days','1.000000000000000001']])
+  assert.equal(lines(nodes['#schedule'])[4][1],'−0.50')
+  nodes['#amount'].value='0.000000000000000001'
+  await sandbox.check()
+  assert.equal(asked.at(-1),'/api/v1/demo?proposal=1')
+  assert.equal(nodes.output.textContent,'Short by 0.000000000000000002 ETH.')
+  nodes['#amount'].value='0.0000000000000000001'
+  await sandbox.check()
+  assert.equal(nodes.output.textContent,'Enter a positive number with up to 18 decimal places.')
+})
+test('page refuses a response with an invalid scale instead of guessing',async()=>{
+  const bad=async path=>path.startsWith('/api/v1/demo/schedule')?json({decimals:1.5}):json({asset:'X',decimals:-1,balance:'1'})
+  const {nodes}=await lab(bad)
+  assert.equal(nodes.output.textContent,'Snapshot unavailable. Try again.')
+  assert.equal(nodes['#schedule-note'].textContent,'Schedule unavailable. Try again.')
+})
+
+test('page formats each response at its own scale, whichever arrives first',async()=>{
+  let release
+  const gate=new Promise(resolve=>{release=resolve})
+  const mixed=async path=>{
+    if(path.startsWith('/api/v1/demo/schedule')){const r=json({decimals:18,asOf:'2026-12-18T00:00:00Z',cutoff:'2026-12-25T00:00:00Z',days:7,
+      overdue:'0',dueWithinWindow:'0',dueLater:'0',committed:'0',unallocatedAfterAll:'1',obligations:[]});release();return r}
+    await gate
+    return call(path)
+  }
+  const {nodes}=await lab(mixed)
+  assert.deepEqual(lines(nodes['#summary'])[0],['Wallet balance','1,000.00'])
+  assert.equal(nodes.output.textContent,'Short by 50.00 DEMO.')
+  assert.equal(lines(nodes['#schedule'])[4][1],'0.000000000000000001')
+})
+test('page refuses amounts longer than the API accepts',async()=>{
+  const {nodes,sandbox}=await lab()
+  nodes['#amount'].value='1'.repeat(31)
+  await sandbox.check()
+  assert.match(nodes.output.textContent,/up to 6 decimal places/)
+  nodes['#amount'].value='1'.repeat(30)+'.5'
+  await sandbox.check()
+  assert.match(nodes.output.textContent,/^(Short by|Fits)/)
+  const eth=async path=>path.startsWith('/api/v1/demo/schedule')?json({decimals:18}):json({asset:'ETH',decimals:18,balance:'0',committed:'0',reserve:'0',available:'0',after:'0',shortfall:'0',fits:true,obligations:[]})
+  const e=await lab(eth)
+  e.nodes['#amount'].value='1'.repeat(19)
+  await e.sandbox.check()
+  assert.equal(e.nodes.output.textContent,'Enter a smaller amount: at most 36 digits in atomic units.')
 })

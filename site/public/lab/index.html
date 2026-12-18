@@ -41,27 +41,35 @@ header a{color:inherit;text-decoration:none}nav{display:flex;flex-wrap:wrap;gap:
 </main>
 <script>
 const $ = s => document.querySelector(s)
-function format(value){
-  const n=BigInt(value), digits=(n<0n?-n:n).toString().padStart(7,'0')
-  return (n<0n?'−':'')+BigInt(digits.slice(0,-6)).toLocaleString('en-US')+'.'+digits.slice(-6).replace(/0+$/,'').padEnd(2,'0')
+// Exact atomic-to-human formatting at the scale the API reports. No floating point, no rounding.
+let scale=6
+const validScale=d=>Number.isInteger(d)&&d>=0&&d<=77
+function format(value,decimals){
+  if(!validScale(decimals))throw Error('scale')
+  const n=BigInt(value), digits=(n<0n?-n:n).toString().padStart(decimals+1,'0')
+  const whole=BigInt(digits.slice(0,digits.length-decimals)).toLocaleString('en-US')
+  const fraction=digits.slice(digits.length-decimals).replace(/0+$/,'').padEnd(Math.min(2,decimals),'0')
+  return (n<0n?'−':'')+whole+(fraction?'.'+fraction:'')
 }
-function row(label,amount){
+function row(label,amount,decimals){
   const li=document.createElement('li'), b=document.createElement('b')
-  b.textContent=format(amount)
+  b.textContent=format(amount,decimals)
   li.append(label,b)
   return li
 }
 let revision=0
 $('#amount').oninput=()=>{revision++;$('output').textContent=''}
-async function check(){
-  const current=++revision
+async function check(retried=false){
+  const current=++revision, used=scale
   const value=$('#amount').value.trim()
   const out=$('output')
-  if(!/^[0-9]{1,30}(\.[0-9]{1,6})?$/.test(value)){
-    out.textContent='Enter a positive number with up to six decimal places.';return
-  }
   const [whole,fraction='']=value.split('.')
-  const atomic=BigInt(whole+fraction.padEnd(6,'0'))
+  if(!/^[0-9]{1,30}(\.[0-9]+)?$/.test(value)||fraction.length>scale){
+    out.textContent='Enter a positive number with up to '+scale+' decimal places.';return
+  }
+  const digits=(whole+fraction.padEnd(scale,'0')).replace(/^0+/,'')
+  if(digits.length>36){out.textContent='Enter a smaller amount: at most 36 digits in atomic units.';return}
+  const atomic=BigInt(digits||'0')
   if(!atomic){out.textContent='Enter an amount above zero.';return}
   out.textContent='Checking…'
   try{
@@ -69,9 +77,14 @@ async function check(){
     if(!r.ok) throw Error()
     const data=await r.json()
     if(current!==revision)return
-    $('#summary').replaceChildren(row('Wallet balance',data.balance),row('Open obligations',data.committed),row('Safety reserve',data.reserve),row('Available',data.available))
-    $('#items').replaceChildren(...data.obligations.map(x=>row(x.label,x.amount)))
-    out.textContent=data.fits?'Fits this snapshot. Remaining balance '+format(data.after)+' DEMO.':'Short by '+format(data.shortfall)+' DEMO.'
+    if(!validScale(data.decimals))throw Error()
+    // The amount was parsed at the scale known before this response. If the API reports another, parse again once.
+    if(data.decimals!==used){scale=data.decimals;if(!retried)return check(true);throw Error()}
+    const d=data.decimals
+    $('#summary').replaceChildren(row('Wallet balance',data.balance,d),row('Open obligations',data.committed,d),row('Safety reserve',data.reserve,d),row('Available',data.available,d))
+    $('#items').replaceChildren(...data.obligations.map(x=>row(x.label,x.amount,d)))
+    const unit=' '+String(data.asset)+'.'
+    out.textContent=data.fits?'Fits this snapshot. Remaining balance '+format(data.after,d)+unit:'Short by '+format(data.shortfall,d)+unit
   }catch{if(current===revision)out.textContent='Snapshot unavailable. Try again.'}
 }
 $('form').onsubmit=e=>{e.preventDefault();check()}
@@ -92,14 +105,17 @@ async function loadSchedule(){
     const r=await fetch('/api/v1/demo/schedule?days='+encodeURIComponent($('#days').value))
     const data=await r.json()
     if(current!==scheduleRevision)return
+    if(r.ok&&!validScale(data.decimals))throw Error()
+    if(r.ok)scale=data.decimals
     if(!r.ok){
       clearSchedule(data.error==='schedule_incomplete'?'Schedule incomplete: some open obligations have no due date, so no window is shown.':'Schedule unavailable. Try again.')
       return
     }
+    const d=data.decimals
     $('#schedule').replaceChildren(
-      row('Overdue',data.overdue),row('Due within '+data.days+(data.days===1?' day':' days'),data.dueWithinWindow),
-      row('Due later',data.dueLater),row('Total open obligations',data.committed),
-      row('Available after all commitments and reserve',data.unallocatedAfterAll))
+      row('Overdue',data.overdue,d),row('Due within '+data.days+(data.days===1?' day':' days'),data.dueWithinWindow,d),
+      row('Due later',data.dueLater,d),row('Total open obligations',data.committed,d),
+      row('Available after all commitments and reserve',data.unallocatedAfterAll,d))
     $('#groups').replaceChildren(...GROUPS.flatMap(([key,title])=>{
       const h=document.createElement('h3'), list=document.createElement('ul')
       h.textContent=title(data)
@@ -107,7 +123,7 @@ async function loadSchedule(){
         const label=document.createElement('span'), due=document.createElement('time')
         due.dateTime=x.dueAt;due.textContent=day(x.dueAt)
         label.append(x.label+' · due ',due)
-        return row(label,x.amount)
+        return row(label,x.amount,d)
       })
       if(items.length)list.replaceChildren(...items)
       else{const none=document.createElement('li');none.textContent='None';list.replaceChildren(none)}

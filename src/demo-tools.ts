@@ -1,6 +1,6 @@
 // The two milestone 2 MCP tools, without the SDK. src/mcp.ts registers them with the MCP server, and the
 // offline tests call them directly. Tool results follow the MCP CallToolResult shape.
-import { units, formatUnits } from './core.ts'
+import { units, formatAmount, displayAmounts } from './core.ts'
 import { DEMO, checkAffordability, getCommitments, type Db } from './demo.ts'
 
 export type ToolResult = {
@@ -10,11 +10,11 @@ export type ToolResult = {
 }
 
 export const NOTICE = 'Synthetic TENORLOCK demo. DEMO is a fictional unit, not money. Nothing is reserved, paid or authorized.'
-const human = (atomic: string) => formatUnits(atomic, DEMO.decimals) + ' DEMO'
+const UNIT = {symbol: DEMO.asset, decimals: DEMO.decimals}
+const human = (atomic: string) => formatAmount(atomic, UNIT)
 // Human-unit copies of the computed amounts, so a client never has to redo the arithmetic.
-const display = (data: Record<string, unknown>) => Object.fromEntries([['unit', DEMO.asset],
-  ...['balance', 'committed', 'reserve', 'available', 'proposal', 'after', 'shortfall']
-    .filter(key => typeof data[key] === 'string').map(key => [key, formatUnits(data[key] as string, DEMO.decimals)])])
+const display = (data: Record<string, unknown>) =>
+  displayAmounts(data, ['balance', 'committed', 'reserve', 'available', 'proposal', 'after', 'shortfall'], UNIT)
 const fail = (error: string, text: string): ToolResult =>
   ({content: [{type: 'text', text}], structuredContent: {error}, isError: true})
 const READ_ONLY = {readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false} as const
