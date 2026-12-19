@@ -1,18 +1,24 @@
 // Administrator procedures for the control database (D18 amendments A, B and C). No HTTP route reaches
 // these: the owner runs them against the two D1 bindings. Each step refuses to run out of order.
 //
-// Recovery after restoring the control database (alone or together with the ledger):
-//   1. Deploy the Worker with CONTROL_EPOCH set to a new, higher number. Both databases still carry the old
-//      epoch, so every private request is refused (503) from that moment. This lives outside both databases,
-//      so no restore can undo it.
-//   2. Restore the database(s) with D1 Time Travel.
-//   3. beginRecovery(control, ledger, newEpoch)
-//   4. reconcileControl(ledger, control, {epoch: newEpoch, ledgerCurrent}). Use ledgerCurrent: true only if
-//      the ledger was NOT restored since the control database's restore point. Otherwise, and by default,
-//      every agent token and service identity is revoked and every workspace is held.
-//   5. Read the report. Release each held workspace with releaseHold once you have checked it was not deleted.
-//   6. confirmReopen(control, ledger, newEpoch, confirmedBy). Access resumes, because the epochs now match.
-import { allDeletions, hashAll, logPosition, recordHashes, subjectHash, type Hashed, type Subject } from './control.ts'
+// Recovery after restoring the control database (alone or together with the ledger), with the checkpoint (D33):
+//   1. suspendCheckpoint(checkpoint, newEpoch, reason): the checkpoint K, outside every restore, goes to
+//      'recovering' at a new, higher epoch. Every private request is refused (503) from that moment, in every
+//      isolate, and no restore of LEDGER or CONTROL and no Worker rollback can undo it.
+//   2. Deploy the Worker with CONTROL_EPOCH = newEpoch (it must match K to reopen).
+//   3. Restore the database(s) with D1 Time Travel, if that is the purpose.
+//   4. beginRecovery(control, ledger, newEpoch, checkpoint)   (repeats step 1 if it was skipped)
+//   5. reconcileControl(ledger, control, {epoch: newEpoch, ledgerCurrent, nowMs, checkpoint}). It compares CONTROL's
+//      narrowing chain with K. If CONTROL lost changes K had confirmed, the lost records cannot be rebuilt, and
+//      ledgerCurrent: true is refused: every agent token and service identity is revoked and every workspace held
+//      (clean re-enrolment). Otherwise use ledgerCurrent: true only if the ledger was NOT restored since the
+//      control database's restore point.
+//   6. Read the report. Release each held workspace with releaseHold once you have checked it was not deleted.
+//   7. confirmReopen(control, ledger, newEpoch, confirmedBy, checkpoint). K takes CONTROL's chain position and
+//      opens, then CONTROL opens. Every step can be run again after an interruption.
+import { allDeletions, hashAll, logPosition, subjectHash, type Hashed, type Subject } from './control.ts'
+import { chainCovers, chainTail, checkpoint, narrowingStatements, type CheckpointNamespace, type Narrowing } from './checkpoint.ts'
+import type { SuspendReason } from '../checkpoint/core.ts'
 import { reapplyDeletions, syncStatement } from './store.ts'
 import { isoSeconds } from './util.ts'
 
@@ -32,11 +38,47 @@ const epochNumber = (value: string | undefined) => {
   return Number(value)
 }
 
-export async function beginRecovery(control: D1Database, ledger: D1Database, newEpoch: string) {
+// The new epoch is above CONTROL's (which changes only when a recovery reopens) and at least the ledger's: the
+// ledger takes the new epoch during reconciliation, so a step repeated after that still runs.
+const rises = (next: string, control: string | undefined, ledger: string | undefined) =>
+  epochNumber(next) > epochNumber(control) && epochNumber(next) >= epochNumber(ledger)
+const stubOf = (ns: CheckpointNamespace | undefined) => {
+  try { return checkpoint(ns) } catch { throw new RecoveryError('the checkpoint is unavailable') }
+}
+// Step 1. Safe to repeat at the same epoch; a higher epoch raises it again during an unfinished recovery.
+// If K is missing it is recreated, already recovering: `recreated` tells beginRecovery to mark the epoch lost.
+export async function suspendCheckpoint(ns: CheckpointNamespace | undefined, newEpoch: string, reason: SuspendReason = 'restore') {
+  const n = epochNumber(newEpoch)
+  const stub = stubOf(ns)
+  try {
+    if (await stub.read() === null) return {k: await stub.recreate(n), recreated: true}
+    return {k: await stub.suspend(n, reason), recreated: false}
+  } catch (e) {
+    throw new RecoveryError(`the checkpoint refused to suspend (${(e as Error).message})`)
+  }
+}
+async function recovering(ns: CheckpointNamespace | undefined, epoch: string) {
+  let k
+  try { k = await stubOf(ns).read() } catch (e) { throw e instanceof RecoveryError ? e : new RecoveryError('the checkpoint is unavailable') }
+  if (!k || k.state !== 'recovering' || k.epoch !== epochNumber(epoch)) throw new RecoveryError('the checkpoint is not recovering at this epoch')
+  return k
+}
+// Appends narrowing changes made by recovery itself to CONTROL's chain (K is suspended, so it is not told now; it
+// takes the chain's final position at confirmReopen). Chunks of 50, each one batch.
+async function appendNarrowing(control: D1Database, change: Narrowing, at: string) {
+  const items: Narrowing[] = []
+  for (let i = 0; i < change.deletions.length; i += 50) items.push({deletions: change.deletions.slice(i, i + 50), grants: []})
+  for (let i = 0; i < change.grants.length; i += 50) items.push({deletions: [], grants: change.grants.slice(i, i + 50)})
+  for (const item of items) await control.batch((await narrowingStatements(control, await chainTail(control), item, at)).statements)
+}
+
+export async function beginRecovery(control: D1Database, ledger: D1Database, newEpoch: string, ns?: CheckpointNamespace) {
   const m = await meta(control)
   const sync = await ledger.prepare('SELECT epoch FROM control_sync WHERE id = 1').first<{epoch: string}>()
   if (!sync) throw new RecoveryError('ledger has no control_sync row')
-  if (epochNumber(newEpoch) <= Math.max(epochNumber(m.epoch), epochNumber(sync.epoch))) throw new RecoveryError('new epoch must be higher than both databases')
+  if (!rises(newEpoch, m.epoch, sync.epoch)) throw new RecoveryError('new epoch must be higher than both databases')
+  const {recreated} = await suspendCheckpoint(ns, newEpoch)
+  if (recreated) await control.prepare('INSERT INTO recovery_runs (epoch, lost) VALUES (?, 1) ON CONFLICT (epoch) DO UPDATE SET lost = 1').bind(newEpoch).run()
   await control.batch([
     control.prepare("INSERT INTO control_meta (key, value) VALUES ('state', 'recovering') ON CONFLICT (key) DO UPDATE SET value = 'recovering'"),
     control.prepare("DELETE FROM control_meta WHERE key = 'reconciled_epoch'")
@@ -46,14 +88,29 @@ export async function beginRecovery(control: D1Database, ledger: D1Database, new
 export type ReconcileReport = {
   epoch: string, mode: 'ledger_current' | 'invalidate', records_rederived: number, revocations_recorded: number,
   unfinished_deletions: number, agents_revoked: number, service_identities_revoked: number, workspaces_held: string[],
-  reapplied: Awaited<ReturnType<typeof reapplyDeletions>>, log_position: number
+  reapplied: Awaited<ReturnType<typeof reapplyDeletions>>, log_position: number, checkpoint: 'covered' | 'lost'
 }
 
-export async function reconcileControl(ledger: D1Database, control: D1Database, options: {epoch: string, ledgerCurrent?: boolean, nowMs: number}): Promise<ReconcileReport> {
+export async function reconcileControl(ledger: D1Database, control: D1Database,
+    options: {epoch: string, ledgerCurrent?: boolean, nowMs: number, checkpoint?: CheckpointNamespace}): Promise<ReconcileReport> {
   const m = await meta(control)
   if (m.state !== 'recovering') throw new RecoveryError('run beginRecovery first')
   const sync = await ledger.prepare('SELECT epoch FROM control_sync WHERE id = 1').first<{epoch: string}>()
-  if (epochNumber(options.epoch) <= Math.max(epochNumber(m.epoch), epochNumber(sync?.epoch))) throw new RecoveryError('new epoch must be higher than both databases')
+  if (!rises(options.epoch, m.epoch, sync?.epoch)) throw new RecoveryError('new epoch must be higher than both databases')
+  // 0. Does CONTROL, or else the ledger, still hold every narrowing change K confirmed? CONTROL holds them if its
+  //    chain passes through K's position with K's head; the ledger, if the chain position it recorded with its
+  //    last mirrored change is K's (or the change K had in flight). Checked before recovery appends anything; once
+  //    an epoch is found lost it stays lost (recovery_runs.lost), however often this step is repeated.
+  const k = await recovering(options.checkpoint, options.epoch)
+  const mark = await ledger.prepare('SELECT chain_seq AS seq, chain_head AS head FROM control_sync WHERE id = 1').first<{seq: number, head: string}>()
+  const ledgerCovers = !!mark && ((mark.seq === k.seq && mark.head === k.head) ||
+    (!!k.pending && mark.seq === k.pending.target_seq && mark.head === k.pending.target_head))
+  const lostNow = !(await chainCovers(control, k)) && !ledgerCovers ? 1 : 0
+  await control.prepare('INSERT INTO recovery_runs (epoch, lost) VALUES (?, ?) ON CONFLICT (epoch) DO UPDATE SET lost = max(lost, excluded.lost)').bind(options.epoch, lostNow).run()
+  const run = await control.prepare('SELECT lost FROM recovery_runs WHERE epoch = ?').bind(options.epoch).first<{lost: number}>()
+  const lost = run?.lost === 1
+  if (lost && options.ledgerCurrent === true)
+    throw new RecoveryError('the checkpoint shows narrowing changes lost from both stores: they cannot be rebuilt, so every credential must be re-issued (ledgerCurrent: false)')
   const at = isoSeconds(options.nowMs)
   const ledgerCurrent = options.ledgerCurrent === true
   // 1. Every record the ledger mirrors goes back into the control database. An operator block is re-derived
@@ -94,35 +151,68 @@ export async function reconcileControl(ledger: D1Database, control: D1Database, 
     agentsRevoked = agents.length
     servicesRevoked = services.length
   }
-  await recordHashes(control, [...hashed, ...await hashAll(subjects)], at)
-  // 5. Grant versions: the ledger's are taken as current (revoked agents are refused anyway).
+  // 5. Grant versions: the ledger's are taken as current (revoked agents are refused anyway). Records and grant
+  //    versions go into CONTROL's narrowing chain too, so a later restore that loses them is detected.
   const versions = (await ledger.prepare('SELECT id, grant_version FROM agents').all<{id: string, grant_version: number}>()).results
-  for (let i = 0; i < versions.length; i += 50) await control.batch(await Promise.all(versions.slice(i, i + 50).map(async v => control.prepare(
-    'INSERT INTO grant_versions (subject_hash, version) VALUES (?, ?) ON CONFLICT (subject_hash) DO UPDATE SET version = excluded.version'
-  ).bind(await subjectHash('agent_token', v.id), v.grant_version))))
+  await appendNarrowing(control, {deletions: [...hashed, ...await hashAll(subjects)],
+    grants: await Promise.all(versions.map(async v => ({hash: await subjectHash('agent_token', v.id), version: v.grant_version})))}, at)
   // 6. Purge and re-revoke in the ledger, then set (not raise) its watermark to the control log position:
   //    this acknowledgment is what lets the log position start again after a restore.
   const reapplied = await reapplyDeletions(ledger, control, options.nowMs)
   const position = await logPosition(control)
-  await ledger.prepare('UPDATE control_sync SET deletion_seq = ?, epoch = ? WHERE id = 1').bind(position, options.epoch).run()
-  await control.prepare("INSERT INTO control_meta (key, value) VALUES ('reconciled_epoch', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(options.epoch).run()
-  return {epoch: options.epoch, mode: ledgerCurrent ? 'ledger_current' : 'invalidate', records_rederived: hashed.length, revocations_recorded: subjects.length,
+  const tail = await chainTail(control)
+  await ledger.prepare('UPDATE control_sync SET deletion_seq = ?, epoch = ?, chain_seq = ?, chain_head = ? WHERE id = 1').bind(position, options.epoch, tail.seq, tail.head).run()
+  await control.batch([
+    control.prepare('UPDATE recovery_runs SET mode = ? WHERE epoch = ?').bind(ledgerCurrent ? 'ledger_current' : 'invalidate', options.epoch),
+    control.prepare("INSERT INTO control_meta (key, value) VALUES ('reconciled_epoch', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(options.epoch)
+  ])
+  return {checkpoint: lost ? 'lost' : 'covered', epoch: options.epoch, mode: ledgerCurrent ? 'ledger_current' : 'invalidate', records_rederived: hashed.length, revocations_recorded: subjects.length,
     unfinished_deletions: unfinished.length, agents_revoked: agentsRevoked, service_identities_revoked: servicesRevoked, workspaces_held: held, reapplied, log_position: position}
 }
 
 // The explicit administrative confirmation that reopens access. Refused unless reconciliation ran for this epoch.
 // It also checks that access will really reopen: the ledger carries this epoch and the control log has reached
 // the ledger's watermark. Otherwise it refuses, instead of reporting success while access stays closed.
-export async function confirmReopen(control: D1Database, ledger: D1Database, epoch: string, confirmedBy: string) {
+export async function confirmReopen(control: D1Database, ledger: D1Database, epoch: string, confirmedBy: string, ns?: CheckpointNamespace) {
   if (!confirmedBy.trim()) throw new RecoveryError('confirmation needs a name')
   const m = await meta(control)
   if (m.state !== 'recovering' || m.reconciled_epoch !== epoch) throw new RecoveryError('reconcile this epoch first')
   const sync = await ledger.prepare('SELECT deletion_seq, epoch FROM control_sync WHERE id = 1').first<{deletion_seq: number, epoch: string}>()
   if (!sync || sync.epoch !== epoch || (await logPosition(control)) < sync.deletion_seq) throw new RecoveryError('the databases disagree: reconcile again')
+  const run = await control.prepare('SELECT lost, mode FROM recovery_runs WHERE epoch = ?').bind(epoch).first<{lost: number, mode: string | null}>()
+  if (!run || !run.mode) throw new RecoveryError('reconcile this epoch first')
+  if (run.lost === 1 && run.mode !== 'invalidate') throw new RecoveryError('changes were lost: reconcile with ledgerCurrent false first')
+  // K first: if CONTROL's update below then fails, CONTROL is still recovering, everything stays refused, and
+  // running this again completes it (K's reopen with the same values is a no-op).
+  const stub = stubOf(ns)
+  const tail = await chainTail(control)
+  try { await stub.reopen(epochNumber(epoch), tail.seq, tail.head, run.lost === 1 ? 'reenrolled' : 'covered') } catch (e) {
+    throw new RecoveryError(`the checkpoint refused to reopen (${(e as Error).message})`)
+  }
   await control.batch([
     control.prepare("UPDATE control_meta SET value = ? WHERE key = 'epoch'").bind(epoch),
     control.prepare("UPDATE control_meta SET value = 'open' WHERE key = 'state'")
   ])
+}
+
+// A narrowing change left in flight past the grace period (the writer stopped between announcing it and confirming
+// it) refuses every private request until resolved. If CONTROL has it, it is confirmed. If CONTROL is still at the
+// base, the administrator attests that no restore has happened since it was announced (otherwise run the full
+// recovery instead), and it is withdrawn: the change never took effect, and the operator repeats it. Anything else
+// needs the full recovery.
+export async function resolvePending(control: D1Database, ns: CheckpointNamespace | undefined, attest: {noRestoreSince: boolean}) {
+  const stub = stubOf(ns)
+  const k = await stub.read()
+  if (!k?.pending) throw new RecoveryError('nothing is pending')
+  const tail = await chainTail(control)
+  const p = k.pending
+  if (tail.seq === p.target_seq && tail.head === p.target_head) { await stub.resolve(p.id, 'commit'); return 'committed' as const }
+  if (tail.seq === p.base_seq && tail.head === p.base_head) {
+    if (attest.noRestoreSince !== true) throw new RecoveryError('without that attestation, run the full recovery')
+    await stub.resolve(p.id, 'abort')
+    return 'withdrawn' as const
+  }
+  throw new RecoveryError('CONTROL is at neither position: run the full recovery')
 }
 
 export async function releaseHold(control: D1Database, workspaceId: string): Promise<boolean> {

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { ledger, control } from '../scripts/d1.mjs'
 import { handle } from '../src/app/app.ts'
 import { clearJwksCache } from '../src/app/access.ts'
+import { fakeCheckpoint } from './checkpoint-fake.mjs'
 
 export const ISSUER = 'https://synthetic-team.cloudflareaccess.example'
 export const AUD = 'aud-synthetic-0001'
@@ -14,6 +15,8 @@ export const BOB = {sub: 'sub-bob-0002', email: 'bob@synthetic.example'}
 export const SHARED_ADDRESS = '0xabCDeF0123456789AbcdEf0123456789aBCDEF01'   // a valid EIP-55 checksum (P6)
 export const USDG = 'eip155:46630/erc20:0x7E955252E15c84f5768B83c41a71F9eba181802F'
 export const T0 = Date.parse('2026-12-18T12:00:00Z')
+// A synthetic log pseudonym key (D33), never used outside tests.
+export const LOG_KEY = Buffer.from(new Uint8Array(32).fill(51)).toString('base64url')
 // Synthetic replay-receipt keys (never used outside tests): k2 signs, k1 still verifies after a rotation.
 export const RECEIPT_KEYS_ROTATED = () => `k2:${b64u(new Uint8Array(32).fill(34))},k1:${b64u(new Uint8Array(32).fill(17))}`
 
@@ -36,7 +39,9 @@ export function world({limit = 1000} = {}) {
   const counts = new Map()
   const logs = []
   const jwksCalls = {n: 0, fail: false}
+  const k = fakeCheckpoint(() => now)
   const env = {
+    CHECKPOINT: k.ns, LOG_PSEUDONYM_KEY: LOG_KEY,
     LEDGER: ledger(), CONTROL: control(),
     RATE_LIMIT: {async limit({key}) { const n = (counts.get(key) ?? 0) + 1; counts.set(key, n); return {success: n <= limit} }},
     ACCESS_ISSUER: ISSUER, ACCESS_AUD: AUD, ACCESS_JWKS_URL: JWKS_URL, APP_ORIGIN: ORIGIN, CONTROL_EPOCH: '1', RECEIPT_KEYS: `k1:${b64u(new Uint8Array(32).fill(17))}`,
@@ -51,7 +56,7 @@ export function world({limit = 1000} = {}) {
     }
   }
   const w = {
-    env, deps, logs, jwksCalls, counts,
+    env, deps, logs, jwksCalls, counts, k,
     advance: ms => { now += ms },
     get now() { return now },
     operatorJwt: (who, extra = {}) => jwt({iss: ISSUER, aud: [AUD], sub: who.sub, email: who.email, type: 'app', iat: Math.floor(now / 1000), nbf: Math.floor(now / 1000), exp: Math.floor(now / 1000) + 3600, ...extra}),

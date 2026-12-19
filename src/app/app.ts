@@ -3,7 +3,7 @@
 // A small table router instead of Hono, so this file has no dependency and runs in the offline tests.
 import { authenticateAgent, authenticateOperator, rateLimit, accessConfig, type AppEnv, type Deps } from './auth.ts'
 import { MAX_MCP_BYTES, checkCsrf, errorBody, readBody, readJson, toHttpError } from './http.ts'
-import { logLine, type LogEntry } from './log.ts'
+import { logLine, pseudonymLine, type LogEntry } from './log.ts'
 import type { WorkspaceScope } from './scope.ts'
 import * as store from './store.ts'
 import * as register from './register.ts'
@@ -12,6 +12,7 @@ import { RpcChainReader, rpcEndpoint } from '../chain/reader.ts'
 import { RpcBudgetError } from '../chain/rpc.ts'
 import { reserveRpc } from './budget.ts'
 import { HttpError } from './util.ts'
+import { Suspended } from './checkpoint.ts'
 import { findAsset } from '../core.ts'
 import { TOOLS, restArgs, type AgentCtx } from './agent.ts'
 import { MAX_IMPORT_BYTES } from '../import.ts'
@@ -97,10 +98,10 @@ const ROUTES: Route[] = [
   route('PUT', '/api/v1/workspace/reviewed', 'operator', async c => { await readJson(c.request); return store.markReviewed(c.env.LEDGER, c.scope, c.requestId, c.deps.now()) }),
   route('GET', '/api/v1/agents', 'operator', async c => ({agents: await store.listAgents(c.env.LEDGER, c.scope)})),
   route('POST', '/api/v1/agents', 'operator', async c => store.createAgent(c.env.LEDGER, c.scope, await readJson(c.request), c.requestId, c.deps.now())),
-  route('PUT', '/api/v1/agents/{id}/grants', 'operator', async c => store.setGrants(c.env.LEDGER, c.env.CONTROL, c.scope, c.params[0], await readJson(c.request), c.requestId, c.deps.now())),
-  route('POST', '/api/v1/agents/{id}/revoke', 'operator', async c => { await readJson(c.request); return store.revokeAgent(c.env.LEDGER, c.env.CONTROL, c.scope, c.params[0], c.requestId, c.deps.now()) }),
+  route('PUT', '/api/v1/agents/{id}/grants', 'operator', async c => store.setGrants(c.env.LEDGER, c.env.CONTROL, guard(c.env), c.scope, c.params[0], await readJson(c.request), c.requestId, c.deps.now())),
+  route('POST', '/api/v1/agents/{id}/revoke', 'operator', async c => { await readJson(c.request); return store.revokeAgent(c.env.LEDGER, c.env.CONTROL, guard(c.env), c.scope, c.params[0], c.requestId, c.deps.now()) }),
   route('GET', '/api/v1/export', 'operator', c => store.exportWorkspace(c.env.LEDGER, c.scope, c.deps.now())),
-  route('POST', '/api/v1/workspace/delete', 'operator', async c => store.deleteWorkspace(c.env.LEDGER, c.env.CONTROL, c.scope, await readJson(c.request), c.deps.now())),
+  route('POST', '/api/v1/workspace/delete', 'operator', async c => store.deleteWorkspace(c.env.LEDGER, c.env.CONTROL, guard(c.env), c.scope, await readJson(c.request), c.deps.now())),
   // The size limit applies while reading, before any parsing (§12). The preview is stored; apply is separate.
   created('POST', '/api/v1/imports', async c => register.previewImport(c.env.LEDGER, c.scope, await readBody(c.request, MAX_IMPORT_BYTES), c.requestId, c.deps.now())),
   // The agent REST mirror of the six MCP tools (P7): GET only, each calling the same function as MCP.
@@ -128,6 +129,7 @@ const HEADERS = {'content-type': 'application/json; charset=utf-8', 'cache-contr
 const json = (status: number, body: unknown, extra: Record<string, string> = {}) => new Response(JSON.stringify(body), {status, headers: {...HEADERS, ...extra}})
 
 export type Logger = (line: string) => void
+const guard = (env: AppEnv): store.Guard => ({checkpoint: env.CHECKPOINT, epoch: env.CONTROL_EPOCH})
 
 // MCP for agents (P7). Authentication, both rate limits and the grant lookup run first, exactly as for the agent
 // REST routes, and the body is read under a size limit, all before the MCP SDK sees the request. Errors before
@@ -171,7 +173,7 @@ export async function handle(request: Request, env: AppEnv, deps: Deps, log: Log
       response = await mcpRequest(request, env, deps, entry)
       entry.status = response.status
       entry.duration_ms = deps.now() - started
-      log(logLine(entry))
+      log(await pseudonymLine(entry, env.LOG_PSEUDONYM_KEY))
       return response
     }
     const candidates = ROUTES.filter(r => r.pattern.test(url.pathname))
@@ -197,12 +199,13 @@ export async function handle(request: Request, env: AppEnv, deps: Deps, log: Log
   } catch (error) {
     const e = toHttpError(error)
     entry.error = e.code
+    if (error instanceof Suspended) entry.detail = error.detail
     const extra: Record<string, string> = e.status === 429 ? {'retry-after': '60'} : e.status === 405 ? {allow: url.pathname === '/mcp' ? 'POST' : 'GET, POST, PUT, PATCH'} : {}
     response = json(e.status, errorBody(e), extra)
   }
   entry.status = response.status
   entry.duration_ms = deps.now() - started
-  log(logLine(entry))
+  log(await pseudonymLine(entry, env.LOG_PSEUDONYM_KEY))
   return response
 }
 

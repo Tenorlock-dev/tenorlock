@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { d1 } from '../scripts/d1.mjs'
 import { reapplyDeletions } from '../src/app/store.ts'
-import { recordDeletions } from '../src/app/control.ts'
+import { deletionStatements, hashAll } from '../src/app/control.ts'
 import { issueScope } from '../src/app/scope.ts'
 import { TOOLS } from '../src/app/agent.ts'
 import { beginRecovery, reconcileControl, confirmReopen, releaseHold, reinviteOperator, pruneControl, listOperatorBlocks, RETENTION_DAYS } from '../src/app/recovery.ts'
@@ -18,9 +18,9 @@ const tmp = () => mkdtempSync(join(tmpdir(), 'tlk-prop-'))
 const DAY = 86_400_000
 const recover = async (w, epoch, ledgerCurrent) => {
   w.env.CONTROL_EPOCH = epoch
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, epoch)
-  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch, ledgerCurrent, nowMs: w.now})
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, epoch, 'owner')
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, epoch, w.env.CHECKPOINT)
+  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch, ledgerCurrent, nowMs: w.now, checkpoint: w.env.CHECKPOINT})
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, epoch, 'owner', w.env.CHECKPOINT)
   return report
 }
 const INIT = JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'x', version: '0'}}})
@@ -56,7 +56,7 @@ test('W07: operator writes are audited and logged as the operator, never as an a
   const actors = w.env.LEDGER.raw.prepare('SELECT actor FROM audit_events WHERE workspace_id = ?').all(a.workspace).map(r => r.actor)
   assert.ok(actors.length > 0)
   assert.ok(actors.every(x => x === 'operator:' + a.operator), actors.join())
-  assert.ok(w.logs.map(l => JSON.parse(l)).filter(e => e.route?.startsWith('POST /api/v1/wallets')).every(e => e.agent_id == null))
+  assert.ok(w.logs.map(l => JSON.parse(l)).filter(e => e.route?.startsWith('POST /api/v1/wallets')).every(e => e.agent_ref === undefined || e.agent_ref === null))
 })
 
 test('R04, R05: /mcp applies the per-address limit before authentication and the per-agent limit after it', async () => {
@@ -141,8 +141,9 @@ test('M18: a ledger-current recovery copies grant versions, so an agent whose gr
   const before = backupTo(w.env.CONTROL, dir, 'control')
   assert.equal((await w.as(ALICE, 'PUT', `/api/v1/agents/${agent.id}/grants`, {grants: full(a.wallet)})).status, 200)
   w.env.CONTROL = d1(before)
-  assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 401, 'refused before recovery')
-  await recover(w, '2', true)
+  // D33: the checkpoint sees CONTROL behind it, so everything is suspended (503), not only this agent (401).
+  assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 503, 'refused before recovery')
+  await recover(w, '2', true)   // the ledger still holds the change (its chain position equals the checkpoint's)
   assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 200)
 })
 
@@ -167,8 +168,8 @@ test('D04: a deletion whose purge failed is still finished after a control resto
   await setup(w, BOB, 'svc-b.access')
   const controlBefore = backupTo(w.env.CONTROL, dir, 'control')
   const batch = w.env.LEDGER.batch.bind(w.env.LEDGER)
-  let fail = true
-  w.env.LEDGER.batch = async statements => { if (fail) { fail = false; throw new Error('purge interrupted') } return batch(statements) }
+  let n = 0   // the deletion's second ledger batch is the purge (the first marks the workspace 'deleting', D33)
+  w.env.LEDGER.batch = async statements => { if (n++ === 1) throw new Error('purge interrupted'); return batch(statements) }
   assert.notEqual((await w.as(ALICE, 'POST', '/api/v1/workspace/delete', {workspace_id: a.workspace})).status, 200)
   w.env.CONTROL = d1(controlBefore)
   const report = await recover(w, '2', true)
@@ -179,7 +180,7 @@ test('D04: a deletion whose purge failed is still finished after a control resto
 test('D07: reapplyDeletions re-revokes a service identity the control database lists', async () => {
   const w = world()
   await setup(w, ALICE, 'svc-a.access')
-  await recordDeletions(w.env.CONTROL, [{kind: 'service_identity', subject: 'svc-a.access'}], '2026-12-18T12:00:00Z')
+  await w.env.CONTROL.batch(deletionStatements(w.env.CONTROL, await hashAll([{kind: 'service_identity', subject: 'svc-a.access'}]), '2026-12-18T12:00:00Z'))
   const result = await reapplyDeletions(w.env.LEDGER, w.env.CONTROL, w.now)
   assert.equal(result.service_identities, 1)
   assert.ok(w.env.LEDGER.raw.prepare("SELECT revoked_at FROM operator_service_tokens WHERE access_service_identity = 'svc-a.access'").get().revoked_at)

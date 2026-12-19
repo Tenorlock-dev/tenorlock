@@ -3,11 +3,22 @@
 // Lookups that run before a scope exists (sign-in, agent credentials) are grouped and marked auth-only.
 import type { WorkspaceScope } from './scope.ts'
 import { HttpError, cleanText, isoSeconds, newId } from './util.ts'
-import { recordHashes, hashAll, mirrorStatements, allDeletions, logPosition, subjectHash, type DeletionKind } from './control.ts'
+import { hashAll, mirrorStatements, allDeletions, logPosition, subjectHash, type DeletionKind } from './control.ts'
+import { narrow, type CheckpointNamespace } from './checkpoint.ts'
+
+// What a narrowing change needs besides CONTROL: the checkpoint binding and this deployment's epoch (D33).
+export type Guard = { checkpoint: CheckpointNamespace | undefined, epoch: string | undefined }
+// A narrowing change that reached CONTROL but could not be confirmed to the checkpoint is in force, and the next
+// request confirms it. The caller is told 503 so it does not take the result as fully recorded, and may retry.
+const confirmed = (committed: boolean) => { if (!committed) throw new HttpError(503, 'storage_unavailable') }
 
 // Raises the ledger's copy of the control log position (never lowers it). See control_sync (D18 A).
 export const syncStatement = (db: D1Database, seq: number) =>
   db.prepare('UPDATE control_sync SET deletion_seq = max(deletion_seq, ?) WHERE id = 1').bind(seq)
+// CONTROL's narrowing-chain position after a change the ledger mirrors (D33), only ever forward. Recovery uses it to
+// tell whether the ledger still holds every change the checkpoint confirmed.
+export const chainSyncStatement = (db: D1Database, chain: {seq: number, head: string}) =>
+  db.prepare('UPDATE control_sync SET chain_seq = ?, chain_head = ? WHERE id = 1 AND chain_seq < ?').bind(chain.seq, chain.head, chain.seq)
 import { MAX_AGENT_DAYS, mintAgentToken } from './tokens.ts'
 import { DomainError, findAsset, formatUnits } from '../core.ts'
 import { checkAddress } from '../chain/address.ts'
@@ -187,7 +198,7 @@ async function agentAfterWrite(db: D1Database, scope: WorkspaceScope, agentId: s
   if (!agent) throw new HttpError(404, 'not_found')
   return agent
 }
-export async function setGrants(db: D1Database, control: D1Database, scope: WorkspaceScope, agentId: string, body: Record<string, unknown>, requestId: string, nowMs: number) {
+export async function setGrants(db: D1Database, control: D1Database, guard: Guard, scope: WorkspaceScope, agentId: string, body: Record<string, unknown>, requestId: string, nowMs: number) {
   const current = await ownAgent(db, scope, agentId)
   const grants = body.grants
   if (!Array.isArray(grants) || grants.length > 100 || Object.keys(body).length !== 1) throw new HttpError(400, 'invalid_request', 'grants')
@@ -210,27 +221,30 @@ export async function setGrants(db: D1Database, control: D1Database, scope: Work
   const hash = await subjectHash('agent_token', agentId)
   const stored = await control.prepare('SELECT version FROM grant_versions WHERE subject_hash = ?').bind(hash).first<{version: number}>()
   const version = Math.max(current.grant_version, stored?.version ?? 0) + 1
-  await control.prepare('INSERT INTO grant_versions (subject_hash, version) VALUES (?, ?) ON CONFLICT (subject_hash) DO UPDATE SET version = excluded.version')
-    .bind(hash, version).run()
+  const {committed, chain} = await narrow(control, guard.checkpoint, guard.epoch, {deletions: [], grants: [{hash, version}]}, at)
   await db.batch([
+    chainSyncStatement(db, chain),
     db.prepare('UPDATE agents SET grant_version = ? WHERE workspace_id = ? AND id = ?').bind(version, scope.workspaceId, agentId),
     db.prepare('DELETE FROM agent_grants WHERE workspace_id = ? AND agent_id = ?').bind(scope.workspaceId, agentId),
     ...unique.map(g => db.prepare('INSERT INTO agent_grants (workspace_id, agent_id, kind, value) VALUES (?, ?, ?, ?)').bind(scope.workspaceId, agentId, g.kind, g.value)),
     auditStatement(db, scope, 'agent.grants', agentId, requestId, at)
   ])
+  confirmed(committed)
   return agentAfterWrite(db, scope, agentId)
 }
 // Revocation is recorded in the control database first, so a later restore of the ledger cannot revive it.
-export async function revokeAgent(db: D1Database, control: D1Database, scope: WorkspaceScope, agentId: string, requestId: string, nowMs: number) {
+export async function revokeAgent(db: D1Database, control: D1Database, guard: Guard, scope: WorkspaceScope, agentId: string, requestId: string, nowMs: number) {
   await ownAgent(db, scope, agentId)
   const at = isoSeconds(nowMs)
   const entries = await hashAll([{kind: 'agent_token', subject: agentId}])
-  const seq = await recordHashes(control, entries, at)
+  const {position: seq, committed, chain} = await narrow(control, guard.checkpoint, guard.epoch, {deletions: entries, grants: []}, at)
   await db.batch([
+    chainSyncStatement(db, chain),
     db.prepare('UPDATE agents SET revoked_at = coalesce(revoked_at, ?) WHERE workspace_id = ? AND id = ?').bind(at, scope.workspaceId, agentId),
     syncStatement(db, seq), ...mirrorStatements(db, entries, at),
     auditStatement(db, scope, 'agent.revoke', agentId, requestId, at)
   ])
+  confirmed(committed)
   return agentAfterWrite(db, scope, agentId)
 }
 
@@ -296,7 +310,7 @@ const purgeStatements = (db: D1Database, workspaceId: string, operatorId: string
 ]
 
 // Deletion: record hashes in the control database first (this alone blocks access), then hard-delete every row in one batch.
-export async function deleteWorkspace(db: D1Database, control: D1Database, scope: WorkspaceScope, body: Record<string, unknown>, nowMs: number) {
+export async function deleteWorkspace(db: D1Database, control: D1Database, guard: Guard, scope: WorkspaceScope, body: Record<string, unknown>, nowMs: number) {
   if (body.workspace_id !== scope.workspaceId || Object.keys(body).length !== 1) throw new HttpError(400, 'invalid_request', 'workspace_id')
   if (!scope.operatorId) throw new HttpError(403, 'forbidden_scope')
   const at = isoSeconds(nowMs)
@@ -310,11 +324,14 @@ export async function deleteWorkspace(db: D1Database, control: D1Database, scope
     ...agents.map(a => ({kind: 'agent_token' as const, subject: a.id})),
     ...services.map(s => ({kind: 'service_identity' as const, subject: s.identity}))
   ])
-  const seq = await recordHashes(control, entries, at)
+  const {position: seq, committed, chain} = await narrow(control, guard.checkpoint, guard.epoch, {deletions: entries, grants: []}, at)
   // From here every request of the workspace is refused. If the purge below fails part-way, it is finished
   // by reapplyDeletions, which removes any workspace the control database lists.
-  await db.prepare("UPDATE workspaces SET status = 'deleting' WHERE id = ?").bind(scope.workspaceId).run()
+  // The ledger's chain position is recorded with the 'deleting' mark: recovery re-derives every subject of a
+  // deleting workspace (reconcileControl step 3), so from here the ledger holds this change even if the purge stops.
+  await db.batch([db.prepare("UPDATE workspaces SET status = 'deleting' WHERE id = ?").bind(scope.workspaceId), chainSyncStatement(db, chain)])
   await db.batch([...purgeStatements(db, scope.workspaceId, scope.operatorId), syncStatement(db, seq), ...mirrorStatements(db, entries, at)])
+  confirmed(committed)
   return {deleted: true, workspace_id: scope.workspaceId, deleted_at: at}
 }
 

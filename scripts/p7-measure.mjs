@@ -15,6 +15,8 @@
 // so the counter runs it as all(), which reads the same rows. The Node CPU figure is process.cpuUsage() around one
 // request: the app code in this process (routing, JWT and receipt crypto, JSON), without the D1 engine, which runs
 // in workerd. Neither is a Cloudflare figure; runtime CPU and startup belong to P8.
+// checkpoint_calls (D33) counts calls to the recovery checkpoint stub: one read per private request, plus begin and
+// commit on a narrowing write.
 process.env.WRANGLER_SEND_METRICS = 'false'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
@@ -108,7 +110,7 @@ try {
   // One measured request: D1 statements, rows, RPC, Node CPU and wall time.
   async function measure(fn) {
     log.length = 0
-    const httpBefore = rpc.requests.length, callsBefore = rpc.methods().length
+    const httpBefore = rpc.requests.length, callsBefore = rpc.methods().length, kBefore = w.k.calls.length
     const cpu = process.cpuUsage(), t0 = performance.now()
     const r = await fn()
     const wall = performance.now() - t0, used = process.cpuUsage(cpu)
@@ -119,7 +121,7 @@ try {
       auth: {statements: auth.length, rows_read: sum(auth, 'read'), rows_written: sum(auth, 'written')},
       tool: {statements: tool.length, rows_read: sum(tool, 'read'), rows_written: sum(tool, 'written')},
       rpc_http: rpc.requests.length - httpBefore, rpc_calls: rpc.methods().length - callsBefore,
-      node_cpu_us: used.user + used.system, wall_ms: +wall.toFixed(2), sql: log.map(s => `${s.db}: ${s.sql.slice(0, 90)} (r${s.read}/w${s.written})`)}
+      checkpoint_calls: w.k.calls.length - kBefore, node_cpu_us: used.user + used.system, wall_ms: +wall.toFixed(2), sql: log.map(s => `${s.db}: ${s.sql.slice(0, 90)} (r${s.read}/w${s.written})`)}
   }
   const rest = t => () => w.agent('svc-a.access', agent.token, t.path + '?' + new URLSearchParams(argsOf(t)))
   const N = 5
@@ -130,7 +132,7 @@ try {
     const first = runs[0]
     const spread = k => { const v = runs.map(r => r[k]); return Math.min(...v) === Math.max(...v) ? v[0] : `${Math.min(...v)}-${Math.max(...v)}` }
     results[label] = {status: first.status, statements: spread('statements'), rows_read: spread('rows_read'), rows_written: spread('rows_written'),
-      auth: first.auth, tool: first.tool, rpc_http: spread('rpc_http'), rpc_calls: spread('rpc_calls'),
+      auth: first.auth, tool: first.tool, checkpoint_calls: spread('checkpoint_calls'), rpc_http: spread('rpc_http'), rpc_calls: spread('rpc_calls'),
       node_cpu_us_median: median(runs.map(r => r.node_cpu_us)), wall_ms_median: median(runs.map(r => r.wall_ms)), sql: first.sql}
   }
 
