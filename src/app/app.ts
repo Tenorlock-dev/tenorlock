@@ -1,0 +1,227 @@
+// The private TENORLOCK app Worker (MVP-PLAN §6, §9; CONTRACT v0.2). P4 scope: authentication, workspace
+// isolation, agent credentials and grants, export and deletion, audit, log redaction and limits.
+// A small table router instead of Hono, so this file has no dependency and runs in the offline tests.
+import { authenticateAgent, authenticateOperator, rateLimit, accessConfig, type AppEnv, type Deps } from './auth.ts'
+import { MAX_MCP_BYTES, checkCsrf, errorBody, readBody, readJson, toHttpError } from './http.ts'
+import { logLine, type LogEntry } from './log.ts'
+import type { WorkspaceScope } from './scope.ts'
+import * as store from './store.ts'
+import * as register from './register.ts'
+import * as observe from './observe.ts'
+import { RpcChainReader, rpcEndpoint } from '../chain/reader.ts'
+import { HttpError } from './util.ts'
+import { findAsset } from '../core.ts'
+import { TOOLS, restArgs, type AgentCtx } from './agent.ts'
+import { MAX_IMPORT_BYTES } from '../import.ts'
+
+type Ctx = { request: Request, env: AppEnv, deps: Deps, scope: WorkspaceScope, params: string[], url: URL, requestId: string, entry: LogEntry,
+  grants: {wallets: Set<string>, tools: Set<string>} | null }
+type Handler = (c: Ctx) => Promise<unknown>
+type Route = { method: string, pattern: RegExp, template: string, kind: 'operator' | 'agent', write: boolean, tool?: string, created: boolean, handler: Handler }
+
+const ID = '([a-z]{3}_[0-9a-f]{32})'
+// An asset segment is a symbol or a URL-encoded CAIP-19 ID (eip155%3A46630%2Ferc20%3A0x…).
+const ASSET = '([A-Za-z0-9%._-]{1,120})'
+const route = (method: string, template: string, kind: Route['kind'], handler: Handler, tool?: string, created = false): Route => ({
+  method, template, kind, handler, tool, created, write: method !== 'GET',
+  pattern: new RegExp('^' + template.replace(/\{asset\}/g, ASSET).replace(/\{[a-z_]+\}/g, ID) + '$')
+})
+const created = (method: string, template: string, handler: Handler) => route(method, template, 'operator', handler, undefined, true)
+const decoded = (segment: string) => { try { return decodeURIComponent(segment) } catch { throw new HttpError(400, 'invalid_request', 'asset') } }
+// The chain reader for one request, or null when chain reads are off. A setting outside the allowlist is 503.
+function chainFor(c: Ctx): observe.Chain | null {
+  let endpoint
+  try { endpoint = rpcEndpoint(c.env.CHAIN_RPC_URL) } catch { throw new HttpError(503, 'chain_unavailable', null, 'chain_misconfigured') }
+  if (!endpoint) return null
+  let requests = 0
+  const reader = new RpcChainReader({url: endpoint.url, fetch: c.deps.chainFetch ?? c.deps.fetch, sleep: c.deps.sleep, random: c.deps.random,
+    onRequest: () => { requests++ }}, endpoint.sourceId)
+  return {reader, cache: c.deps.cache ?? null, requests: () => requests}
+}
+async function refreshFor(c: Ctx, walletId: string) {
+  const chain = chainFor(c)
+  const result = await observe.refresh(c.env.LEDGER, chain, c.scope, walletId, c.deps.now())
+  c.entry.rpc = result.outcome ?? result.reason
+  c.entry.rpc_requests = chain ? chain.requests() : 0
+  return result
+}
+// Receipts grow with the number of obligations they name, and apply bodies with their resolutions.
+const MAX_LARGE_JSON = 131_072
+
+const ROUTES: Route[] = [
+  route('GET', '/api/v1/me', 'operator', c => store.getMe(c.env.LEDGER, c.scope)),
+  route('GET', '/api/v1/wallets', 'operator', async c => ({wallets: await store.listWallets(c.env.LEDGER, c.scope)})),
+  route('POST', '/api/v1/wallets', 'operator', async c => store.createWallet(c.env.LEDGER, c.scope, await readJson(c.request), c.requestId, c.deps.now())),
+  route('GET', '/api/v1/wallets/{id}', 'operator', c => store.getWallet(c.env.LEDGER, c.scope, c.params[0])),
+  route('POST', '/api/v1/wallets/{id}/observe', 'operator', async c => {
+    await readJson(c.request)
+    return observe.observeWallet(c.env.LEDGER, c.scope, c.params[0], await refreshFor(c, c.params[0]))
+  }),
+  route('GET', '/api/v1/wallets/{id}/observations', 'operator', c => {
+    const asset = oneParam(c.url, 'asset', false)
+    return observe.observationHistory(c.env.LEDGER, c.scope, c.params[0], asset === null ? null : findAsset(asset).assetId)
+  }),
+  route('PATCH', '/api/v1/wallets/{id}', 'operator', async c => store.updateWallet(c.env.LEDGER, c.scope, c.params[0], await readJson(c.request), c.requestId, c.deps.now())),
+  route('GET', '/api/v1/obligations', 'operator', async c => ({obligations: await store.listObligations(c.env.LEDGER, c.scope, oneParam(c.url, 'wallet_id', false))})),
+  route('GET', '/api/v1/obligations/{id}', 'operator', c => register.readObligation(c.env.LEDGER, c.scope, c.params[0])),
+  created('POST', '/api/v1/obligations', async c => register.createObligation(c.env.LEDGER, c.scope, await readJson(c.request), c.requestId, c.deps.now())),
+  route('PATCH', '/api/v1/obligations/{id}', 'operator', async c => register.amendObligation(c.env.LEDGER, c.scope, c.params[0], await readJson(c.request), c.requestId, c.deps.now())),
+  ...(['settle', 'cancel', 'reopen'] as const).map(t => route('POST', `/api/v1/obligations/{id}/${t}`, 'operator',
+    async c => register.transitionObligation(c.env.LEDGER, c.scope, c.params[0], t, await readJson(c.request), c.requestId, c.deps.now()))),
+  route('GET', '/api/v1/reserves', 'operator', c => register.listReserves(c.env.LEDGER, c.scope)),
+  route('PUT', '/api/v1/reserves/{id}/{asset}', 'operator', async c =>
+    register.setReserve(c.env.LEDGER, c.scope, c.params[0], decoded(c.params[1]), await readJson(c.request), c.requestId, c.deps.now())),
+  route('GET', '/api/v1/imports', 'operator', c => register.listImports(c.env.LEDGER, c.scope, c.deps.now())),
+  route('GET', '/api/v1/imports/{id}', 'operator', c => register.getImport(c.env.LEDGER, c.scope, c.params[0], c.deps.now())),
+  route('POST', '/api/v1/imports/{id}/apply', 'operator', async c =>
+    register.applyImport(c.env.LEDGER, c.scope, c.params[0], await readJson(c.request, MAX_LARGE_JSON), c.requestId, c.deps.now())),
+  route('POST', '/api/v1/imports/{id}/discard', 'operator', async c => { await readJson(c.request); return register.discardImport(c.env.LEDGER, c.scope, c.params[0], c.requestId, c.deps.now()) }),
+  route('GET', '/api/v1/assess', 'operator', async c => {
+    const wallet = oneParam(c.url, 'wallet', true)!, asset = oneParam(c.url, 'asset', true)!, proposal = oneParam(c.url, 'proposal', false)
+    findAsset(asset)   // a bad asset or proposal is 400 before any chain read
+    register.proposalOf(proposal)
+    await refreshFor(c, wallet)   // a refresh when the newest observation is over 60 s old (§10)
+    return register.assess(c.env.LEDGER, c.env.RECEIPT_KEYS, c.scope, wallet, asset, proposal, c.deps.now())
+  }),
+  route('POST', '/api/v1/assess/replay', 'operator', async c => register.replay(c.env.LEDGER, c.env.RECEIPT_KEYS, c.scope, await readJson(c.request, MAX_LARGE_JSON), c.deps.now())),
+  route('GET', '/api/v1/schedule', 'operator', c => register.schedule(c.env.LEDGER, c.scope, oneParam(c.url, 'wallet', true)!, oneParam(c.url, 'asset', true)!,
+    oneParam(c.url, 'days', true)!, c.deps.now())),
+  route('GET', '/api/v1/coverage', 'operator', c => register.coverage(c.env.LEDGER, c.scope, c.deps.now())),
+  route('PUT', '/api/v1/workspace/reviewed', 'operator', async c => { await readJson(c.request); return store.markReviewed(c.env.LEDGER, c.scope, c.requestId, c.deps.now()) }),
+  route('GET', '/api/v1/agents', 'operator', async c => ({agents: await store.listAgents(c.env.LEDGER, c.scope)})),
+  route('POST', '/api/v1/agents', 'operator', async c => store.createAgent(c.env.LEDGER, c.scope, await readJson(c.request), c.requestId, c.deps.now())),
+  route('PUT', '/api/v1/agents/{id}/grants', 'operator', async c => store.setGrants(c.env.LEDGER, c.env.CONTROL, c.scope, c.params[0], await readJson(c.request), c.requestId, c.deps.now())),
+  route('POST', '/api/v1/agents/{id}/revoke', 'operator', async c => { await readJson(c.request); return store.revokeAgent(c.env.LEDGER, c.env.CONTROL, c.scope, c.params[0], c.requestId, c.deps.now()) }),
+  route('GET', '/api/v1/export', 'operator', c => store.exportWorkspace(c.env.LEDGER, c.scope, c.deps.now())),
+  route('POST', '/api/v1/workspace/delete', 'operator', async c => store.deleteWorkspace(c.env.LEDGER, c.env.CONTROL, c.scope, await readJson(c.request), c.deps.now())),
+  // The size limit applies while reading, before any parsing (§12). The preview is stored; apply is separate.
+  created('POST', '/api/v1/imports', async c => register.previewImport(c.env.LEDGER, c.scope, await readBody(c.request, MAX_IMPORT_BYTES), c.requestId, c.deps.now())),
+  // The agent REST mirror of the six MCP tools (P7): GET only, each calling the same function as MCP.
+  ...Object.values(TOOLS).map(tool => route('GET', tool.path, 'agent', c => tool.run(agentCtx(c), restArgs(tool, c.url)), tool.name))
+]
+
+// What an agent tool call runs with. The wallet grants were read during authentication of this request.
+export function agentCtx(c: Pick<Ctx, 'env' | 'deps' | 'scope' | 'grants' | 'entry'> & {request?: Request}): AgentCtx {
+  return {db: c.env.LEDGER, receiptKeys: c.env.RECEIPT_KEYS, scope: c.scope, wallets: c.grants!.wallets, nowMs: c.deps.now(),
+    refresh: walletId => refreshFor(c as Ctx, walletId)}
+}
+
+// What every route is, for the read-only inventory test (P7). /mcp is listed separately: POST by protocol,
+// agent-only, and every tool behind it is one of the GET routes below.
+// A function, not a constant: workerd accepts only handlers as named exports of the entry module.
+export function routeInventory() { return ROUTES.map(r => ({method: r.method, template: r.template, kind: r.kind, tool: r.tool ?? null})) }
+
+function oneParam(url: URL, name: string, required: boolean): string | null {
+  const values = url.searchParams.getAll(name)
+  if (values.length > 1 || (required && values.length === 0) || values[0] === '') throw new HttpError(400, 'invalid_request', name)
+  return values[0] ?? null
+}
+
+const HEADERS = {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer'}
+const json = (status: number, body: unknown, extra: Record<string, string> = {}) => new Response(JSON.stringify(body), {status, headers: {...HEADERS, ...extra}})
+
+export type Logger = (line: string) => void
+
+// MCP for agents (P7). Authentication, both rate limits and the grant lookup run first, exactly as for the agent
+// REST routes, and the body is read under a size limit, all before the MCP SDK sees the request. Errors before
+// that point are the app's JSON errors; tool errors inside MCP carry the same codes (src/app/mcp.ts).
+async function mcpRequest(request: Request, env: AppEnv, deps: Deps, entry: LogEntry): Promise<Response> {
+  entry.route = `${request.method} /mcp`
+  if (request.method !== 'POST') throw new HttpError(405, 'method_not_allowed')
+  // An MCP client is not a browser, and browsers send Origin on every POST, so any Origin is refused here, before
+  // the rate limiter, authentication or the SDK (D29; the MCP transport spec requires Origin validation). Leaving
+  // out CORS headers would not do this: a cross-site "simple" request still reaches the server.
+  if (request.headers.has('origin')) throw new HttpError(403, 'csrf_rejected')
+  accessConfig(env)
+  await rateLimit(env, 'ip:' + (request.headers.get('cf-connecting-ip') ?? 'unknown'))
+  const scope = await authenticateAgent(request, env, deps)
+  entry.workspace_id = scope.workspaceId
+  entry.agent_id = scope.agentId
+  await rateLimit(env, 'agt:' + scope.agentId)
+  const grants = await store.agentGrants(env.LEDGER, scope, scope.agentId!)
+  if (!grants.tools.size) throw new HttpError(403, 'forbidden_scope')
+  const body = await readBody(request, MAX_MCP_BYTES)
+  const { serveMcp } = await import('./mcp.ts')
+  const served = await serveMcp(request, body, agentCtx({env, deps, scope, grants, entry}), grants.tools)
+  const headers = new Headers(served.headers)
+  for (const [k, v] of Object.entries(HEADERS)) if (k !== 'content-type') headers.set(k, v)
+  return new Response(served.body, {status: served.status, headers})
+}
+
+export async function handle(request: Request, env: AppEnv, deps: Deps, log: Logger = console.log): Promise<Response> {
+  const started = deps.now()
+  const requestId = crypto.randomUUID()
+  const url = new URL(request.url)
+  const entry: LogEntry = {request_id: requestId, route: 'unmatched'}
+  let response: Response
+  try {
+    if (url.pathname === '/mcp') {
+      response = await mcpRequest(request, env, deps, entry)
+      entry.status = response.status
+      entry.duration_ms = deps.now() - started
+      log(logLine(entry))
+      return response
+    }
+    const candidates = ROUTES.filter(r => r.pattern.test(url.pathname))
+    if (!candidates.length) throw new HttpError(404, 'not_found')
+    const found = candidates.find(r => r.method === request.method)
+    if (!found) throw new HttpError(405, 'method_not_allowed')
+    entry.route = `${found.method} ${found.template}`
+    accessConfig(env)   // fails closed (503) when any auth setting or binding is missing
+    // A first, cheap limit by client address runs before any signature check.
+    await rateLimit(env, 'ip:' + (request.headers.get('cf-connecting-ip') ?? 'unknown'))
+    if (found.kind === 'operator' && found.write) checkCsrf(request, env.APP_ORIGIN!)
+    const scope = found.kind === 'operator' ? await authenticateOperator(request, env, deps) : await authenticateAgent(request, env, deps)
+    entry.workspace_id = scope.workspaceId
+    entry.agent_id = scope.agentId
+    // Operators and each agent have their own key, so an agent cannot use up its operator's allowance.
+    await rateLimit(env, scope.agentId ? 'agt:' + scope.agentId : 'op:' + scope.workspaceId)
+    const grants = found.kind === 'agent' ? await store.agentGrants(env.LEDGER, scope, scope.agentId!) : null
+    if (grants && (!found.tool || !grants.tools.has(found.tool))) throw new HttpError(403, 'forbidden_scope')
+    const params = found.pattern.exec(url.pathname)!.slice(1)
+    const body = await found.handler({request, env, deps, scope, params, url, requestId, entry, grants})
+    if (body === undefined) throw new HttpError(500, 'internal_error')   // never an empty success
+    response = json(found.created || (found.write && found.template === '/api/v1/agents') ? 201 : 200, body)
+  } catch (error) {
+    const e = toHttpError(error)
+    entry.error = e.code
+    const extra: Record<string, string> = e.status === 429 ? {'retry-after': '60'} : e.status === 405 ? {allow: url.pathname === '/mcp' ? 'POST' : 'GET, POST, PUT, PATCH'} : {}
+    response = json(e.status, errorBody(e), extra)
+  }
+  entry.status = response.status
+  entry.duration_ms = deps.now() - started
+  log(logLine(entry))
+  return response
+}
+
+// The Cache API holds public chain reads for 30 s, keyed by chain and address (§10). Best effort: a failure is a miss.
+const workerCache: observe.ReadCache = {
+  async get(key) {
+    const hit = await caches.default.match(new Request('https://chain-cache.invalid/' + key))
+    return hit ? await hit.json() as observe.CachedRead : null
+  },
+  async put(key, value) {
+    await caches.default.put(new Request('https://chain-cache.invalid/' + key),
+      new Response(JSON.stringify(value), {headers: {'content-type': 'application/json', 'cache-control': `max-age=${observe.CACHE_TTL_MS / 1000}`}}))
+  }
+}
+
+// Daily asset verification (§10), for a cron trigger. No trigger is configured yet: adding one is part of P8.
+// It never promotes an asset; promotion is an owner step after the gated live check (P6B).
+export async function scheduledVerification(env: AppEnv, deps: Deps, log: Logger = console.log) {
+  const endpoint = rpcEndpoint(env.CHAIN_RPC_URL)
+  if (!endpoint) return null
+  let requests = 0
+  const reader = new RpcChainReader({url: endpoint.url, fetch: deps.chainFetch ?? deps.fetch, onRequest: () => { requests++ }}, endpoint.sourceId)
+  const report = await observe.verifyAssets(env.LEDGER, reader, deps.now())
+  log(logLine({request_id: crypto.randomUUID(), route: 'scheduled asset-verification', status: 200, rpc: report.status, rpc_requests: requests}))
+  return report
+}
+
+export default {
+  fetch: (request: Request, env: AppEnv) => handle(request, env, {fetch: (input, init) => fetch(input, init), now: () => Date.now(),
+    chainFetch: (input, init) => fetch(input, init), cache: workerCache}),
+  scheduled: (_controller: ScheduledController, env: AppEnv, ctx: ExecutionContext) => {
+    ctx.waitUntil(scheduledVerification(env, {fetch: (input, init) => fetch(input, init), now: () => Date.now()}))
+  }
+}

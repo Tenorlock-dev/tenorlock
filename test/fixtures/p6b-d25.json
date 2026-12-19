@@ -1,0 +1,899 @@
+{
+ "about": "Minimized regression fixture from the P6B live verification (D25, 2026-12-18), kept in the repository by D26. Public Robinhood Chain Testnet data only: the JSON-RPC requests the reader sent and the replies, with block replies cut to number, hash, parent hash and timestamp, and the USDG bytecode replaced by its size and Keccak-256 hash. Failed attempts, timings and local clock readings are left out. Replay it with scripts/p6b-replay.mjs.",
+ "endpoint": "https://rpc.testnet.chain.robinhood.com",
+ "chain_id": "0xb626",
+ "fixture_address": "0xe86477122e38e4f9d6F15faabFB0F2e9fB7962de",
+ "exchanges": [
+  {
+   "request": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "method": "eth_chainId",
+     "params": []
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "latest",
+      false
+     ]
+    }
+   ],
+   "response": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": "0xb626"
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "result": {
+      "number": "0x9eb4c39",
+      "hash": "0xc171d29aebb7decaaea8674078119feda0feb05bfbe06092346b93f8ecccf44d",
+      "parentHash": "0xb703e774819583a372d45cfa12324ceef808397d11f44aa3a099e7223fbd3ba0",
+      "timestamp": "0x6b253445"
+     }
+    }
+   ]
+  },
+  {
+   "request": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "method": "eth_getCode",
+     "params": [
+      "0x7e955252e15c84f5768b83c41a71f9eba181802f",
+      "0x9eb4c39"
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "method": "eth_call",
+     "params": [
+      {
+       "to": "0x7e955252e15c84f5768b83c41a71f9eba181802f",
+       "data": "0x313ce567"
+      },
+      "0x9eb4c39"
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "method": "eth_call",
+     "params": [
+      {
+       "to": "0x7e955252e15c84f5768b83c41a71f9eba181802f",
+       "data": "0x95d89b41"
+      },
+      "0x9eb4c39"
+     ]
+    }
+   ],
+   "response": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "code_bytes": 170,
+     "code_keccak256": "0x864cc9ad53b338b82da1f7cab85ab0b3d5c8861acb422b6fec63cf36234f36a6"
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "result": "0x0000000000000000000000000000000000000000000000000000000000000006"
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": "0x000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000045553444700000000000000000000000000000000000000000000000000000000"
+    }
+   ]
+  },
+  {
+   "request": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "method": "eth_chainId",
+     "params": []
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "latest",
+      false
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "safe",
+      false
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 4,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "finalized",
+      false
+     ]
+    }
+   ],
+   "response": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": "0xb626"
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "result": {
+      "number": "0x9eb4c44",
+      "hash": "0xdd3a0b5ea7cddcfec2d29d649959a4a471b1d5c57da60b97874793a4484d80ee",
+      "parentHash": "0xaa6bc903845788e917764077ed136547bd751eadd20b33269369986cc0bd8f6e",
+      "timestamp": "0x6b253448"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "number": "0x9eb3d78",
+      "hash": "0xc178d6872cd3bc3be49b94ceeeb009ff523b7d7300f3fe73d6773e3430758f4c",
+      "parentHash": "0x4754ac05d73f1cb68542b3ff2a4acb5592566c8994b38e73c77001a2be46b948",
+      "timestamp": "0x6b25316c"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 4,
+     "result": {
+      "number": "0x9eb3625",
+      "hash": "0x5c0db95cc20e52717c71f5badc79968bf714a94a869d47e678907035eed59d2c",
+      "parentHash": "0xf62aeb0dce25d5211d137fd2c34a51f46899b29643eb773d8a68fc1e222c7a88",
+      "timestamp": "0x6b253014"
+     }
+    }
+   ]
+  },
+  {
+   "request": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "0x9eb4c44",
+      false
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "method": "eth_getBalance",
+     "params": [
+      "0xe86477122e38e4f9d6f15faabfb0f2e9fb7962de",
+      "0x9eb4c44"
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "method": "eth_call",
+     "params": [
+      {
+       "to": "0x7e955252e15c84f5768b83c41a71f9eba181802f",
+       "data": "0x70a08231000000000000000000000000e86477122e38e4f9d6f15faabfb0f2e9fb7962de"
+      },
+      "0x9eb4c44"
+     ]
+    }
+   ],
+   "response": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "number": "0x9eb4c44",
+      "hash": "0xdd3a0b5ea7cddcfec2d29d649959a4a471b1d5c57da60b97874793a4484d80ee",
+      "parentHash": "0xaa6bc903845788e917764077ed136547bd751eadd20b33269369986cc0bd8f6e",
+      "timestamp": "0x6b253448"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "result": "0xa58258206cea81"
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": "0x000000000000000000000000000000000000000000000000000007cfe45e25c0"
+    }
+   ]
+  },
+  {
+   "request": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "method": "eth_chainId",
+     "params": []
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "latest",
+      false
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "safe",
+      false
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 4,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "finalized",
+      false
+     ]
+    }
+   ],
+   "response": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": "0xb626"
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "result": {
+      "number": "0x9eb4caa",
+      "hash": "0x747c258d8d7f6bcd648609829d292cc3d6e38fb3504de770189dcd405c6dde5e",
+      "parentHash": "0x7981867943f9e816c57ec9280e3843b261f4a4ee82bf54525682f3e4640234b0",
+      "timestamp": "0x6b25345d"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "number": "0x9eb3d78",
+      "hash": "0xc178d6872cd3bc3be49b94ceeeb009ff523b7d7300f3fe73d6773e3430758f4c",
+      "parentHash": "0x4754ac05d73f1cb68542b3ff2a4acb5592566c8994b38e73c77001a2be46b948",
+      "timestamp": "0x6b25316c"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 4,
+     "result": {
+      "number": "0x9eb3625",
+      "hash": "0x5c0db95cc20e52717c71f5badc79968bf714a94a869d47e678907035eed59d2c",
+      "parentHash": "0xf62aeb0dce25d5211d137fd2c34a51f46899b29643eb773d8a68fc1e222c7a88",
+      "timestamp": "0x6b253014"
+     }
+    }
+   ]
+  },
+  {
+   "request": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "0x9eb4caa",
+      false
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "method": "eth_getBalance",
+     "params": [
+      "0xe86477122e38e4f9d6f15faabfb0f2e9fb7962de",
+      "0x9eb4caa"
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "method": "eth_call",
+     "params": [
+      {
+       "to": "0x7e955252e15c84f5768b83c41a71f9eba181802f",
+       "data": "0x70a08231000000000000000000000000e86477122e38e4f9d6f15faabfb0f2e9fb7962de"
+      },
+      "0x9eb4caa"
+     ]
+    }
+   ],
+   "response": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "number": "0x9eb4caa",
+      "hash": "0x747c258d8d7f6bcd648609829d292cc3d6e38fb3504de770189dcd405c6dde5e",
+      "parentHash": "0x7981867943f9e816c57ec9280e3843b261f4a4ee82bf54525682f3e4640234b0",
+      "timestamp": "0x6b25345d"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "result": "0xa58258206cea81"
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": "0x000000000000000000000000000000000000000000000000000007cfe45e25c0"
+    }
+   ]
+  },
+  {
+   "request": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "method": "eth_chainId",
+     "params": []
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "latest",
+      false
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "safe",
+      false
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 4,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "finalized",
+      false
+     ]
+    }
+   ],
+   "response": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": "0xb626"
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "result": {
+      "number": "0x9eb4cf8",
+      "hash": "0x34fa2cfc1897addd4c893f7866d8f282c48d8232be397676a2ebe7d7fe995fb3",
+      "parentHash": "0x1dc38709b4d78f34069262df600603e2805ed4f79054067a34ac4c46d248a77e",
+      "timestamp": "0x6b25346e"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "number": "0x9eb3d78",
+      "hash": "0xc178d6872cd3bc3be49b94ceeeb009ff523b7d7300f3fe73d6773e3430758f4c",
+      "parentHash": "0x4754ac05d73f1cb68542b3ff2a4acb5592566c8994b38e73c77001a2be46b948",
+      "timestamp": "0x6b25316c"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 4,
+     "result": {
+      "number": "0x9eb3625",
+      "hash": "0x5c0db95cc20e52717c71f5badc79968bf714a94a869d47e678907035eed59d2c",
+      "parentHash": "0xf62aeb0dce25d5211d137fd2c34a51f46899b29643eb773d8a68fc1e222c7a88",
+      "timestamp": "0x6b253014"
+     }
+    }
+   ]
+  },
+  {
+   "request": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "0x9eb4cf8",
+      false
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "method": "eth_getBalance",
+     "params": [
+      "0xe86477122e38e4f9d6f15faabfb0f2e9fb7962de",
+      "0x9eb4cf8"
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "method": "eth_call",
+     "params": [
+      {
+       "to": "0x7e955252e15c84f5768b83c41a71f9eba181802f",
+       "data": "0x70a08231000000000000000000000000e86477122e38e4f9d6f15faabfb0f2e9fb7962de"
+      },
+      "0x9eb4cf8"
+     ]
+    }
+   ],
+   "response": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "number": "0x9eb4cf8",
+      "hash": "0x34fa2cfc1897addd4c893f7866d8f282c48d8232be397676a2ebe7d7fe995fb3",
+      "parentHash": "0x1dc38709b4d78f34069262df600603e2805ed4f79054067a34ac4c46d248a77e",
+      "timestamp": "0x6b25346e"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "result": "0xa58258206cea81"
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": "0x000000000000000000000000000000000000000000000000000007cfe45e25c0"
+    }
+   ]
+  },
+  {
+   "request": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "method": "eth_chainId",
+     "params": []
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "latest",
+      false
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "safe",
+      false
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 4,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "finalized",
+      false
+     ]
+    }
+   ],
+   "response": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": "0xb626"
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "result": {
+      "number": "0x9eb4d5c",
+      "hash": "0x852e809ff297176698e7318f4d1b55ec723ff34161f360dc9f02a16d3a4b7863",
+      "parentHash": "0x2b0659ab79c04605cfcd09a2c0c4dd596e1dc69987891ec0406d081091dee7fd",
+      "timestamp": "0x6b253482"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "number": "0x9eb3d78",
+      "hash": "0xc178d6872cd3bc3be49b94ceeeb009ff523b7d7300f3fe73d6773e3430758f4c",
+      "parentHash": "0x4754ac05d73f1cb68542b3ff2a4acb5592566c8994b38e73c77001a2be46b948",
+      "timestamp": "0x6b25316c"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 4,
+     "result": {
+      "number": "0x9eb3625",
+      "hash": "0x5c0db95cc20e52717c71f5badc79968bf714a94a869d47e678907035eed59d2c",
+      "parentHash": "0xf62aeb0dce25d5211d137fd2c34a51f46899b29643eb773d8a68fc1e222c7a88",
+      "timestamp": "0x6b253014"
+     }
+    }
+   ]
+  },
+  {
+   "request": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "0x9eb4d5c",
+      false
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "method": "eth_getBalance",
+     "params": [
+      "0xe86477122e38e4f9d6f15faabfb0f2e9fb7962de",
+      "0x9eb4d5c"
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "method": "eth_call",
+     "params": [
+      {
+       "to": "0x7e955252e15c84f5768b83c41a71f9eba181802f",
+       "data": "0x70a08231000000000000000000000000e86477122e38e4f9d6f15faabfb0f2e9fb7962de"
+      },
+      "0x9eb4d5c"
+     ]
+    }
+   ],
+   "response": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "number": "0x9eb4d5c",
+      "hash": "0x852e809ff297176698e7318f4d1b55ec723ff34161f360dc9f02a16d3a4b7863",
+      "parentHash": "0x2b0659ab79c04605cfcd09a2c0c4dd596e1dc69987891ec0406d081091dee7fd",
+      "timestamp": "0x6b253482"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "result": "0xa58258206cea81"
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": "0x000000000000000000000000000000000000000000000000000007cfe45e25c0"
+    }
+   ]
+  },
+  {
+   "request": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "method": "eth_chainId",
+     "params": []
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "latest",
+      false
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "safe",
+      false
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 4,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "finalized",
+      false
+     ]
+    }
+   ],
+   "response": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": "0xb626"
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "result": {
+      "number": "0x9eb4db1",
+      "hash": "0xcefdce8cc8284291f0e4d17534a4f3f46f4c0679aeb9a4d3af42438adf2ebf3f",
+      "parentHash": "0xce39a9ba7469e5c550a05abaede88fd94f42c2d124e77d081713ca3243098fb6",
+      "timestamp": "0x6b253494"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": {
+      "number": "0x9eb3d78",
+      "hash": "0xc178d6872cd3bc3be49b94ceeeb009ff523b7d7300f3fe73d6773e3430758f4c",
+      "parentHash": "0x4754ac05d73f1cb68542b3ff2a4acb5592566c8994b38e73c77001a2be46b948",
+      "timestamp": "0x6b25316c"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 4,
+     "result": {
+      "number": "0x9eb3625",
+      "hash": "0x5c0db95cc20e52717c71f5badc79968bf714a94a869d47e678907035eed59d2c",
+      "parentHash": "0xf62aeb0dce25d5211d137fd2c34a51f46899b29643eb773d8a68fc1e222c7a88",
+      "timestamp": "0x6b253014"
+     }
+    }
+   ]
+  },
+  {
+   "request": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "method": "eth_getBlockByNumber",
+     "params": [
+      "0x9eb4db1",
+      false
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "method": "eth_getBalance",
+     "params": [
+      "0xe86477122e38e4f9d6f15faabfb0f2e9fb7962de",
+      "0x9eb4db1"
+     ]
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "method": "eth_call",
+     "params": [
+      {
+       "to": "0x7e955252e15c84f5768b83c41a71f9eba181802f",
+       "data": "0x70a08231000000000000000000000000e86477122e38e4f9d6f15faabfb0f2e9fb7962de"
+      },
+      "0x9eb4db1"
+     ]
+    }
+   ],
+   "response": [
+    {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "number": "0x9eb4db1",
+      "hash": "0xcefdce8cc8284291f0e4d17534a4f3f46f4c0679aeb9a4d3af42438adf2ebf3f",
+      "parentHash": "0xce39a9ba7469e5c550a05abaede88fd94f42c2d124e77d081713ca3243098fb6",
+      "timestamp": "0x6b253494"
+     }
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 2,
+     "result": "0xa58258206cea81"
+    },
+    {
+     "jsonrpc": "2.0",
+     "id": 3,
+     "result": "0x000000000000000000000000000000000000000000000000000007cfe45e25c0"
+    }
+   ]
+  }
+ ],
+ "expected": {
+  "verification": {
+   "status": "ok",
+   "block": {
+    "number": "166415417",
+    "hash": "0xc171d29aebb7decaaea8674078119feda0feb05bfbe06092346b93f8ecccf44d",
+    "time": "2026-12-18T13:25:25Z"
+   },
+   "assets": [
+    {
+     "assetId": "eip155:46630/slip44:60",
+     "outcome": "verified",
+     "codePresent": null,
+     "decimals": 18,
+     "symbol": "ETH",
+     "detail": null
+    },
+    {
+     "assetId": "eip155:46630/erc20:0x7E955252E15c84f5768B83c41a71F9eba181802F",
+     "outcome": "verified",
+     "codePresent": true,
+     "decimals": 6,
+     "symbol": "USDG",
+     "detail": null
+    }
+   ]
+  },
+  "reads": [
+   {
+    "status": "ok",
+    "chainId": 46630,
+    "block": {
+     "number": "166415428",
+     "hash": "0xdd3a0b5ea7cddcfec2d29d649959a4a471b1d5c57da60b97874793a4484d80ee",
+     "time": "2026-12-18T13:25:28Z"
+    },
+    "finality": "soft",
+    "safe": "166411640",
+    "finalized": "166409765",
+    "assets": [
+     {
+      "assetId": "eip155:46630/slip44:60",
+      "status": "ok",
+      "amount": "46586686170000001"
+     },
+     {
+      "assetId": "eip155:46630/erc20:0x7E955252E15c84f5768B83c41a71F9eba181802F",
+      "status": "ok",
+      "amount": "8589471000000"
+     }
+    ]
+   },
+   {
+    "status": "ok",
+    "chainId": 46630,
+    "block": {
+     "number": "166415530",
+     "hash": "0x747c258d8d7f6bcd648609829d292cc3d6e38fb3504de770189dcd405c6dde5e",
+     "time": "2026-12-18T13:25:49Z"
+    },
+    "finality": "soft",
+    "safe": "166411640",
+    "finalized": "166409765",
+    "assets": [
+     {
+      "assetId": "eip155:46630/slip44:60",
+      "status": "ok",
+      "amount": "46586686170000001"
+     },
+     {
+      "assetId": "eip155:46630/erc20:0x7E955252E15c84f5768B83c41a71F9eba181802F",
+      "status": "ok",
+      "amount": "8589471000000"
+     }
+    ]
+   },
+   {
+    "status": "ok",
+    "chainId": 46630,
+    "block": {
+     "number": "166415608",
+     "hash": "0x34fa2cfc1897addd4c893f7866d8f282c48d8232be397676a2ebe7d7fe995fb3",
+     "time": "2026-12-18T13:26:06Z"
+    },
+    "finality": "soft",
+    "safe": "166411640",
+    "finalized": "166409765",
+    "assets": [
+     {
+      "assetId": "eip155:46630/slip44:60",
+      "status": "ok",
+      "amount": "46586686170000001"
+     },
+     {
+      "assetId": "eip155:46630/erc20:0x7E955252E15c84f5768B83c41a71F9eba181802F",
+      "status": "ok",
+      "amount": "8589471000000"
+     }
+    ]
+   },
+   {
+    "status": "ok",
+    "chainId": 46630,
+    "block": {
+     "number": "166415708",
+     "hash": "0x852e809ff297176698e7318f4d1b55ec723ff34161f360dc9f02a16d3a4b7863",
+     "time": "2026-12-18T13:26:26Z"
+    },
+    "finality": "soft",
+    "safe": "166411640",
+    "finalized": "166409765",
+    "assets": [
+     {
+      "assetId": "eip155:46630/slip44:60",
+      "status": "ok",
+      "amount": "46586686170000001"
+     },
+     {
+      "assetId": "eip155:46630/erc20:0x7E955252E15c84f5768B83c41a71F9eba181802F",
+      "status": "ok",
+      "amount": "8589471000000"
+     }
+    ]
+   },
+   {
+    "status": "ok",
+    "chainId": 46630,
+    "block": {
+     "number": "166415793",
+     "hash": "0xcefdce8cc8284291f0e4d17534a4f3f46f4c0679aeb9a4d3af42438adf2ebf3f",
+     "time": "2026-12-18T13:26:44Z"
+    },
+    "finality": "soft",
+    "safe": "166411640",
+    "finalized": "166409765",
+    "assets": [
+     {
+      "assetId": "eip155:46630/slip44:60",
+      "status": "ok",
+      "amount": "46586686170000001"
+     },
+     {
+      "assetId": "eip155:46630/erc20:0x7E955252E15c84f5768B83c41a71F9eba181802F",
+      "status": "ok",
+      "amount": "8589471000000"
+     }
+    ]
+   }
+  ]
+ }
+}

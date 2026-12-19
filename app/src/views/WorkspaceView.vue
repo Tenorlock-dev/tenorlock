@@ -1,0 +1,52 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { api, run, state, loadMe } from '../store.ts'
+
+const confirmId = ref('')
+const deleted = ref(false)
+onMounted(loadMe)
+async function reviewed() { if (await run(() => api.put('/api/v1/workspace/reviewed', {}), 'Register marked as reviewed now.')) await loadMe() }
+async function exportAll() {
+  const data = await run(() => api.get<Record<string, any>>('/api/v1/export'), 'Export ready. Keep the file somewhere safe: it holds your records.')
+  if (!data) return
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'}))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `tenorlock-export-${new Date().toISOString().slice(0, 10)}.json`
+  a.click()
+  URL.revokeObjectURL(url)
+}
+async function remove() {
+  if (confirmId.value.trim() !== state.me!.workspace.id) { state.error = 'Type the workspace ID exactly to confirm.'; return }
+  if (await run(() => api.post('/api/v1/workspace/delete', {workspace_id: confirmId.value.trim()}), 'Workspace deleted.')) deleted.value = true
+}
+</script>
+
+<template>
+  <section aria-labelledby="ws-h">
+    <h1 id="ws-h" class="mb-4 text-2xl font-bold">Workspace</h1>
+    <dl v-if="state.me" class="card mb-6 grid gap-2 sm:grid-cols-[12rem_1fr]">
+      <dt class="font-semibold">Signed in as</dt><dd>{{ state.me.operator.email }}</dd>
+      <dt class="font-semibold">Workspace</dt><dd class="mono">{{ state.me.workspace.id }}</dd>
+      <dt class="font-semibold">Register last reviewed</dt><dd>{{ state.me.workspace.register_reviewed_at ?? 'Never' }}</dd>
+      <dt class="font-semibold">Ledger version</dt><dd>{{ state.me.workspace.ledger_version }}</dd>
+    </dl>
+    <div class="card mb-6 space-y-2">
+      <h2 class="font-semibold">Review</h2>
+      <p class="text-sm">Mark the register as reviewed when you have checked that every current obligation is recorded. Assessments show this date.</p>
+      <button class="btn" :disabled="state.busy" @click="reviewed">Mark reviewed now</button>
+    </div>
+    <div class="card mb-6 space-y-2">
+      <h2 class="font-semibold">Export</h2>
+      <p class="text-sm">Downloads every record of this workspace as JSON.</p>
+      <button class="btn" :disabled="state.busy" @click="exportAll">Download export</button>
+    </div>
+    <form class="card space-y-2 border-red-300" @submit.prevent="remove">
+      <h2 class="font-semibold text-red-900">Delete this workspace</h2>
+      <p class="text-sm">Deletes every record and revokes every agent at once. It cannot be undone here; deleted data stays in Cloudflare's 7-day database history before it is gone.</p>
+      <label class="label" for="ws-confirm">Type the workspace ID to confirm</label>
+      <input id="ws-confirm" v-model="confirmId" class="field mono max-w-md" autocomplete="off" spellcheck="false">
+      <button class="btn btn-danger" :disabled="state.busy || deleted">Delete workspace</button>
+    </form>
+  </section>
+</template>

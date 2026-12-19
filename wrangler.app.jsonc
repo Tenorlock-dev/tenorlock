@@ -1,0 +1,27 @@
+// The private TENORLOCK app Worker (MVP-PLAN §6). LOCAL ONLY for now (decision D17): there is no remote
+// environment here on purpose, and the all-zero database IDs are placeholders, so nothing can be deployed
+// from this file. Creating the real D1 databases, the Access application and a staging deploy each need
+// the owner's explicit approval (P8). It is separate from wrangler.jsonc, which serves the public website.
+// Local use: npx wrangler dev -c wrangler.app.jsonc --local, with the auth settings passed as --var.
+{
+  "name": "tenorlock-app",
+  "main": "src/app/app.ts",
+  "compatibility_date": "2025-10-01",
+  // The MCP handler (P7) imports node:async_hooks, as on the demo Worker.
+  "compatibility_flags": ["nodejs_als"],
+  // The Vue dashboard (D27), built with `npm run build:app`. Static files hold no data; their headers are in
+  // app/public/_headers. Every /api/ request and /mcp run the Worker first, so they are always authenticated.
+  "assets": {"directory": "./app/dist", "run_worker_first": ["/api/*", "/mcp"], "not_found_handling": "single-page-application"},
+  "workers_dev": false,
+  "preview_urls": false,
+  "d1_databases": [
+    {"binding": "LEDGER", "database_name": "tenorlock-ledger", "database_id": "00000000-0000-0000-0000-000000000001", "migrations_dir": "migrations-ledger"},
+    // Deletions and revocations, as hashes. Never restored together with the ledger (MVP-PLAN §18).
+    {"binding": "CONTROL", "database_name": "tenorlock-control", "database_id": "00000000-0000-0000-0000-000000000002", "migrations_dir": "migrations-control"}
+  ],
+  // Approximate and per location (Cloudflare docs). Keys: "ip:<address>" before auth, "ws:<workspace>" after.
+  "ratelimits": [{"name": "RATE_LIMIT", "namespace_id": "4601", "simple": {"limit": 60, "period": 60}}],
+  // Empty on purpose: every request fails closed (503) until these are set. No auth bypass exists.
+  // CONTROL_EPOCH must equal the epoch in both databases (D18). Raising it suspends access for a recovery.
+  "vars": {"ACCESS_ISSUER": "", "ACCESS_AUD": "", "ACCESS_JWKS_URL": "", "APP_ORIGIN": "", "INVITED_OPERATORS": "", "CONTROL_EPOCH": ""}
+}
