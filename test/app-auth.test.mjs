@@ -240,7 +240,7 @@ test('11. logs carry only the allowed fields, never addresses, amounts, labels, 
   // The token is not stored anywhere in either database, only its hash.
   for (const db of [w.env.LEDGER.raw, w.env.CONTROL.raw])
     for (const {name} of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all())
-      assert.ok(!JSON.stringify(db.prepare(`SELECT * FROM "${name}"`).all()).includes(token.split('_').at(-1)), name)
+      assert.ok(!JSON.stringify(db.prepare(`SELECT * FROM "${name}"`).all()).includes(token.slice(41)), name)   // the whole 43-character secret (it can itself contain '_')
 })
 
 // ---- §9 negative tests on the Access assertion --------------------------------------------------------
