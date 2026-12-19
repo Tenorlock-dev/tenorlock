@@ -37,10 +37,12 @@ const DATA_BINDINGS = ['d1_databases', 'kv_namespaces', 'r2_buckets', 'durable_o
   'hyperdrive', 'analytics_engine_datasets', 'ai', 'browser', 'workflows', 'mtls_certificates', 'send_email', 'dispatch_namespaces',
   'secrets_store_secrets', 'images', 'version_metadata', 'tail_consumers', 'pipelines', 'unsafe']
 const FORBIDDEN_VARS = ['INVITED_OPERATORS', 'RECEIPT_KEYS', 'LOG_PSEUDONYM_KEY']   // Worker secrets (D32 item 4, D33), never plain variables
-const CHECKPOINT_BINDING = {name: 'CHECKPOINT', class_name: 'Checkpoint', script_name: 'tenorlock-checkpoint'}
+// The app reaches the checkpoint only through its AppGate entrypoint (D35); only the checkpoint binds its class.
+const APP_GATE_BINDING = {binding: 'CHECKPOINT', service: 'tenorlock-checkpoint', entrypoint: 'AppGate'}
+const SELF_BINDING = {name: 'K', class_name: 'Checkpoint'}
 // The checkpoint class must never restore itself (point-in-time recovery is reachable only from its own code), and
 // the Worker makes no outbound request of any kind.
-const CHECKPOINT_FORBIDDEN = /RestoreBookmark|getBookmarkForTime|getCurrentBookmark|\bfetch\s*\(\s*[^)\s]|\bconnect\s*\(|WebSocket|deleteAll|\benv\./
+const CHECKPOINT_FORBIDDEN = /RestoreBookmark|getBookmarkForTime|getCurrentBookmark|\bfetch\s*\(\s*[^)\s]|\bconnect\s*\(|WebSocket|deleteAll|\benv\.(?!K\b)/
 
 export function lint(config, {kind, gate, root = ROOT}) {
   const problems = []
@@ -79,7 +81,9 @@ export function lint(config, {kind, gate, root = ROOT}) {
 
   if (kind === 'checkpoint') {
     no(!String(config.main).endsWith('src/checkpoint/worker.ts'), 'checkpoint: main must be src/checkpoint/worker.ts')
-    for (const key of DATA_BINDINGS) no(config[key] !== undefined && !(Array.isArray(config[key]) && config[key].length === 0), `checkpoint: no ${key}`)
+    for (const key of DATA_BINDINGS.filter(k => k !== 'durable_objects')) no(config[key] !== undefined && !(Array.isArray(config[key]) && config[key].length === 0), `checkpoint: no ${key}`)
+    no(JSON.stringify(config.durable_objects) !== JSON.stringify({bindings: [SELF_BINDING]}),
+      'checkpoint: durable_objects must be exactly K, bound to its own Checkpoint class (no script_name)')
     no(config.vars && Object.keys(config.vars).length > 0, 'checkpoint: no vars')
     no(config.secrets?.required?.length > 0, 'checkpoint: no secrets')
     no(config.assets !== undefined, 'checkpoint: no assets')
@@ -89,6 +93,11 @@ export function lint(config, {kind, gate, root = ROOT}) {
     no(config.exports !== undefined, 'checkpoint: declare the class by its v1 migration only')
     const code = (src('src/checkpoint/worker.ts') + src('src/checkpoint/core.ts')).replace(/\/\/.*$/gm, '')
     no(!code.includes('class Checkpoint extends DurableObject'), 'checkpoint: this tree has no Checkpoint class')
+    // The app's entrypoint must have no administrative method (D35 item 5).
+    const gateBody = code.slice(code.indexOf('export class AppGate '), code.indexOf('\n}', code.indexOf('export class AppGate ')))
+    no(!code.includes('export class AppGate extends WorkerEntrypoint') || !code.includes('export class RecoveryAdmin extends WorkerEntrypoint'),
+      'checkpoint: this tree has no AppGate and RecoveryAdmin entrypoints (pre-D35 build)')
+    no(/^\s+(transitions|recreate|resolve|suspend|reopen)\(/m.test(gateBody), 'checkpoint: the AppGate entrypoint exposes an administrative method')
     no(CHECKPOINT_FORBIDDEN.test(code), 'checkpoint: the class may not restore itself, read env or make outbound requests')
     return problems
   }
@@ -105,10 +114,10 @@ export function lint(config, {kind, gate, root = ROOT}) {
 
   // n and n-rpc: the first data-capable build and its G2b variant.
   no(!String(config.main).endsWith('src/app/app.ts'), `${kind}: main must be src/app/app.ts`)
-  for (const key of DATA_BINDINGS.filter(k => !['d1_databases', 'ratelimits', 'durable_objects'].includes(k)))
+  for (const key of DATA_BINDINGS.filter(k => !['d1_databases', 'ratelimits', 'services'].includes(k)))
     no(config[key] !== undefined && !(Array.isArray(config[key]) && config[key].length === 0), `${kind}: no ${key}`)
-  no(JSON.stringify(config.durable_objects) !== JSON.stringify({bindings: [CHECKPOINT_BINDING]}),
-    `${kind}: durable_objects must be exactly the CHECKPOINT binding to tenorlock-checkpoint's Checkpoint class`)
+  no(JSON.stringify(config.services) !== JSON.stringify([APP_GATE_BINDING]),
+    `${kind}: services must be exactly CHECKPOINT, bound to tenorlock-checkpoint's AppGate entrypoint (never RecoveryAdmin or the class itself)`)
   const d1 = config.d1_databases ?? []
   no(d1.length !== 2 || d1.map(b => b.binding).sort().join() !== 'CONTROL,LEDGER', `${kind}: d1_databases must be exactly LEDGER and CONTROL`)
   for (const b of d1) {

@@ -1,29 +1,34 @@
-// The app's side of the recovery checkpoint K (D32 item 2, D33). K lives in the tenorlock-checkpoint Worker's
-// Durable Object and is reached through the cross-Worker binding CHECKPOINT. This module:
+// The app's side of the recovery checkpoint K (D32 item 2, D33, D35). K lives in the tenorlock-checkpoint Worker's
+// Durable Object; the app reaches it only through the service binding CHECKPOINT to that Worker's AppGate
+// entrypoint, which cannot suspend, recreate, resolve or reopen K. This module:
 // - keeps CONTROL's narrowing chain (migration 0005): every deletion, revocation, operator block and
 //   grant-version raise is appended with a running SHA-256 head;
 // - announces each narrowing change to K before writing CONTROL, and confirms it after (narrow);
 // - checks K on every private request (gate), and denies (503) when K is unavailable, recovering, at another
 //   epoch, behind, ahead, divergent, or holding a change left in flight past the grace period.
 import { GENESIS, type Intent, type KState, type ReopenReason, type SuspendReason } from '../checkpoint/core.ts'
+import { APP_METHODS } from '../checkpoint/surface.ts'
 import { deletionStatements, logPosition, type Hashed } from './control.ts'
 import { HttpError, sha256Hex } from './util.ts'
 
 export { GENESIS }
-export type CheckpointStub = {
+// What the app's service binding reaches: the AppGate entrypoint of tenorlock-checkpoint (D35). It has no method
+// that can suspend, recreate, resolve or reopen K; those are on CheckpointAdmin, used only by the recovery steps.
+export type CheckpointGate = {
   read(): Promise<KState | null>
   init(): Promise<KState>
-  recreate(epoch: number): Promise<KState>
   begin(intent: Intent, epoch: number): Promise<KState>
   commit(id: string): Promise<KState>
   abort(id: string): Promise<KState>
+}
+export type CheckpointAdmin = {
+  read(): Promise<KState | null>
+  transitions(): Promise<unknown[]>
+  recreate(epoch: number): Promise<KState>
   resolve(id: string, outcome: 'commit' | 'abort'): Promise<KState>
   suspend(epoch: number, reason: SuspendReason): Promise<KState>
   reopen(epoch: number, seq: number, head: string, reason: ReopenReason): Promise<KState>
 }
-// The shape of a Durable Object namespace binding, kept structural so the tests can supply one.
-export type CheckpointNamespace = { idFromName(name: string): unknown, get(id: never): CheckpointStub }
-export const K_NAME = 'tenorlock-checkpoint-v1'
 // A change announced to K but not yet confirmed is tolerated this long; after that it is unresolved, and every
 // private request is refused until it is resolved (by the next request, or by an administrator).
 export const PENDING_GRACE_MS = 30_000
@@ -36,9 +41,12 @@ export class Suspended extends HttpError {
   constructor(detail: string) { super(503, 'auth_unavailable'); this.detail = detail }
 }
 
-export function checkpoint(ns: CheckpointNamespace | undefined): CheckpointStub {
-  if (!ns || typeof ns.idFromName !== 'function' || typeof ns.get !== 'function') throw new Suspended('checkpoint_unavailable')
-  try { return ns.get(ns.idFromName(K_NAME) as never) } catch { throw new Suspended('checkpoint_unavailable') }
+// The app's binding, or 503. A real service binding answers every property with an RPC method; the check catches a
+// missing binding or a configuration that is not one.
+export function checkpoint(gate: CheckpointGate | undefined): CheckpointGate {
+  if (!gate || typeof gate !== 'object' && typeof gate !== 'function') throw new Suspended('checkpoint_unavailable')
+  for (const m of APP_METHODS) if (typeof (gate as Record<string, unknown>)[m] !== 'function') throw new Suspended('checkpoint_unavailable')
+  return gate
 }
 
 // ---- The narrowing chain in CONTROL ----
@@ -86,8 +94,8 @@ export async function narrowingStatements(control: D1Database, tail: Tail, chang
 // the change stays in flight: the next request confirms it if CONTROL has it, and after the grace period
 // everything is refused until an administrator resolves it. If step 3 fails, the change is in force anyway
 // (CONTROL has it) and the next request confirms it; the caller learns through `committed`.
-export async function narrow(control: D1Database, ns: CheckpointNamespace | undefined, epoch: string | undefined, change: Narrowing, at: string) {
-  const stub = checkpoint(ns)
+export async function narrow(control: D1Database, gate: CheckpointGate | undefined, epoch: string | undefined, change: Narrowing, at: string) {
+  const stub = checkpoint(gate)
   if (!epoch || !/^[1-9][0-9]{0,8}$/.test(epoch)) throw new Suspended('checkpoint_epoch')
   const entries = entriesOf(change)
   // Another writer's change in flight, or one that moved K after this read, is waited for briefly: re-read and retry.
@@ -148,9 +156,9 @@ export function assess(k: unknown, tail: Tail, epoch: number, nowMs: number): Ve
 }
 
 // Started before the control query, so the Durable Object round trip overlaps it. Never rejects.
-export function readCheckpoint(ns: CheckpointNamespace | undefined) {
-  let stub: CheckpointStub
-  try { stub = checkpoint(ns) } catch { return Promise.resolve({stub: null, k: null, failed: true}) }
+export function readCheckpoint(gate: CheckpointGate | undefined) {
+  let stub: CheckpointGate
+  try { stub = checkpoint(gate) } catch { return Promise.resolve({stub: null, k: null, failed: true}) }
   return stub.read().then(k => ({stub, k, failed: false}), () => ({stub, k: null, failed: true}))
 }
 

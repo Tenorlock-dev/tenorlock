@@ -45,7 +45,8 @@ test('DL2. the tracked configs: C0 lints clean as it is; the app config is not d
     assert.ok(problems.some(p => p.includes(expected)), expected)
   assert.ok(!('INVITED_OPERATORS' in app.vars), 'the invite list is a secret, not a variable')
   assert.deepEqual(app.secrets.required, ['INVITED_OPERATORS', 'RECEIPT_KEYS', 'LOG_PSEUDONYM_KEY'])
-  assert.deepEqual(app.durable_objects, {bindings: [{name: 'CHECKPOINT', class_name: 'Checkpoint', script_name: 'tenorlock-checkpoint'}]})
+  assert.deepEqual(app.services, [{binding: 'CHECKPOINT', service: 'tenorlock-checkpoint', entrypoint: 'AppGate'}])
+  assert.equal(app.durable_objects, undefined, 'the app holds no Durable Object binding (D35)')
   assert.equal(app.migrations, undefined, 'tenorlock-app carries no Durable Object migration (D33)')
   assert.deepEqual(lint(parseJsonc(readFileSync(join(ROOT, 'wrangler.checkpoint.jsonc'), 'utf8')), {kind: 'checkpoint', gate: 'g1'}), [])
   assert.deepEqual(app.observability, {logs: {enabled: true, invocation_logs: false, head_sampling_rate: 1}, traces: {enabled: false}, issues: {enabled: false}, redact_query_string: true})
@@ -91,9 +92,14 @@ test('DL3. each unsafe change is refused, by key name', () => {
     ['n', c => { c.env = {staging: {}} }, 'no named environments'],
     ['n', c => { c.name = 'tenorlock-app-n' }, 'name must be tenorlock-app'],
     // D33: the checkpoint Worker and the binding to it.
-    ['n', c => { delete c.durable_objects }, 'exactly the CHECKPOINT binding'],
-    ['n', c => { c.durable_objects.bindings[0].script_name = 'tenorlock-app' }, 'exactly the CHECKPOINT binding'],
-    ['n', c => { c.durable_objects.bindings.push({name: 'X', class_name: 'X'}) }, 'exactly the CHECKPOINT binding'],
+    ['n', c => { delete c.services }, 'services must be exactly CHECKPOINT'],
+    ['n', c => { c.services[0].entrypoint = 'RecoveryAdmin' }, 'services must be exactly CHECKPOINT'],
+    ['n', c => { delete c.services[0].entrypoint }, 'services must be exactly CHECKPOINT'],
+    ['n', c => { c.services.push({binding: 'X', service: 'tenorlock-app'}) }, 'services must be exactly CHECKPOINT'],
+    ['n', c => { c.durable_objects = {bindings: [{name: 'CHECKPOINT', class_name: 'Checkpoint', script_name: 'tenorlock-checkpoint'}]} }, 'n: no durable_objects'],
+    ['checkpoint', c => { delete c.durable_objects }, 'durable_objects must be exactly K'],
+    ['checkpoint', c => { c.durable_objects.bindings[0].script_name = 'tenorlock-checkpoint' }, 'durable_objects must be exactly K'],
+    ['checkpoint', c => { c.durable_objects.bindings.push({name: 'X', class_name: 'X', script_name: 'tenorlock-app'}) }, 'durable_objects must be exactly K'],
     ['n', c => { c.migrations = [{tag: 'v1', new_sqlite_classes: ['Checkpoint']}] }, 'no Durable Object migrations in tenorlock-app'],
     ['n', c => { c.vars.LOG_PSEUDONYM_KEY = 'x' }, 'LOG_PSEUDONYM_KEY is a Worker secret'],
     ['n', c => { c.secrets.required = ['INVITED_OPERATORS', 'RECEIPT_KEYS'] }, 'secrets.required must list LOG_PSEUDONYM_KEY'],
@@ -149,6 +155,12 @@ test('DL7. the checkpoint class may not restore itself, read bindings or reach t
     cpSync(join(ROOT, 'src/checkpoint/core.ts'), join(root, 'src/checkpoint/core.ts'))
     assert.ok(lint(config, {kind: 'checkpoint', gate: 'g1', root}).some(p => p.includes('may not restore itself')), bad)
   }
+  // The app's entrypoint may not gain an administrative method (D35 item 5).
+  const root = mkdtempSync(join(tmpdir(), 'tlk-ck-gate-'))
+  mkdirSync(join(root, 'src/checkpoint'), {recursive: true})
+  writeFileSync(join(root, 'src/checkpoint/worker.ts'), worker.replace('  abort(id: string) { return k(this.env).abort(id) }', '  abort(id: string) { return k(this.env).abort(id) }\n  reopen(epoch: number, seq: number, head: string, reason: ReopenReason) { return k(this.env).reopen(epoch, seq, head, reason) }'))
+  cpSync(join(ROOT, 'src/checkpoint/core.ts'), join(root, 'src/checkpoint/core.ts'))
+  assert.ok(lint(config, {kind: 'checkpoint', gate: 'g1', root}).some(p => p.includes('AppGate entrypoint exposes an administrative method')))
   // Its only HTTP answer is 404, from the Worker and from the object.
   assert.ok(worker.includes('export default {\n  fetch: () => new Response(null, {status: 404})\n}'), 'the Worker answers 404')
   assert.ok(worker.includes('fetch() { return new Response(null, {status: 404}) }'), 'the object answers 404')

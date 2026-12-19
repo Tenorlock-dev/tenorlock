@@ -19,10 +19,12 @@
     // Deletions and revocations, as hashes. Never restored together with the ledger (MVP-PLAN §18).
     {"binding": "CONTROL", "database_name": "tenorlock-control", "database_id": "00000000-0000-0000-0000-000000000002", "migrations_dir": "migrations-control"}
   ],
-  // The recovery checkpoint (D33): a Durable Object class of the separate tenorlock-checkpoint Worker
-  // (wrangler.checkpoint.jsonc). A cross-Worker binding carries no class migration, so this Worker can still roll
-  // back to C0. Locally, run both: npx wrangler dev -c wrangler.app.jsonc -c wrangler.checkpoint.jsonc --local.
-  "durable_objects": {"bindings": [{"name": "CHECKPOINT", "class_name": "Checkpoint", "script_name": "tenorlock-checkpoint"}]},
+  // The recovery checkpoint (D33, D35): a service binding to the AppGate entrypoint of the separate
+  // tenorlock-checkpoint Worker (wrangler.checkpoint.jsonc), which can read K and announce, confirm or withdraw a
+  // change, and cannot suspend, recreate, resolve or reopen it. This Worker holds no Durable Object binding and no
+  // class migration, so it can still roll back to C0. Locally, run both in one session:
+  // npx wrangler dev -c wrangler.app.jsonc -c wrangler.checkpoint.jsonc --local.
+  "services": [{"binding": "CHECKPOINT", "service": "tenorlock-checkpoint", "entrypoint": "AppGate"}],
   // Approximate and per location (Cloudflare docs). Keys: "ip:<address>" before auth, "ws:<workspace>" after.
   "ratelimits": [{"name": "RATE_LIMIT", "namespace_id": "4601", "simple": {"limit": 60, "period": 60}}],
   // Empty on purpose: every request fails closed (503) until these are set. No auth bypass exists.

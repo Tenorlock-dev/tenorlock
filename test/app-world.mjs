@@ -41,7 +41,7 @@ export function world({limit = 1000} = {}) {
   const jwksCalls = {n: 0, fail: false}
   const k = fakeCheckpoint(() => now)
   const env = {
-    CHECKPOINT: k.ns, LOG_PSEUDONYM_KEY: LOG_KEY,
+    CHECKPOINT: k.gate, LOG_PSEUDONYM_KEY: LOG_KEY,
     LEDGER: ledger(), CONTROL: control(),
     RATE_LIMIT: {async limit({key}) { const n = (counts.get(key) ?? 0) + 1; counts.set(key, n); return {success: n <= limit} }},
     ACCESS_ISSUER: ISSUER, ACCESS_AUD: AUD, ACCESS_JWKS_URL: JWKS_URL, APP_ORIGIN: ORIGIN, CONTROL_EPOCH: '1', RECEIPT_KEYS: `k1:${b64u(new Uint8Array(32).fill(17))}`,

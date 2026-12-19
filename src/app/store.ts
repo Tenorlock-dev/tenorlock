@@ -4,10 +4,10 @@
 import type { WorkspaceScope } from './scope.ts'
 import { HttpError, cleanText, isoSeconds, newId } from './util.ts'
 import { hashAll, mirrorStatements, allDeletions, logPosition, subjectHash, type DeletionKind } from './control.ts'
-import { narrow, type CheckpointNamespace } from './checkpoint.ts'
+import { narrow, type CheckpointGate } from './checkpoint.ts'
 
 // What a narrowing change needs besides CONTROL: the checkpoint binding and this deployment's epoch (D33).
-export type Guard = { checkpoint: CheckpointNamespace | undefined, epoch: string | undefined }
+export type Guard = { checkpoint: CheckpointGate | undefined, epoch: string | undefined }
 // A narrowing change that reached CONTROL but could not be confirmed to the checkpoint is in force, and the next
 // request confirms it. The caller is told 503 so it does not take the result as fully recorded, and may retry.
 const confirmed = (committed: boolean) => { if (!committed) throw new HttpError(503, 'storage_unavailable') }

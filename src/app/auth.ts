@@ -4,7 +4,7 @@
 import { verifyAccessJwt, type AccessConfig } from './access.ts'
 import { issueScope, type WorkspaceScope } from './scope.ts'
 import { controlStatus, type Subject } from './control.ts'
-import { GENESIS, gate, readCheckpoint, type CheckpointNamespace } from './checkpoint.ts'
+import { GENESIS, gate, readCheckpoint, type CheckpointGate } from './checkpoint.ts'
 import { parseBearer } from './tokens.ts'
 import { findAgent, findOperator, findServiceBinding, provisionOperator, touchAgent, type AgentRow } from './store.ts'
 import { HttpError, sameText, sha256Hex } from './util.ts'
@@ -14,7 +14,7 @@ export type AppEnv = {
   LEDGER: D1Database
   CONTROL: D1Database
   // The recovery checkpoint (D33): a Durable Object of the tenorlock-checkpoint Worker. Missing means 503.
-  CHECKPOINT?: CheckpointNamespace
+  CHECKPOINT?: CheckpointGate
   // Keyed HMAC for log pseudonyms (D33): a required secret, base64url of at least 32 bytes (src/app/log.ts).
   LOG_PSEUDONYM_KEY?: string
   RATE_LIMIT?: RateLimiter

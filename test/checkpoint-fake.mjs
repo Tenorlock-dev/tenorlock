@@ -1,8 +1,10 @@
 // The recovery checkpoint for the offline tests: the real CheckpointCore (src/checkpoint/core.ts) on node:sqlite,
-// behind a namespace and stub shaped like the cross-Worker Durable Object binding. Results are structured-cloned
+// behind two surfaces shaped like the Worker's entrypoints (D35): `gate`, the app's AppGate binding, with exactly
+// APP_METHODS, and `admin`, the recovery Worker's RecoveryAdmin binding, with exactly ADMIN_METHODS. Results are structured-cloned
 // as Durable Object RPC would. `faults` makes the whole object unreachable, or single methods fail. Not a test file.
 import { DatabaseSync } from 'node:sqlite'
 import { CheckpointCore } from '../src/checkpoint/core.ts'
+import { APP_METHODS, ADMIN_METHODS } from '../src/checkpoint/surface.ts'
 
 export function fakeCheckpoint(clock, path = ':memory:') {
   const db = new DatabaseSync(path)
@@ -29,7 +31,9 @@ export function fakeCheckpoint(clock, path = ':memory:') {
     abort: wrap('abort', id => core.abort(id, clock())),
     resolve: wrap('resolve', (id, outcome) => core.resolve(id, outcome, clock())),
     suspend: wrap('suspend', (epoch, reason) => core.suspend(epoch, reason, clock())),
-    reopen: wrap('reopen', (epoch, seq, head, reason) => core.reopen(epoch, seq, head, reason, clock()))
+    reopen: wrap('reopen', (epoch, seq, head, reason) => core.reopen(epoch, seq, head, reason, clock())),
+    transitions: wrap('transitions', () => core.transitions())
   }
-  return {ns: {idFromName: name => name, get: () => stub}, stub, core, db, faults, calls}
+  const surface = methods => Object.freeze(Object.fromEntries(methods.map(m => [m, stub[m]])))
+  return {gate: surface(APP_METHODS), admin: surface(ADMIN_METHODS), stub, core, db, faults, calls}
 }
