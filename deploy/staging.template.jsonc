@@ -1,0 +1,32 @@
+// The P8 staging overlay (D32 item 1). Placeholders only: real values never enter a tracked file. The renderer
+// (scripts/render-staging.mjs) merges one block onto wrangler.c0.jsonc or wrangler.app.jsonc, fills the
+// {{PLACEHOLDERS}} from TLK_* environment variables, writes the result under .wrangler/staging/ (untracked), and
+// runs scripts/deploy-lint.mjs on it. Every kind keeps workers.dev and preview URLs off and invocation logs off.
+//   c0         the first artifact ever deployed: C0 with no hostname (unreachable)
+//   c0-routed  C0 with the staging hostname attached, for the protection checks before any data-capable build
+//   n          the first data-capable build: the app, staging databases, Access settings; chain reads off
+//   n-rpc      n plus the public testnet RPC, for the G2b window only (the lint refuses it in any other gate)
+{
+  "c0": {},
+  "c0-routed": {
+    "routes": [{"pattern": "{{STAGING_HOST}}", "custom_domain": true}]
+  },
+  "n": {
+    "routes": [{"pattern": "{{STAGING_HOST}}", "custom_domain": true}],
+    "d1_databases": [
+      {"binding": "LEDGER", "database_name": "tenorlock-ledger-staging", "database_id": "{{LEDGER_DB_ID}}", "migrations_dir": "migrations-ledger"},
+      {"binding": "CONTROL", "database_name": "tenorlock-control-staging", "database_id": "{{CONTROL_DB_ID}}", "migrations_dir": "migrations-control"}
+    ],
+    "vars": {
+      "ACCESS_ISSUER": "https://{{TEAM}}.cloudflareaccess.com",
+      "ACCESS_AUD": "{{ACCESS_AUD}}",
+      "ACCESS_JWKS_URL": "https://{{TEAM}}.cloudflareaccess.com/cdn-cgi/access/certs",
+      "APP_ORIGIN": "https://{{STAGING_HOST}}",
+      "CONTROL_EPOCH": "{{CONTROL_EPOCH}}"
+    }
+  },
+  "n-rpc": {
+    "extends": "n",
+    "vars": {"CHAIN_RPC_URL": "{{PUBLIC_TESTNET_RPC}}"}
+  }
+}

@@ -1,0 +1,65 @@
+// Renders one P8 staging config (D32 item 1) from the tracked base config and deploy/staging.template.jsonc,
+// fills the placeholders from TLK_* environment variables, writes it where Git never sees it, and lints it.
+// Local only: no network, no account. It prints the output path and the lint result, never a value.
+//
+//   TLK_STAGING_HOST=… TLK_TEAM=… TLK_ACCESS_AUD=… TLK_LEDGER_DB_ID=… TLK_CONTROL_DB_ID=… \
+//     node scripts/render-staging.mjs --kind n --gate g1 [--out <path>]
+//
+// Inputs by kind: c0 none; c0-routed TLK_STAGING_HOST; n and n-rpc all five, plus TLK_CONTROL_EPOCH (default 1).
+// The output defaults to .wrangler/staging/<kind>.jsonc (ignored by Git). A path inside the repository anywhere
+// else is refused, so a rendered config with real IDs cannot land in a tracked file.
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
+import { parseJsonc, lint, KINDS, GATES } from './deploy-lint.mjs'
+import { PUBLIC_TESTNET_RPC } from '../src/chain/reader.ts'
+
+const ROOT = resolve(new URL('..', import.meta.url).pathname)
+const INPUTS = {STAGING_HOST: 'TLK_STAGING_HOST', TEAM: 'TLK_TEAM', ACCESS_AUD: 'TLK_ACCESS_AUD', LEDGER_DB_ID: 'TLK_LEDGER_DB_ID',
+  CONTROL_DB_ID: 'TLK_CONTROL_DB_ID', CONTROL_EPOCH: 'TLK_CONTROL_EPOCH'}
+
+export function render(kind, values, outPath) {
+  if (!KINDS.includes(kind)) throw new Error(`unknown kind (expected one of ${KINDS.join(', ')})`)
+  const template = parseJsonc(readFileSync(join(ROOT, 'deploy/staging.template.jsonc'), 'utf8'))
+  const overlayOf = k => { const o = template[k]; const {extends: parent, ...rest} = o; return parent ? merge(overlayOf(parent), rest) : rest }
+  const base = parseJsonc(readFileSync(join(ROOT, kind.startsWith('c0') ? 'wrangler.c0.jsonc' : 'wrangler.app.jsonc'), 'utf8'))
+  let config = merge(base, overlayOf(kind))
+  // Fill placeholders from the given values only; an unfilled one stays and the lint refuses it.
+  const fill = s => s.replace(/\{\{([A-Z_]+)\}\}/g, (m, name) => name === 'PUBLIC_TESTNET_RPC' ? PUBLIC_TESTNET_RPC : values[name] ?? m)
+  config = JSON.parse(JSON.stringify(config), (_k, v) => typeof v === 'string' ? fill(v) : v)
+  // Paths in a Wrangler config are relative to the config file, which now lives elsewhere.
+  const outDir = dirname(outPath)
+  const rel = p => relative(outDir, join(ROOT, p)) || '.'
+  config.main = rel(config.main)
+  if (config.assets?.directory) config.assets = {...config.assets, directory: rel(config.assets.directory)}
+  if (config.d1_databases) config.d1_databases = config.d1_databases.map(b => ({...b, migrations_dir: rel(b.migrations_dir)}))
+  return config
+}
+// Top-level keys replace, except vars, which merge (n-rpc adds CHAIN_RPC_URL to n's).
+function merge(base, overlay) {
+  const out = {...base}
+  for (const [k, v] of Object.entries(overlay)) out[k] = k === 'vars' ? {...(base.vars ?? {}), ...v} : v
+  return out
+}
+export function safeOut(path) {
+  const abs = resolve(path)
+  const inRepo = abs === ROOT || abs.startsWith(ROOT + '/')
+  if (inRepo && !abs.startsWith(join(ROOT, '.wrangler') + '/')) throw new Error('refusing to write a rendered config inside the repository outside .wrangler/')
+  return abs
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const args = process.argv.slice(2)
+  const opt = k => args.includes('--' + k) ? args[args.indexOf('--' + k) + 1] : undefined
+  const kind = opt('kind'), gate = opt('gate')
+  if (!KINDS.includes(kind) || !GATES.includes(gate)) { console.error('usage: render-staging.mjs --kind <c0|c0-routed|n|n-rpc> --gate <g1|g2a|g2b|g2c> [--out <path>]'); process.exit(2) }
+  const out = safeOut(opt('out') ?? join(ROOT, '.wrangler/staging', `${kind}.jsonc`))
+  const values = Object.fromEntries(Object.entries(INPUTS).map(([k, env]) => [k, process.env[env]]).filter(([, v]) => v !== undefined))
+  values.CONTROL_EPOCH ??= '1'
+  const config = render(kind, values, out)
+  mkdirSync(dirname(out), {recursive: true})
+  writeFileSync(out, '// Rendered by scripts/render-staging.mjs. Untracked; holds real IDs. Do not copy into the repository.\n' + JSON.stringify(config, null, 2) + '\n', {mode: 0o600})
+  const problems = lint(config, {kind, gate})
+  console.log(`rendered ${kind} to ${relative(process.cwd(), out)}`)
+  if (problems.length) { console.error(`deploy lint: ${problems.length} problem(s)\n` + problems.map(p => '  - ' + p).join('\n')); process.exit(1) }
+  console.log(`deploy lint: pass (${kind}, ${gate})`)
+}
