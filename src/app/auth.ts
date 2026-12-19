@@ -17,7 +17,7 @@ export type AppEnv = {
   ACCESS_AUD?: string
   ACCESS_JWKS_URL?: string
   APP_ORIGIN?: string
-  INVITED_OPERATORS?: string
+  INVITED_OPERATORS?: string   // required Worker secret (D32): comma-separated addresses, validated by invitations()
   CONTROL_EPOCH?: string
   RECEIPT_KEYS?: string   // Worker secret: kid:base64url[,kid:base64url]; the first signs (src/app/receipt.ts)
   // Chain reads (P6). Unset: off, and no request is made. Allowed: the public testnet RPC, or a loopback
@@ -31,12 +31,25 @@ export type Deps = {
 }
 
 export function accessConfig(env: AppEnv): AccessConfig {
-  if (!env.ACCESS_ISSUER || !env.ACCESS_AUD || !env.ACCESS_JWKS_URL || !env.APP_ORIGIN || env.INVITED_OPERATORS === undefined || !env.CONTROL_EPOCH || !env.LEDGER || !env.CONTROL)
+  if (!env.ACCESS_ISSUER || !env.ACCESS_AUD || !env.ACCESS_JWKS_URL || !env.APP_ORIGIN || !invitations(env.INVITED_OPERATORS) || !env.CONTROL_EPOCH || !env.LEDGER || !env.CONTROL)
     throw new HttpError(503, 'auth_unavailable')
   return {issuer: env.ACCESS_ISSUER, audience: env.ACCESS_AUD, jwksUrl: env.ACCESS_JWKS_URL}
 }
-const invited = (env: AppEnv, email: string) =>
-  (env.INVITED_OPERATORS ?? '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean).includes(email)
+// INVITED_OPERATORS is a required Worker secret (D32): comma-separated email addresses. Missing, empty or malformed
+// (an empty entry, an entry that is not one address, more than MAX_INVITED) means nobody is invited, and every
+// request is 503 auth_unavailable. The value and its entries are never echoed in a response or a log line.
+export const MAX_INVITED = 50
+const EMAIL = /^[^\s@,]+@[^\s@,.]+(\.[^\s@,.]+)+$/
+let lastInvites: {raw: string, list: ReadonlySet<string> | null} | null = null
+export function invitations(raw: unknown): ReadonlySet<string> | null {
+  if (typeof raw !== 'string') return null
+  if (lastInvites?.raw === raw) return lastInvites.list
+  const entries = raw.split(',').map(e => e.trim().toLowerCase())
+  const list = entries.length <= MAX_INVITED && entries.every(e => e.length <= 254 && EMAIL.test(e)) ? new Set(entries) : null
+  lastInvites = {raw, list}
+  return list
+}
+const invited = (env: AppEnv, email: string) => invitations(env.INVITED_OPERATORS)?.has(email) ?? false
 
 // The control database always wins, even over a restored ledger (D18). Access needs all of:
 // - the control database open, with the same recovery epoch as this deployment and as the ledger's copy;

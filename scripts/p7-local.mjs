@@ -13,12 +13,15 @@
 //     JWT instead, which is how an MCP client reaches /mcp through Access.
 // The Worker itself has no bypass: it checks every JWT against the synthetic keys, exactly as against Access.
 import { spawn, execFileSync } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { fakeRpc } from '../test/chain-fixtures.mjs'
 
 const ROOT = new URL('..', import.meta.url).pathname
 const PERSIST = process.argv[2] ?? `${ROOT}.wrangler/p7-local`
-const PORTS = {app: 8790, jwks: 8791, rpc: 8792, edge: 8788}
+// P7_PORT_BASE moves all four ports together (default 8788: edge 8788, app 8790, JWKS 8791, chain 8792).
+const BASE = Number(process.env.P7_PORT_BASE ?? 8788)
+const PORTS = {edge: BASE, app: BASE + 2, jwks: BASE + 3, rpc: BASE + 4}
 const ISSUER = 'https://synthetic-team.cloudflareaccess.example', AUD = 'aud-synthetic-0001'
 const ORIGIN = `http://127.0.0.1:${PORTS.edge}`
 const OPERATOR = {sub: 'sub-alice-0001', email: 'alice@synthetic.example'}
@@ -54,9 +57,13 @@ execFileSync('npm', ['run', 'build:app'], {cwd: ROOT, env, stdio: 'ignore'})
 const sql = command => execFileSync('npx', ['wrangler', 'd1', 'execute', 'tenorlock-ledger', '--local', '-c', 'wrangler.app.jsonc', '--persist-to', PERSIST, '--command', command], {cwd: ROOT, env, stdio: 'ignore'})
 
 const vars = {ACCESS_ISSUER: ISSUER, ACCESS_AUD: AUD, ACCESS_JWKS_URL: `http://127.0.0.1:${PORTS.jwks}/cdn-cgi/access/certs`, APP_ORIGIN: ORIGIN,
-  INVITED_OPERATORS: OPERATOR.email, CONTROL_EPOCH: '1', RECEIPT_KEYS: 'k1:' + Buffer.alloc(32, 7).toString('base64url'), CHAIN_RPC_URL: `http://127.0.0.1:${PORTS.rpc}/`}
+  CONTROL_EPOCH: '1', CHAIN_RPC_URL: `http://127.0.0.1:${PORTS.rpc}/`}
+// The two required secrets (D32), synthetic, in an untracked file inside the scratch folder: never a command argument.
+mkdirSync(PERSIST, {recursive: true})
+const secrets = `${PERSIST}/synthetic-secrets.env`
+writeFileSync(secrets, `INVITED_OPERATORS=${OPERATOR.email}\nRECEIPT_KEYS=k1:${Buffer.alloc(32, 7).toString('base64url')}\n`, {mode: 0o600})
 const dev = spawn('npx', ['wrangler', 'dev', '-c', 'wrangler.app.jsonc', '--local', '--persist-to', PERSIST, '--port', String(PORTS.app), '--ip', '127.0.0.1',
-  '--show-interactive-dev-session=false', ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`])], {cwd: ROOT, env, detached: true})
+  '--show-interactive-dev-session=false', '--env-file', secrets, ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`])], {cwd: ROOT, env, detached: true})
 let out = ''
 dev.stdout.on('data', d => { out += d }); dev.stderr.on('data', d => { out += d })
 for (let i = 0; i < 120 && !/Ready on/.test(out); i++) await new Promise(r => setTimeout(r, 500))

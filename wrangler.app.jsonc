@@ -23,5 +23,13 @@
   "ratelimits": [{"name": "RATE_LIMIT", "namespace_id": "4601", "simple": {"limit": 60, "period": 60}}],
   // Empty on purpose: every request fails closed (503) until these are set. No auth bypass exists.
   // CONTROL_EPOCH must equal the epoch in both databases (D18). Raising it suspends access for a recovery.
-  "vars": {"ACCESS_ISSUER": "", "ACCESS_AUD": "", "ACCESS_JWKS_URL": "", "APP_ORIGIN": "", "INVITED_OPERATORS": "", "CONTROL_EPOCH": ""}
+  "vars": {"ACCESS_ISSUER": "", "ACCESS_AUD": "", "ACCESS_JWKS_URL": "", "APP_ORIGIN": "", "CONTROL_EPOCH": ""},
+  // Worker secrets (D32): never in this file, a command argument or a log. A deploy or version upload fails while
+  // either is missing; locally, scripts/p7-local.mjs writes synthetic values to an untracked file.
+  "secrets": {"required": ["INVITED_OPERATORS", "RECEIPT_KEYS"]},
+  // D32 item 5: the app's own allow-listed log line is kept; Cloudflare's automatic invocation logs (URL, path,
+  // headers) stay off outside an explicitly approved window, query values are redacted whenever anything is
+  // logged, and traces and error grouping are off. scripts/deploy-lint.mjs refuses any other setting.
+  "observability": {"logs": {"enabled": true, "invocation_logs": false, "head_sampling_rate": 1}, "traces": {"enabled": false},
+    "issues": {"enabled": false}, "redact_query_string": true}
 }
