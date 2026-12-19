@@ -15,7 +15,7 @@ Please report privately through GitHub's private vulnerability reporting: open t
 
 A useful report says what is affected, how to reproduce it (with synthetic data) and what you expect the impact to be.
 
-Please do not test against deployed services, and do not try to reach the private staging environment. Everything can be reproduced locally (see the README), with no account or network access.
+Please do not test against deployed services. Everything can be reproduced locally (see the README), with no account or network access.
 
 ## Supported versions
 Only the latest commit on the default branch is supported. There are no releases yet.

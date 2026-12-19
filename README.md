@@ -9,7 +9,7 @@ TENORLOCK only reads. It never signs, holds keys, moves money or gives spending 
 ## Status
 - This is an early prototype. All data in this repository is synthetic, and the only chain it reads is the public Robinhood Chain Testnet.
 - The public website and a small demo (`/lab`) run on Cloudflare Workers.
-- The private app (operator dashboard, agent REST tools and MCP) runs locally. A private staging copy exists behind Cloudflare Access, with chain reads off. It is not open to the public.
+- The private app (operator dashboard, agent REST tools and MCP) runs locally. It is not open to the public.
 - Work proceeds in numbered phases and gates (see the glossary below). Each remote step needs the maintainer's explicit approval.
 
 ## Try it offline
@@ -67,7 +67,7 @@ Open http://127.0.0.1:8788. With the stack running, `node scripts/p7-journey.mjs
 
 ## Glossary
 - **P0 to P8**: build phases. P0 baseline, P1 schedule, P2 local MCP, P3 domain engine, P4 private app and authorization, P5 register and imports, P6 chain reader (P6A in the app, P6B a live testnet check, now closed), P7 agent tools and dashboard, P8 staging.
-- **G1, G2a, G2b, G2c, G3**: deployment gates for P8, each approved separately. G1 deploys to private staging with chain reads off. G2a checks the Access perimeter and workspace isolation there. G2b allows testnet chain reads, G2c rehearses recovery, and G3 is the step after that. G2b and later are not authorized.
+- **G1, G2a, G2b, G2c, G3**: the gates of P8, each approved separately. G1 is a deployment with chain reads off, G2a checks the Access perimeter and workspace isolation, G2b allows testnet chain reads, G2c rehearses recovery, and G3 is the step after that.
 - **C0, N, K**: C0 is the restricted fallback build of the app (the rollback target), N is the full app build, and K is the recovery checkpoint.
 - **D21 to D26** (only in `scripts/p6b-*.mjs` and their tests): labels of the individual approvals that each live P6B run needed. The scripts compare and record them as opaque strings.
 
