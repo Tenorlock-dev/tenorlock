@@ -14,6 +14,7 @@
 //   so two simultaneous refreshes store one reading.
 import { ASSETS, CHAIN_ID, type Asset } from '../core.ts'
 import type { ChainRead, ChainReader } from '../chain/reader.ts'
+import { RpcBudgetError } from '../chain/rpc.ts'
 import type { WorkspaceScope } from './scope.ts'
 import { snapshot } from './store.ts'
 import { guardStatement, guarded, unguard } from './register.ts'
@@ -28,21 +29,38 @@ export interface ReadCache {
   get(key: string): Promise<CachedRead | null>
   put(key: string, value: CachedRead): Promise<void>
 }
-export type Chain = { reader: ChainReader, cache: ReadCache | null, requests: () => number }
+// readerFor, when present, gives a reader whose every attempt is reserved against the RPC ceiling for that address.
+export type Chain = { reader: ChainReader, cache: ReadCache | null, requests: () => number, readerFor?: (address: string) => ChainReader }
 
 type Row = Record<string, unknown>
 const COLUMNS = 'id, asset_id, status, amount, block_number, block_hash, block_time, observed_at, finality, source_id, error_code'
 export const observationView = (o: Row) => ({id: o.id, asset_id: o.asset_id, status: o.status, amount: o.amount, block_number: o.block_number,
   block_hash: o.block_hash, block_time: o.block_time, observed_at: o.observed_at, finality: o.finality, source: o.source_id, error_code: o.error_code})
 
-export type RefreshResult = { refreshed: boolean, reason: 'min_age' | 'reads_disabled' | 'assets_disabled' | 'concurrent' | null, outcome: string | null }
+// Every "newest observation" lookup goes asset by asset from the small assets table, so each one is a single
+// seek on observations_latest_by_id (migration 0006) instead of a scan of the wallet's retained history.
+// Exported for scripts/obs-bench.mjs and the differential tests, which compare them with the earlier forms.
+const per = (column: string) => `(SELECT ${column} FROM observations WHERE workspace_id = ? AND wallet_id = ? AND asset_id = a.asset_id`
+export const LATEST_AT_SQL = `SELECT asset_id, at FROM (SELECT a.asset_id, ${per('max(observed_at)')}) AS at FROM assets a) WHERE at IS NOT NULL`
+export const NEWEST_SQL = `coalesce((SELECT max(${per('max(observed_at)')})) FROM assets a), '')`
+// Keeps the newest KEEP_OBSERVATIONS per asset: deletes what sorts after the KEEP-th newest by (observed_at, id).
+// The inner query names the wallet; the outer DELETE finds each row by its primary key.
+export const PRUNE_SQL = `DELETE FROM observations WHERE workspace_id = ? AND id IN (SELECT o.id FROM assets a
+  CROSS JOIN observations o ON o.workspace_id = ? AND o.wallet_id = ? AND o.asset_id = a.asset_id AND (o.observed_at, o.id) <
+    (SELECT observed_at, id FROM observations WHERE workspace_id = ? AND wallet_id = ? AND asset_id = a.asset_id
+      ORDER BY observed_at DESC, id DESC LIMIT 1 OFFSET ?))`
+const QUALIFIED = 'o.id, o.asset_id, o.status, o.amount, o.block_number, o.block_hash, o.block_time, o.observed_at, o.finality, o.source_id, o.error_code'
+export const OBSERVE_LATEST_SQL = `SELECT ${QUALIFIED} FROM assets a CROSS JOIN observations o ON o.workspace_id = ? AND o.id =
+  (SELECT id FROM observations WHERE workspace_id = ? AND wallet_id = ? AND asset_id = a.asset_id ORDER BY observed_at DESC, id DESC LIMIT 1)
+  ORDER BY a.asset_id`
+
+export type RefreshResult = { refreshed: boolean, reason: 'min_age' | 'reads_disabled' | 'assets_disabled' | 'concurrent' | 'rpc_budget' | null, outcome: string | null }
 
 export async function refresh(db: D1Database, chain: Chain | null, scope: WorkspaceScope, walletId: string, nowMs: number): Promise<RefreshResult> {
   const [wallet, assets, latest] = await snapshot(db, [
     db.prepare('SELECT id, address FROM wallets WHERE workspace_id = ? AND id = ?').bind(scope.workspaceId, walletId),
     db.prepare('SELECT asset_id, verification_status FROM assets').bind(),
-    db.prepare('SELECT asset_id, max(observed_at) AS at FROM observations WHERE workspace_id = ? AND wallet_id = ? GROUP BY asset_id')
-      .bind(scope.workspaceId, walletId)])
+    db.prepare(LATEST_AT_SQL).bind(scope.workspaceId, walletId)])
   if (!wallet.length) throw new HttpError(404, 'not_found')
   const status = new Map(assets.map(a => [a.asset_id as string, a.verification_status as string]))
   const readable: Asset[] = ASSETS.filter(a => status.get(a.assetId) !== undefined && status.get(a.assetId) !== 'mismatch')
@@ -59,7 +77,12 @@ export async function refresh(db: D1Database, chain: Chain | null, scope: Worksp
   if (cached && nowMs - cached.readAtMs >= 0 && nowMs - cached.readAtMs < CACHE_TTL_MS && readable.every(a => cached.read.assets.some(r => r.assetId === a.assetId))) {
     read = cached.read; readAtMs = cached.readAtMs; outcome = 'cached'
   } else {
-    read = await chain.reader.readBalances(address, readable)
+    // A refused reservation (no open window, the ceiling reached, the address not listed) sends nothing and
+    // writes nothing: the stored observations stay as they were, and their age shows.
+    try { read = await (chain.readerFor ? chain.readerFor(address) : chain.reader).readBalances(address, readable) } catch (error) {
+      if (error instanceof RpcBudgetError) return {refreshed: false, reason: 'rpc_budget', outcome: null}
+      throw error
+    }
     outcome = read.status === 'ok' ? 'ok' : read.status === 'chain_mismatch' ? 'chain_mismatch' : read.errorCode
     if (read.status === 'ok' && chain.cache) await chain.cache.put(key, {read, readAtMs: nowMs}).catch(() => {})
   }
@@ -79,7 +102,7 @@ export async function refresh(db: D1Database, chain: Chain | null, scope: Worksp
   const statements = [
     // Only if the wallet still exists and nobody stored a newer reading since this refresh looked.
     guardStatement(db, `EXISTS (SELECT 1 FROM wallets WHERE workspace_id = ? AND id = ?)
-      AND coalesce((SELECT max(observed_at) FROM observations WHERE workspace_id = ? AND wallet_id = ?), '') = ?`,
+      AND ${NEWEST_SQL} = ?`,
       [scope.workspaceId, walletId, scope.workspaceId, walletId, newest]),
     db.prepare(`INSERT INTO observations (workspace_id, id, wallet_id, asset_id, status, amount, block_number, block_hash, block_time, observed_at,
         finality, source_id, error_code)
@@ -91,9 +114,7 @@ export async function refresh(db: D1Database, chain: Chain | null, scope: Worksp
     statements.push(db.prepare(`UPDATE observations SET status = 'superseded' WHERE workspace_id = ? AND block_number = ? AND block_hash <> ? AND status = 'ok'`)
       .bind(scope.workspaceId, read.block.number, read.block.hash))
   statements.push(
-    db.prepare(`DELETE FROM observations WHERE workspace_id = ? AND wallet_id = ? AND id NOT IN (SELECT id FROM (SELECT id, row_number() OVER
-        (PARTITION BY asset_id ORDER BY observed_at DESC, id DESC) AS n FROM observations WHERE workspace_id = ? AND wallet_id = ?) WHERE n <= ?)`)
-      .bind(scope.workspaceId, walletId, scope.workspaceId, walletId, KEEP_OBSERVATIONS),
+    db.prepare(PRUNE_SQL).bind(scope.workspaceId, scope.workspaceId, walletId, scope.workspaceId, walletId, KEEP_OBSERVATIONS - 1),
     db.prepare(`INSERT INTO rpc_usage (day, source_id, outcome, reads, requests) VALUES (?, ?, ?, 1, ?)
       ON CONFLICT (day, source_id, outcome) DO UPDATE SET reads = reads + 1, requests = requests + excluded.requests`)
       .bind(isoSeconds(nowMs).slice(0, 10), chain.reader.sourceId, outcome, chain.requests()),
@@ -113,9 +134,7 @@ export async function refresh(db: D1Database, chain: Chain | null, scope: Worksp
 
 // POST /api/v1/wallets/{id}/observe: after the refresh (minimum age applies), the newest observation per asset.
 export async function observeWallet(db: D1Database, scope: WorkspaceScope, walletId: string, result: RefreshResult) {
-  const rows = (await db.prepare(`SELECT ${COLUMNS} FROM observations o WHERE workspace_id = ? AND wallet_id = ? AND id =
-      (SELECT id FROM observations WHERE workspace_id = o.workspace_id AND wallet_id = o.wallet_id AND asset_id = o.asset_id ORDER BY observed_at DESC, id DESC LIMIT 1)
-      ORDER BY asset_id`).bind(scope.workspaceId, walletId).all<Row>()).results
+  const rows = (await db.prepare(OBSERVE_LATEST_SQL).bind(scope.workspaceId, scope.workspaceId, walletId).all<Row>()).results
   return {wallet_id: walletId, refreshed: result.refreshed, skipped_reason: result.reason, observations: rows.map(observationView)}
 }
 

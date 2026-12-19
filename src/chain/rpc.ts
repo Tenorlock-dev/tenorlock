@@ -26,6 +26,15 @@ export type Transport = {
   random?: () => number
   maxBytes?: number                     // default 65,536
   onRequest?: () => void                // counts subrequests
+  // Called before every attempt, retries included. It throws RpcBudgetError to refuse; then nothing is sent and
+  // nothing is retried (src/app/budget.ts). Any other error from it is treated the same way: fail closed.
+  reserve?: () => Promise<void>
+}
+// A refused or failed reservation. Deliberately not an RpcError: it is never retried, never stored as a chain
+// outcome, and the caller treats the read as not attempted.
+export class RpcBudgetError extends Error {
+  readonly reason: string
+  constructor(reason: string) { super(`rpc_budget: ${reason}`); this.reason = reason }
 }
 export const RATE_LIMIT_CODES = new Set([-32005, -32090, 429])
 export const DEFAULT_TIMEOUT_MS = 3000   // per attempt (MVP-PLAN §10)
@@ -51,6 +60,9 @@ export async function rpcBatch(t: Transport, calls: RpcCall[]): Promise<RpcAnswe
 }
 
 async function post(t: Transport, body: string): Promise<string> {
+  if (t.reserve) {
+    try { await t.reserve() } catch (error) { throw error instanceof RpcBudgetError ? error : new RpcBudgetError('accounting_failed') }
+  }
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), t.timeoutMs ?? DEFAULT_TIMEOUT_MS)
   t.onRequest?.()

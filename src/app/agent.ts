@@ -45,6 +45,13 @@ function asset(ref: string | undefined) {
 }
 const units = (amount: unknown, decimals: number) => typeof amount === 'string' ? formatUnits(amount, decimals) : 'unknown'
 
+// The newest observation per granted wallet and asset: one index seek each (migration 0006), never the history.
+// CROSS JOIN fixes SQLite's join order (wallets, then assets, then the lookup); with a plain JOIN the planner may
+// start from observations and walk the workspace. The ids are distinct (a single id, or the grant set).
+export const BALANCES_LATEST_SQL = `SELECT o.wallet_id, o.asset_id, o.id, o.status, o.amount, o.block_number, o.block_time, o.observed_at, o.finality,
+    o.source_id, o.error_code
+  FROM (SELECT value AS wallet_id FROM json_each(?)) w CROSS JOIN assets a CROSS JOIN observations o ON o.workspace_id = ? AND o.id =
+    (SELECT id FROM observations WHERE workspace_id = ? AND wallet_id = w.wallet_id AND asset_id = a.asset_id ORDER BY observed_at DESC, id DESC LIMIT 1)`
 async function balances(c: AgentCtx, args: Args) {
   const ids = args.wallet_id !== undefined ? [await access(c, args.wallet_id)] : [...c.wallets]
   const json = JSON.stringify(ids)
@@ -53,10 +60,7 @@ async function balances(c: AgentCtx, args: Args) {
     c.db.prepare(`SELECT id, label, address, archived_at FROM wallets WHERE workspace_id = ? AND id IN (SELECT value FROM json_each(?))
       ${args.wallet_id === undefined ? 'AND archived_at IS NULL' : ''} ORDER BY created_at, id`).bind(c.scope.workspaceId, json),
     c.db.prepare('SELECT asset_id, verification_status FROM assets').bind(),
-    c.db.prepare(`SELECT o.wallet_id, o.asset_id, o.id, o.status, o.amount, o.block_number, o.block_time, o.observed_at, o.finality, o.source_id, o.error_code
-      FROM observations o WHERE o.workspace_id = ? AND o.wallet_id IN (SELECT value FROM json_each(?)) AND o.id =
-      (SELECT id FROM observations WHERE workspace_id = o.workspace_id AND wallet_id = o.wallet_id AND asset_id = o.asset_id ORDER BY observed_at DESC, id DESC LIMIT 1)`)
-      .bind(c.scope.workspaceId, json)])
+    c.db.prepare(BALANCES_LATEST_SQL).bind(json, c.scope.workspaceId, c.scope.workspaceId)])
   // Checked again inside the snapshot: a deletion after access() must be 404, never an empty answer.
   if (!ws.length || (args.wallet_id !== undefined && !wallets.length)) throw new HttpError(404, 'not_found')
   const asOf = isoSeconds(c.nowMs)

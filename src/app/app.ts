@@ -9,6 +9,8 @@ import * as store from './store.ts'
 import * as register from './register.ts'
 import * as observe from './observe.ts'
 import { RpcChainReader, rpcEndpoint } from '../chain/reader.ts'
+import { RpcBudgetError } from '../chain/rpc.ts'
+import { reserveRpc } from './budget.ts'
 import { HttpError } from './util.ts'
 import { findAsset } from '../core.ts'
 import { TOOLS, restArgs, type AgentCtx } from './agent.ts'
@@ -34,9 +36,14 @@ function chainFor(c: Ctx): observe.Chain | null {
   try { endpoint = rpcEndpoint(c.env.CHAIN_RPC_URL) } catch { throw new HttpError(503, 'chain_unavailable', null, 'chain_misconfigured') }
   if (!endpoint) return null
   let requests = 0
-  const reader = new RpcChainReader({url: endpoint.url, fetch: c.deps.chainFetch ?? c.deps.fetch, sleep: c.deps.sleep, random: c.deps.random,
-    onRequest: () => { requests++ }}, endpoint.sourceId)
-  return {reader, cache: c.deps.cache ?? null, requests: () => requests}
+  const make = (reserve?: () => Promise<void>) => new RpcChainReader({url: endpoint.url, fetch: c.deps.chainFetch ?? c.deps.fetch, sleep: c.deps.sleep,
+    random: c.deps.random, onRequest: () => { requests++ }, reserve}, endpoint.sourceId)
+  // The public endpoint is reachable only through the RPC ceiling (D30): every attempt reserved for that address.
+  // The bare reader refuses everything, so no path can reach the public endpoint without a reservation.
+  if (endpoint.sourceId === 'public_rpc')
+    return {reader: make(async () => { throw new RpcBudgetError('no_subject') }), cache: c.deps.cache ?? null, requests: () => requests,
+      readerFor: address => make(() => reserveRpc(c.env.LEDGER, endpoint.sourceId, address, c.deps.now()))}
+  return {reader: make(), cache: c.deps.cache ?? null, requests: () => requests}
 }
 async function refreshFor(c: Ctx, walletId: string) {
   const chain = chainFor(c)
@@ -212,8 +219,14 @@ export async function scheduledVerification(env: AppEnv, deps: Deps, log: Logger
   const endpoint = rpcEndpoint(env.CHAIN_RPC_URL)
   if (!endpoint) return null
   let requests = 0
-  const reader = new RpcChainReader({url: endpoint.url, fetch: deps.chainFetch ?? deps.fetch, onRequest: () => { requests++ }}, endpoint.sourceId)
-  const report = await observe.verifyAssets(env.LEDGER, reader, deps.now())
+  const reserve = endpoint.sourceId === 'public_rpc' ? () => reserveRpc(env.LEDGER, endpoint.sourceId, 'asset_verification', deps.now()) : undefined
+  const reader = new RpcChainReader({url: endpoint.url, fetch: deps.chainFetch ?? deps.fetch, onRequest: () => { requests++ }, reserve}, endpoint.sourceId)
+  let report
+  try { report = await observe.verifyAssets(env.LEDGER, reader, deps.now()) } catch (error) {
+    if (!(error instanceof RpcBudgetError)) throw error
+    log(logLine({request_id: crypto.randomUUID(), route: 'scheduled asset-verification', status: 200, rpc: 'rpc_budget', rpc_requests: requests}))
+    return null
+  }
   log(logLine({request_id: crypto.randomUUID(), route: 'scheduled asset-verification', status: 200, rpc: report.status, rpc_requests: requests}))
   return report
 }

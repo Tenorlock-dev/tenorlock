@@ -568,8 +568,7 @@ export async function coverage(db: D1Database, scope: WorkspaceScope, nowMs: num
     db.prepare(`SELECT CASE WHEN status <> 'open' THEN status ELSE 'escrow_funded' END AS reason FROM obligations
       WHERE workspace_id = ? AND (status <> 'open' OR funding = 'escrow_funded')${only('wallet_id')}`).bind(...binds(scope.workspaceId)),
     db.prepare(`SELECT id FROM wallets WHERE workspace_id = ? AND archived_at IS NULL${only('id')} ORDER BY created_at, id`).bind(...binds(scope.workspaceId)),
-    db.prepare(`SELECT o.wallet_id, o.asset_id, o.status, o.block_time FROM observations o WHERE o.workspace_id = ? AND o.id =
-      (SELECT id FROM observations WHERE workspace_id = o.workspace_id AND wallet_id = o.wallet_id AND asset_id = o.asset_id ORDER BY observed_at DESC, id DESC LIMIT 1)`).bind(scope.workspaceId)])
+    db.prepare(coverageLatestSql(walletIds !== null)).bind(...binds(scope.workspaceId))])
   if (!ws.length) throw new HttpError(404, 'not_found')
   const seenNs = new Set<string>()
   const assets = ['eip155:46630/slip44:60', findAsset('USDG').assetId]
@@ -585,6 +584,13 @@ export async function coverage(db: D1Database, scope: WorkspaceScope, nowMs: num
     }))
   })
 }
+
+// The newest observation of each wallet the report covers (not archived, and only the given ones if any), per
+// asset: one index seek each (migration 0006). Archived wallets never reached the report, so they are not read.
+export const coverageLatestSql = (filtered: boolean) => `SELECT o.wallet_id, o.asset_id, o.status, o.block_time
+  FROM wallets w CROSS JOIN assets a CROSS JOIN observations o ON o.workspace_id = w.workspace_id AND o.id =
+    (SELECT id FROM observations WHERE workspace_id = w.workspace_id AND wallet_id = w.id AND asset_id = a.asset_id ORDER BY observed_at DESC, id DESC LIMIT 1)
+  WHERE w.workspace_id = ? AND w.archived_at IS NULL${filtered ? ' AND w.id IN (SELECT value FROM json_each(?))' : ''}`
 
 // ---- Replay (§11) -----------------------------------------------------------------------------------
 // Order: signature, then the caller's current permission for that workspace and wallet, then recompute with
