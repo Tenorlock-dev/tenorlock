@@ -2,12 +2,12 @@
 // nothing here reads the network or the account.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, mkdtempSync, existsSync, mkdirSync, writeFileSync, cpSync, rmSync, chmodSync, statSync, readdirSync } from 'node:fs'
+import { readFileSync, mkdtempSync, existsSync, mkdirSync, writeFileSync, cpSync, rmSync, chmodSync, statSync, readdirSync, symlinkSync, lstatSync, openSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { lint, parseJsonc, publicResources, validateApproved, forbiddenHosts, KINDS } from '../scripts/deploy-lint.mjs'
-import { render, safeOut } from '../scripts/render-staging.mjs'
+import { render, safeOut, MARKER, writeRendered } from '../scripts/render-staging.mjs'
 import * as c0module from '../src/app/c0.ts'
 const c0 = c0module.default
 // The public website's D1 IDs and hostnames, as the lint reads them.
@@ -342,16 +342,13 @@ test('DL13. the approved mapping is validated, and staging IDs must be exactly t
   assert.deepEqual(lint(c, {kind: 'n', gate: 'g1', approved: {...APPROVED, d1: {...APPROVED.d1, CONTROL: {...APPROVED.d1.CONTROL, id: unrelated}}}}), [])
 })
 
-test('DL14. the renderer writes only a config that passes, at mode 600, and removes the output on any failure', () => {
+test('DL14. the renderer writes only a config that passes, at mode 600, and a failure leaves no config at the path', () => {
   const dir = mkdtempSync(join(tmpdir(), 'tlk-render-')), out = join(dir, 'c0-routed.jsonc')
   const approvedFile = join(dir, 'approved.json')
   writeFileSync(approvedFile, JSON.stringify(APPROVED), {mode: 0o600})
-  const run = (env, file = out) => {
-    try { return {code: 0, text: execFileSync(process.execPath, [join(ROOT, 'scripts/render-staging.mjs'), '--kind', 'c0-routed', '--gate', 'g1', '--out', file], {env: {...process.env, TLK_APPROVED: approvedFile, ...env}, encoding: 'utf8', stdio: 'pipe'})} }
-    catch (e) { return {code: e.status, text: e.stdout + e.stderr} }
-  }
-  // An earlier file at another mode is replaced by a passing render at mode 600.
-  writeFileSync(out, '{}', {mode: 0o644})
+  const run = (env, file = out) => renderCli(ROOT, ['--kind', 'c0-routed', '--gate', 'g1', '--out', file], {TLK_APPROVED: approvedFile, ...env})
+  // An earlier rendered config at another mode is replaced by a passing render at mode 600.
+  writeFileSync(out, MARKER + ' earlier\n{}', {mode: 0o644})
   assert.equal(run({TLK_STAGING_HOST: APPROVED.staging_host}).code, 0)
   assert.equal(statSync(out).mode & 0o777, 0o600)
   assert.equal(parseJsonc(readFileSync(out, 'utf8')).routes[0].pattern, APPROVED.staging_host)
@@ -365,5 +362,120 @@ test('DL14. the renderer writes only a config that passes, at mode 600, and remo
   chmodSync(approvedFile, 0o644)
   assert.equal(run({TLK_STAGING_HOST: APPROVED.staging_host}).code, 1)
   assert.equal(existsSync(out), false)
+  chmodSync(approvedFile, 0o600)
+  // And a usage error naming the same output path.
+  assert.equal(run({TLK_STAGING_HOST: APPROVED.staging_host}).code, 0)
+  assert.equal(renderCli(ROOT, ['--kind', 'c0-routed', '--gate', 'g9', '--out', out], {TLK_APPROVED: approvedFile}).code, 2)
+  assert.equal(existsSync(out), false)
   assert.deepEqual(readdirSync(dir).sort(), ['approved.json'], 'no temporary file is left')
+})
+
+function renderCli(root, args, env) {
+  try { return {code: 0, text: execFileSync(process.execPath, [join(root, 'scripts/render-staging.mjs'), ...args], {env: {...process.env, ...env}, encoding: 'utf8', stdio: 'pipe'})} }
+  catch (e) { return {code: e.status, text: e.stdout + e.stderr} }
+}
+// A scratch copy of everything the renderer and the lint read, so its template and base configs can be broken.
+function renderTree() {
+  const root = mkdtempSync(join(tmpdir(), 'tlk-render-tree-'))
+  for (const f of ['scripts', 'src', 'deploy', 'migrations-ledger', 'migrations-control', 'wrangler.app.jsonc', 'wrangler.c0.jsonc',
+    'wrangler.checkpoint.jsonc', 'wrangler.jsonc', 'coming-soon/wrangler.jsonc']) cpSync(join(ROOT, f), join(root, f), {recursive: true})
+  return root
+}
+
+test('DL15. missing or malformed templates and base configs: exit 1, a clean message, and no config left at the path', () => {
+  const work = mkdtempSync(join(tmpdir(), 'tlk-render-out-')), out = join(work, 'c0-routed.jsonc')
+  const approvedFile = join(work, 'approved.json')
+  writeFileSync(approvedFile, JSON.stringify(APPROVED), {mode: 0o600})
+  const env = {TLK_APPROVED: approvedFile, TLK_STAGING_HOST: APPROVED.staging_host}
+  const args = ['--kind', 'c0-routed', '--gate', 'g1', '--out', out]
+  const breaks = [
+    ['template missing', r => rmSync(join(r, 'deploy/staging.template.jsonc'))],
+    ['template malformed', r => writeFileSync(join(r, 'deploy/staging.template.jsonc'), '{ "c0": {')],
+    ['template without this kind', r => writeFileSync(join(r, 'deploy/staging.template.jsonc'), '{"c0": {}}')],
+    ['template not an object', r => writeFileSync(join(r, 'deploy/staging.template.jsonc'), 'null')],
+    ['base config missing', r => rmSync(join(r, 'wrangler.c0.jsonc'))],
+    ['base config malformed', r => writeFileSync(join(r, 'wrangler.c0.jsonc'), '{"name": ')]
+  ]
+  for (const [label, brk] of breaks) {
+    const root = renderTree()
+    assert.equal(renderCli(root, args, env).code, 0, `${label}: the intact copy renders`)
+    assert.ok(existsSync(out))
+    brk(root)
+    const r = renderCli(root, args, env)
+    assert.equal(r.code, 1, label)
+    assert.match(r.text, /^render: failed, nothing written: /m, label)
+    assert.doesNotMatch(r.text, /\n\s+at /, `${label}: no stack trace`)
+    assert.equal(existsSync(out), false, `${label}: the earlier config is gone`)
+    assert.deepEqual(readdirSync(work).sort(), ['approved.json'], `${label}: no temporary file`)
+  }
+})
+
+test('DL16. the renderer never replaces or removes a file it did not render, and keeps the output-path safety check', () => {
+  const work = mkdtempSync(join(tmpdir(), 'tlk-render-own-'))
+  const approvedFile = join(work, 'approved.json')
+  writeFileSync(approvedFile, JSON.stringify(APPROVED), {mode: 0o600})
+  const env = {TLK_APPROVED: approvedFile, TLK_STAGING_HOST: APPROVED.staging_host}
+  const run = (out, extra = {}, gate = 'g1') => renderCli(ROOT, ['--kind', 'c0-routed', '--gate', gate, '--out', out], {...env, ...extra})
+  // A foreign file: refused, content and mode unchanged, on success paths and on failure paths alike.
+  const foreign = join(work, 'notes.txt')
+  writeFileSync(foreign, 'my notes', {mode: 0o644})
+  for (const r of [run(foreign), run(foreign, {TLK_STAGING_HOST: 'staging2.synthetic.example'}), run(foreign, {}, 'g9')]) assert.notEqual(r.code, 0)
+  assert.match(run(foreign).text, /not a config rendered by this script; nothing changed/)
+  assert.equal(readFileSync(foreign, 'utf8'), 'my notes')
+  assert.equal(statSync(foreign).mode & 0o777, 0o644)
+  // A link to a rendered config is not a rendered config: neither the link nor its target is touched.
+  const target = join(work, 'target.jsonc'), link = join(work, 'link.jsonc')
+  writeFileSync(target, MARKER + ' x\n{}', {mode: 0o600})
+  symlinkSync(target, link)
+  assert.equal(run(link).code, 1)
+  assert.ok(lstatSync(link).isSymbolicLink())
+  assert.equal(readFileSync(target, 'utf8'), MARKER + ' x\n{}')
+  // A folder at the path is left alone.
+  const folder = join(work, 'folder.jsonc'); mkdirSync(folder)
+  assert.equal(run(folder).code, 1)
+  assert.ok(statSync(folder).isDirectory())
+  // Paths inside the repository outside .wrangler/ are refused before anything else, even holding a rendered config.
+  const inside = renderTree(), tracked = join(inside, 'deploy/rendered.jsonc')
+  writeFileSync(tracked, MARKER + ' x\n{}')
+  const r = renderCli(inside, ['--kind', 'c0-routed', '--gate', 'g1', '--out', tracked], env)
+  assert.equal(r.code, 1)
+  assert.match(r.text, /refusing to write a rendered config inside the repository/)
+  assert.equal(readFileSync(tracked, 'utf8'), MARKER + ' x\n{}')
+  // A folder the renderer cannot write to: the earlier config cannot be removed, and the render says so plainly.
+  const locked = join(work, 'locked'); mkdirSync(locked)
+  const lockedOut = join(locked, 'c0-routed.jsonc')
+  assert.equal(run(lockedOut).code, 0)
+  chmodSync(locked, 0o500)
+  try {
+    const blocked = run(lockedOut)
+    assert.equal(blocked.code, 1)
+    assert.match(blocked.text, /could not remove the previous config .* do not deploy from it/)
+  } finally { chmodSync(locked, 0o700) }
+  // With no earlier config, a folder it cannot write to fails cleanly with nothing written.
+  rmSync(lockedOut); chmodSync(locked, 0o500)
+  try {
+    const blocked = run(lockedOut)
+    assert.equal(blocked.code, 1)
+    assert.match(blocked.text, /render: failed, nothing written/)
+    assert.deepEqual(readdirSync(locked), [])
+  } finally { chmodSync(locked, 0o700) }
+})
+
+test('DL17. a write or rename failure removes the temporary file and leaves nothing at the path', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlk-render-io-')), out = join(dir, 'n.jsonc')
+  const failing = which => ({openSync, writeFileSync: which === 'write' ? () => { throw new Error('disk full') } : writeFileSync,
+    renameSync: which === 'rename' ? () => { throw new Error('rename failed') } : renameSync})
+  for (const which of ['write', 'rename']) {
+    assert.throws(() => writeRendered(out, MARKER + ' x\n{}', failing(which)), which === 'write' ? /disk full/ : /rename failed/)
+    assert.deepEqual(readdirSync(dir), [], `${which}: no temporary file and no config`)
+  }
+  // A temporary file this call did not create is never removed: the exclusive open fails first.
+  const squatter = `${out}.${process.pid}.tmp`
+  writeFileSync(squatter, 'someone else')
+  assert.throws(() => writeRendered(out, MARKER + ' x\n{}'), /EEXIST/)
+  assert.equal(readFileSync(squatter, 'utf8'), 'someone else')
+  rmSync(squatter)
+  writeRendered(out, MARKER + ' x\n{}')
+  assert.equal(statSync(out).mode & 0o777, 0o600)
+  assert.deepEqual(readdirSync(dir), ['n.jsonc'])
 })

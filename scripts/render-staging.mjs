@@ -11,7 +11,7 @@
 // Inputs by kind: c0 and checkpoint none; c0-routed TLK_STAGING_HOST; n and n-rpc all five, plus TLK_CONTROL_EPOCH (default 1).
 // The output defaults to .wrangler/staging/<kind>.jsonc (ignored by Git). A path inside the repository anywhere
 // else is refused, so a rendered config with real IDs cannot land in a tracked file.
-import { readFileSync, writeFileSync, mkdirSync, rmSync, openSync, closeSync, renameSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, rmSync, openSync, closeSync, renameSync, lstatSync, readSync, existsSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { parseJsonc, lint, KINDS, GATES } from './deploy-lint.mjs'
 import { loadApproved } from './staging-approved.mjs'
@@ -51,29 +51,66 @@ export function safeOut(path) {
   return abs
 }
 
+// The first line of every rendered config. Only a file that starts with it, and is a regular file, is ever
+// replaced or removed; anything else at the output path is left untouched and the render is refused.
+export const MARKER = '// Rendered by scripts/render-staging.mjs.'
+export function renderedByUs(path) {
+  let st
+  try { st = lstatSync(path) } catch (e) { if (e.code === 'ENOENT') return false; throw e }
+  if (!st.isFile()) return false
+  const fd = openSync(path, 'r')
+  try { const head = Buffer.alloc(MARKER.length); readSync(fd, head, 0, MARKER.length, 0); return head.toString('utf8') === MARKER } finally { closeSync(fd) }
+}
+
+// Writes a passing config: an exclusive temporary file in the same folder, at mode 600, renamed into place. On any
+// failure the temporary file (and only it: it is removed only once this call has created it) is cleaned up and
+// the error is passed on. `io` is for tests.
+export function writeRendered(out, text, io = {openSync, writeFileSync, renameSync}) {
+  mkdirSync(dirname(out), {recursive: true})
+  const tmp = `${out}.${process.pid}.tmp`
+  const fd = io.openSync(tmp, 'wx', 0o600)
+  try {
+    try { io.writeFileSync(fd, text) } finally { closeSync(fd) }
+    io.renameSync(tmp, out)
+  } catch (e) {
+    rmSync(tmp, {force: true})
+    throw e
+  }
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2)
   const opt = k => args.includes('--' + k) ? args[args.indexOf('--' + k) + 1] : undefined
   const kind = opt('kind'), gate = opt('gate')
-  if (!KINDS.includes(kind) || !GATES.includes(gate)) { console.error('usage: render-staging.mjs --kind <c0|c0-routed|checkpoint|n|n-rpc> --gate <g1|g2a|g2b|g2c> [--out <path>]'); process.exit(2) }
-  const out = safeOut(opt('out') ?? join(ROOT, '.wrangler/staging', `${kind}.jsonc`))
-  const values = Object.fromEntries(Object.entries(INPUTS).map(([k, env]) => [k, process.env[env]]).filter(([, v]) => v !== undefined))
-  values.CONTROL_EPOCH ??= '1'
-  // Lint first; only a config that passes is written. On any failure the output path is removed, so the path the
-  // runbook deploys from never holds a failed or stale config.
-  const fail = message => { rmSync(out, {force: true}); console.error(message); process.exit(1) }
-  const config = render(kind, values, out)
-  let approved
-  try { approved = process.env.TLK_APPROVED ? loadApproved(process.env.TLK_APPROVED) : undefined } catch (e) { fail(`deploy lint: ${e.message}`) }
-  const problems = lint(config, {kind, gate, approved})
-  if (problems.length) fail(`deploy lint: ${problems.length} problem(s); nothing written, ${relative(process.cwd(), out)} removed\n` + problems.map(p => '  - ' + p).join('\n'))
-  // An exclusive temporary file in the same folder, renamed into place: the result is mode 600 even when an
-  // earlier file at the path had another mode.
-  mkdirSync(dirname(out), {recursive: true})
-  const tmp = `${out}.${process.pid}.tmp`
-  const fd = openSync(tmp, 'wx', 0o600)
-  try { writeFileSync(fd, '// Rendered by scripts/render-staging.mjs. Untracked; holds real IDs. Do not copy into the repository.\n' + JSON.stringify(config, null, 2) + '\n') } finally { closeSync(fd) }
-  renameSync(tmp, out)
-  console.log(`rendered ${kind} to ${relative(process.cwd(), out)}`)
-  console.log(`deploy lint: pass (${kind}, ${gate})`)
+  // out is set only once safeOut has accepted the path, so cleanup can never touch a path the safety check
+  // refused, and it removes only a config rendered here.
+  let out
+  const fail = (message, code = 1) => {
+    try { if (out && renderedByUs(out)) rmSync(out) } catch {}
+    console.error(message)
+    process.exit(code)
+  }
+  try {
+    const target = opt('out') ?? (KINDS.includes(kind) ? join(ROOT, '.wrangler/staging', `${kind}.jsonc`) : undefined)
+    if (target !== undefined) out = safeOut(target)
+    if (!KINDS.includes(kind) || !GATES.includes(gate)) fail('usage: render-staging.mjs --kind <c0|c0-routed|checkpoint|n|n-rpc> --gate <g1|g2a|g2b|g2c> [--out <path>]', 2)
+    // A previous config at the path is removed before anything else, so no later failure can leave it behind.
+    // Anything that is not a config rendered here is never replaced or removed.
+    if (existsSync(out)) {
+      if (!renderedByUs(out)) { const foreign = out; out = undefined; fail(`render: refusing: ${relative(process.cwd(), foreign)} exists and is not a config rendered by this script; nothing changed`) }
+      try { rmSync(out) } catch { fail(`render: could not remove the previous config at ${relative(process.cwd(), out)}; do not deploy from it`) }
+    }
+    const values = Object.fromEntries(Object.entries(INPUTS).map(([k, env]) => [k, process.env[env]]).filter(([, v]) => v !== undefined))
+    values.CONTROL_EPOCH ??= '1'
+    const config = render(kind, values, out)
+    const approved = process.env.TLK_APPROVED ? loadApproved(process.env.TLK_APPROVED) : undefined
+    const problems = lint(config, {kind, gate, approved})
+    if (problems.length) fail(`deploy lint: ${problems.length} problem(s); nothing written at ${relative(process.cwd(), out)}\n` + problems.map(p => '  - ' + p).join('\n'))
+    // Only a config that passes is written.
+    writeRendered(out, MARKER + ' Untracked; holds real IDs. Do not copy into the repository.\n' + JSON.stringify(config, null, 2) + '\n')
+    console.log(`rendered ${kind} to ${relative(process.cwd(), out)}`)
+    console.log(`deploy lint: pass (${kind}, ${gate})`)
+  } catch (e) {
+    fail(`render: failed, nothing written: ${e.message}`)
+  }
 }
