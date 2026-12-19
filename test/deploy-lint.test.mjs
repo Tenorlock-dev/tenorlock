@@ -2,7 +2,7 @@
 // nothing here reads the network or the account.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, mkdtempSync, existsSync, mkdirSync, writeFileSync, cpSync, rmSync, chmodSync } from 'node:fs'
+import { readFileSync, mkdtempSync, existsSync, mkdirSync, writeFileSync, cpSync, rmSync, chmodSync, statSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -340,4 +340,30 @@ test('DL13. the approved mapping is validated, and staging IDs must be exactly t
   // The unrelated ID passes every check that does not consult the mapping: only the mapping catches it.
   const c = render('n', {...VALUES, CONTROL_DB_ID: unrelated}, join(ROOT, '.wrangler/staging/dl13.jsonc'))
   assert.deepEqual(lint(c, {kind: 'n', gate: 'g1', approved: {...APPROVED, d1: {...APPROVED.d1, CONTROL: {...APPROVED.d1.CONTROL, id: unrelated}}}}), [])
+})
+
+test('DL14. the renderer writes only a config that passes, at mode 600, and removes the output on any failure', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlk-render-')), out = join(dir, 'c0-routed.jsonc')
+  const approvedFile = join(dir, 'approved.json')
+  writeFileSync(approvedFile, JSON.stringify(APPROVED), {mode: 0o600})
+  const run = (env, file = out) => {
+    try { return {code: 0, text: execFileSync(process.execPath, [join(ROOT, 'scripts/render-staging.mjs'), '--kind', 'c0-routed', '--gate', 'g1', '--out', file], {env: {...process.env, TLK_APPROVED: approvedFile, ...env}, encoding: 'utf8', stdio: 'pipe'})} }
+    catch (e) { return {code: e.status, text: e.stdout + e.stderr} }
+  }
+  // An earlier file at another mode is replaced by a passing render at mode 600.
+  writeFileSync(out, '{}', {mode: 0o644})
+  assert.equal(run({TLK_STAGING_HOST: APPROVED.staging_host}).code, 0)
+  assert.equal(statSync(out).mode & 0o777, 0o600)
+  assert.equal(parseJsonc(readFileSync(out, 'utf8')).routes[0].pattern, APPROVED.staging_host)
+  // A failing render (unapproved host) leaves nothing at the path, not even the earlier passing config.
+  const failed = run({TLK_STAGING_HOST: 'staging2.synthetic.example'})
+  assert.equal(failed.code, 1)
+  assert.match(failed.text, /nothing written/)
+  assert.equal(existsSync(out), false)
+  // So does a mapping that cannot be loaded.
+  assert.equal(run({TLK_STAGING_HOST: APPROVED.staging_host}).code, 0)
+  chmodSync(approvedFile, 0o644)
+  assert.equal(run({TLK_STAGING_HOST: APPROVED.staging_host}).code, 1)
+  assert.equal(existsSync(out), false)
+  assert.deepEqual(readdirSync(dir).sort(), ['approved.json'], 'no temporary file is left')
 })

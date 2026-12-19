@@ -11,7 +11,7 @@
 // Inputs by kind: c0 and checkpoint none; c0-routed TLK_STAGING_HOST; n and n-rpc all five, plus TLK_CONTROL_EPOCH (default 1).
 // The output defaults to .wrangler/staging/<kind>.jsonc (ignored by Git). A path inside the repository anywhere
 // else is refused, so a rendered config with real IDs cannot land in a tracked file.
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, rmSync, openSync, closeSync, renameSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { parseJsonc, lint, KINDS, GATES } from './deploy-lint.mjs'
 import { loadApproved } from './staging-approved.mjs'
@@ -59,13 +59,21 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const out = safeOut(opt('out') ?? join(ROOT, '.wrangler/staging', `${kind}.jsonc`))
   const values = Object.fromEntries(Object.entries(INPUTS).map(([k, env]) => [k, process.env[env]]).filter(([, v]) => v !== undefined))
   values.CONTROL_EPOCH ??= '1'
+  // Lint first; only a config that passes is written. On any failure the output path is removed, so the path the
+  // runbook deploys from never holds a failed or stale config.
+  const fail = message => { rmSync(out, {force: true}); console.error(message); process.exit(1) }
   const config = render(kind, values, out)
-  mkdirSync(dirname(out), {recursive: true})
-  writeFileSync(out, '// Rendered by scripts/render-staging.mjs. Untracked; holds real IDs. Do not copy into the repository.\n' + JSON.stringify(config, null, 2) + '\n', {mode: 0o600})
   let approved
-  try { approved = process.env.TLK_APPROVED ? loadApproved(process.env.TLK_APPROVED) : undefined } catch (e) { console.error(`deploy lint: ${e.message}`); process.exit(1) }
+  try { approved = process.env.TLK_APPROVED ? loadApproved(process.env.TLK_APPROVED) : undefined } catch (e) { fail(`deploy lint: ${e.message}`) }
   const problems = lint(config, {kind, gate, approved})
+  if (problems.length) fail(`deploy lint: ${problems.length} problem(s); nothing written, ${relative(process.cwd(), out)} removed\n` + problems.map(p => '  - ' + p).join('\n'))
+  // An exclusive temporary file in the same folder, renamed into place: the result is mode 600 even when an
+  // earlier file at the path had another mode.
+  mkdirSync(dirname(out), {recursive: true})
+  const tmp = `${out}.${process.pid}.tmp`
+  const fd = openSync(tmp, 'wx', 0o600)
+  try { writeFileSync(fd, '// Rendered by scripts/render-staging.mjs. Untracked; holds real IDs. Do not copy into the repository.\n' + JSON.stringify(config, null, 2) + '\n') } finally { closeSync(fd) }
+  renameSync(tmp, out)
   console.log(`rendered ${kind} to ${relative(process.cwd(), out)}`)
-  if (problems.length) { console.error(`deploy lint: ${problems.length} problem(s)\n` + problems.map(p => '  - ' + p).join('\n')); process.exit(1) }
   console.log(`deploy lint: pass (${kind}, ${gate})`)
 }
