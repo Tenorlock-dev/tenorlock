@@ -23,8 +23,10 @@ import http from 'node:http'
 const ROOT = new URL('..', import.meta.url).pathname
 export const ISSUER = 'https://synthetic-team.cloudflareaccess.example'
 export const AUD = 'aud-synthetic-g2a'
-// The login page a refused browser request is sent to; its host ends in .cloudflareaccess.com, like the real one.
-export const LOGIN_HOST = 'synthetic-team.cloudflareaccess.com'
+// The Access team. A refused browser request is sent to the team's login for this host, as real Access does:
+// https://<team>.cloudflareaccess.com/cdn-cgi/access/login/<host>. The probe accepts nothing else as a redirect.
+export const TEAM = 'synthetic-team'
+export const LOGIN_HOST = `${TEAM}.cloudflareaccess.com`
 export const OPERATORS = {A: {sub: 'sub-opa-0001', email: 'opa@synthetic.example'}, B: {sub: 'sub-opb-0001', email: 'opb@synthetic.example'}}
 const SESSION_COOKIE = 'CF_Authorization'
 
@@ -41,16 +43,20 @@ export function makeTokens() {
 //   - otherwise: 302 to the team's login page.
 // A client's own Cf-Access-Jwt-Assertion is never forwarded; the edge sets its own.
 export function edgeDecision({url, headers}, {tokens, sessions}) {
+  const host = String(headers.host ?? '127.0.0.1').split(':')[0]
   const id = headers['cf-access-client-id'], secret = headers['cf-access-client-secret']
   if (id !== undefined || secret !== undefined) {
     const match = Object.values(tokens).find(t => t.id === id && t.secret === secret)
-    return match && match.enabled ? {action: 'forward', claims: {sub: '', common_name: match.id, type: 'app'}} : {action: 'deny', status: 401}
+    return match && match.enabled ? {action: 'forward', claims: {sub: '', common_name: match.id, type: 'app'}} : {action: 'deny', status: 401, headers: denyHeaders(host)}
   }
   const cookie = String(headers.cookie ?? '').split(';').map(s => s.trim()).find(s => s.startsWith(SESSION_COOKIE + '='))
   const op = cookie && sessions.get(cookie.slice(SESSION_COOKIE.length + 1))
   if (op) return {action: 'forward', claims: {sub: op.sub, email: op.email, type: 'app'}}
-  return {action: 'redirect', location: `https://${LOGIN_HOST}/cdn-cgi/access/login/127.0.0.1?redirect_url=${encodeURIComponent(url)}`}
+  return {action: 'redirect', location: `https://${LOGIN_HOST}/cdn-cgi/access/login/${host}?kid=${AUD}&redirect_url=${encodeURIComponent(url)}`}
 }
+
+// A refused service token (strict mode): an HTML page naming the application's host and audience, as G1 saw.
+export const denyHeaders = host => ({'content-type': 'text/html', 'cf-access-domain': host, 'cf-access-aud': AUD})
 
 export async function startStack({persist, portBase = 8820, quiet = true} = {}) {
   const PORTS = {edge: portBase, app: portBase + 2, jwks: portBase + 3}
@@ -92,7 +98,7 @@ export async function startStack({persist, portBase = 8820, quiet = true} = {}) 
     const d = edgeDecision({url: req.url, headers: req.headers}, {tokens, sessions})
     counts[d.action]++
     if (d.action === 'redirect') { res.writeHead(302, {location: d.location, 'content-type': 'text/html'}); res.end('<html>Sign in</html>'); return }
-    if (d.action === 'deny') { res.writeHead(d.status, {'content-type': 'text/html'}); res.end('<html>Forbidden (Access stand-in)</html>'); return }
+    if (d.action === 'deny') { res.writeHead(d.status, d.headers); res.end('<html>Forbidden (Access stand-in)</html>'); return }
     const headers = {...req.headers}
     delete headers['cf-access-jwt-assertion']
     headers['cf-access-jwt-assertion'] = await jwt(d.claims)

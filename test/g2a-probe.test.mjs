@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, appendFileSync, statSync, chmodSync, readdir
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { run, initJournal, Journal, parseJournal, checkOrigin, transport, classify, liveObservation, redactor, unknownBearer, Stop, CAP, PER_MINUTE } from '../scripts/g2a-probe.mjs'
+import { run, initJournal, Journal, parseJournal, checkOrigin, transport, classify, liveObservation, redactor, unknownBearer, Stop, CAP, PER_MINUTE, SHAPES, mcpInitialized } from '../scripts/g2a-probe.mjs'
 
 // PR5 to PR7 reach the bound stage, which runs the MCP SDK flow; without the SDK they skip, like the other SDK
 // tests, so the dependency-free path stays green.
@@ -26,14 +26,21 @@ function world() {
   const agent = (name, ws, wallets) => { const b = unknownBearer(); w.agents.set(b, {name, ws, revoked: false, wallets: new Set(wallets)}); return b }
   w.bearer = {A: agent('A', 'wsA', [w.wallets.A]), B: agent('B', 'wsB', []), R: agent('R', 'wsA', []), G: agent('G', 'wsA', [w.wallets.G])}
   w.env = {TLK_SVC_A_ID: w.svc.A.id, TLK_SVC_A_SECRET: w.svc.A.secret, TLK_SVC_B_ID: w.svc.B.id, TLK_SVC_B_SECRET: w.svc.B.secret,
-    TLK_BEARER_A: w.bearer.A, TLK_BEARER_B: w.bearer.B, TLK_BEARER_R: w.bearer.R, TLK_BEARER_G: w.bearer.G, TLK_WALLET_A: w.wallets.A, TLK_WALLET_G: w.wallets.G}
+    TLK_BEARER_A: w.bearer.A, TLK_BEARER_B: w.bearer.B, TLK_BEARER_R: w.bearer.R, TLK_BEARER_G: w.bearer.G, TLK_WALLET_A: w.wallets.A, TLK_WALLET_G: w.wallets.G,
+    TLK_ACCESS_TEAM: TEAM}
+  // A per-request override, to reproduce answers that only look like the edge or the app (finding tests).
+  w.override = null
   w.bind = x => w.bindings.set(w.svc[x].id, x === 'A' ? 'wsA' : 'wsB')
   return w
 }
 
-// Access in front of the app: no service token and no session is a redirect to the team's login; a token that
-// is unknown or disabled is an edge 403 page. Past the edge, the app's own rules (bindings, bearers, grants, CSRF).
+// Access in front of the app: no service token and no session is a redirect to the team's login for this host;
+// a token that is unknown or disabled is a 403 HTML page carrying cf-access-domain and cf-access-aud (strict mode).
+// Past the edge, the app's own rules (bindings, bearers, grants, CSRF), with route-shaped bodies.
+const TEAM = 'synthetic-team'
 const url0 = req => new URL(req.url, 'http://x').pathname
+const loginFor = (host, path) => `https://${TEAM}.cloudflareaccess.com/cdn-cgi/access/login/${host}?kid=aud-synthetic&redirect_url=${encodeURIComponent(path)}`
+const denyHeaders = host => ({'content-type': 'text/html', 'cf-access-domain': host, 'cf-access-aud': 'aud-synthetic'})
 function standIn(w) {
   const appJson = (res, status, body) => { res.writeHead(status, APP_HEADERS); res.end(JSON.stringify(body)) }
   return http.createServer(async (req, res) => {
@@ -41,11 +48,13 @@ function standIn(w) {
     for await (const chunk of req) body += chunk
     if (w.status) { res.writeHead(w.status, {'content-type': 'text/plain'}); return res.end('stand-in failure') }
     const id = req.headers['cf-access-client-id'], secret = req.headers['cf-access-client-secret']
+    const host = req.headers.host.split(':')[0]
+    if (w.override) { const o = w.override(req, {id}); if (o) { res.writeHead(o.status, o.headers ?? {}); return res.end(o.body ?? '') } }
     const token = Object.values(w.svc).find(t => t.id === id && t.secret === secret)
     if (url0(req) === '/redirect-me') { res.writeHead(302, {location: '/followed'}); return res.end() }
     if (url0(req) === '/followed') { w.followed = (w.followed ?? 0) + 1; res.writeHead(200); return res.end() }
-    if (!id) { res.writeHead(302, {location: `https://synthetic-team.cloudflareaccess.com/cdn-cgi/access/login?redirect=${encodeURIComponent(req.url)}&echo=${id}`}); return res.end() }
-    if (!token || !token.enabled) { res.writeHead(403, {'content-type': 'text/html'}); return res.end('<html>Forbidden</html>') }
+    if (!id) { res.writeHead(302, {location: loginFor(host, req.url)}); return res.end() }
+    if (!token || !token.enabled) { res.writeHead(403, denyHeaders(host)); return res.end('<html>Forbidden</html>') }
     const url = new URL(req.url, 'http://x')
     if (url.pathname === '/') { res.writeHead(200, {'content-type': 'text/html'}); return res.end('<html></html>') }
     const bearer = (req.headers.authorization ?? '').replace(/^Bearer /, '')
@@ -57,7 +66,7 @@ function standIn(w) {
       if (!ws || !agent || agent.revoked || (agent.ws !== ws && !w.crossAccept)) return appJson(res, 401, {error: 'unauthenticated'})
       if (!(req.headers.accept ?? '').includes('text/event-stream') || !(req.headers.accept ?? '').includes('application/json')) return appJson(res, 406, {error: 'not_acceptable'})
       const msg = JSON.parse(body)
-      if (msg.id === undefined) { res.writeHead(202); return res.end() }
+      if (msg.id === undefined) { const {['content-type']: _, ...h} = APP_HEADERS; res.writeHead(202, h); return res.end() }
       const result = msg.method === 'initialize' ? {protocolVersion: msg.params.protocolVersion, capabilities: {tools: {}}, serverInfo: {name: 'stand-in', version: '0'}}
         : msg.method === 'tools/list' ? {tools: [{name: 'get_balances', inputSchema: {type: 'object'}}]}
         : msg.method === 'tools/call' ? {content: [{type: 'text', text: '{}'}]} : {}
@@ -68,9 +77,15 @@ function standIn(w) {
     if (!ws || !agent || agent.revoked || (agent.ws !== ws && !w.crossAccept)) return appJson(res, 401, {error: 'unauthenticated'})
     const wallet = url.searchParams.get('wallet_id')
     if (wallet && !agent.wallets.has(wallet)) return appJson(res, 403, {error: 'forbidden_scope', detail: 'wallet_id'})
-    // Echo request headers as keys, to prove the probe never writes what comes back.
-    // Echo a request header back as a top-level key, so only redaction keeps it out of the record.
-    return appJson(res, 200, {balances: [{observation: null}], [req.headers['x-canary'] ?? 'none']: 1})
+    // Route-shaped bodies, as the app sends them. A request header is echoed back as a top-level key, so only
+    // redaction keeps it out of the record.
+    const echo = {[req.headers['x-canary'] ?? 'none']: 1}
+    const asOf = '2026-12-19T10:00:00Z'
+    const assessed = {as_of: asOf, wallet_id: wallet, asset_id: 'USDG', available: null, reliability: 'unknown', execution_authorized: false, ...echo}
+    if (url.pathname === '/api/v1/agent/balances') return appJson(res, 200, {as_of: asOf, wallets: [{balances: [{observation: null}]}], ...echo})
+    if (url.pathname === '/api/v1/agent/available') return appJson(res, 200, assessed)
+    if (url.pathname === '/api/v1/agent/check') return appJson(res, 200, {...assessed, replay_receipt: 'r'})
+    return appJson(res, 200, {as_of: asOf, coverage: 'operator_declared', complete: false, sources: {}, ...echo})
   })
 }
 
@@ -150,22 +165,24 @@ test('PR4. the transport: other origins never sent, redirects never followed, 42
   const s = await setup()
   try {
     const j = new Journal(s.state), records = []
-    const g = transport({origin: s.origin, journal: j, fetchImpl: (u, i) => { s.sent.push(u); return fetch(u, i) }, record: e => records.push(e), group: 'unit'})
+    const g = transport({origin: s.origin, journal: j, fetchImpl: (u, i) => { s.sent.push(u); return fetch(u, i) }, record: e => records.push(e), group: 'unit', access: {team: TEAM}})
     for (const bad of ['https://staging.synthetic.example/api/v1/agent/balances', 'http://127.0.0.1:1/x', `http://user:pw@${s.origin.slice(7)}/`])
       await assert.rejects(g(bad, {}), /outside the run's origin/)
     assert.equal(s.sent.length, 0)
     assert.equal(j.state.reserved, 0, 'a refused request reserves nothing')
     const {entry} = await g(s.origin + '/api/v1/agent/balances', {}, {label: 'no credentials'})
-    assert.deepEqual([entry.status, entry.layer, entry.redirect], [302, 'edge', 'access-login'])
+    assert.deepEqual([entry.status, entry.layer, entry.redirect, entry.evidence], [302, 'edge', 'access-login', 'login-redirect'])
     assert.equal(s.sent.length, 1, 'the redirect was not followed')
-    const same = (await g(s.origin + '/redirect-me', {}, {label: 'same-origin redirect'})).entry
-    assert.deepEqual([same.status, same.redirect, s.w.followed], [302, 'same-origin', undefined], 'not followed even to the same origin')
+    // A same-origin redirect is neither the app nor Access: inconclusive, a stop; and it is still not followed.
+    await assert.rejects(g(s.origin + '/redirect-me', {}, {label: 'same-origin redirect'}), /inconclusive answer at same-origin redirect/)
+    assert.equal(records.at(-1).redirect, 'same-origin')
+    assert.equal(s.w.followed, undefined, 'not followed even to the same origin')
     for (const status of [429, 500, 503]) {
       s.w.status = status
       await assert.rejects(g(s.origin + '/', {}), new RegExp(String(status)))
     }
     s.w.status = null
-    const dead = transport({origin: s.origin, journal: j, fetchImpl: () => Promise.reject(new Error('ECONNRESET with secret-ish detail')), record: () => {}, group: 'unit'})
+    const dead = transport({origin: s.origin, journal: j, fetchImpl: () => Promise.reject(new Error('ECONNRESET with secret-ish detail')), record: () => {}, group: 'unit', access: {team: TEAM}})
     await assert.rejects(dead(s.origin + '/', {}, {label: 'dead'}), /no response to dead \(outcome unknown, counted\)/)
     j.close()
     const p = parseJournal(readFileSync(s.state, 'utf8'))
@@ -296,12 +313,45 @@ test('PR9. local mode cannot reach staging, and live mode cannot reach anything 
 test('PR10. classification, chain-off detection and the total rate', async () => {
   const origin = 'https://staging.synthetic.example'
   const r = (status, headers, body = '') => new Response(status === 302 || status === 204 ? null : body, {status, headers})
-  assert.deepEqual(classify(r(302, {location: 'https://team.cloudflareaccess.com/login'}), '', origin), {layer: 'edge', redirect: 'access-login'})
-  assert.equal(classify(r(302, {location: 'https://evil.example/'}), '', origin).redirect, 'other')
-  assert.equal(classify(r(403, {'content-type': 'text/html'}), '<html>', origin).layer, 'edge')
-  assert.equal(classify(r(401, {'content-type': 'application/json'}), '{"error":"unauthenticated"}', origin).layer, 'edge', 'JSON without the app headers is not the app')
-  const app = classify(r(401, APP_HEADERS), '{"error":"unauthenticated"}', origin)
-  assert.deepEqual([app.layer, app.error], ['app', 'unauthenticated'])
+  const access = {team: 'team-a'}
+  const c = (res, text = '') => classify(res, text, origin, access)
+  const login = 'https://team-a.cloudflareaccess.com/cdn-cgi/access/login/staging.synthetic.example'
+  assert.deepEqual(c(r(302, {location: login + '?kid=k&redirect_url=%2Fapi%2Fv1%2Fme'})), {layer: 'edge', redirect: 'access-login', evidence: 'login-redirect'})
+  assert.deepEqual(c(r(302, {location: login})), {layer: 'edge', redirect: 'access-login', evidence: 'login-redirect'})
+  // Redirects that are not this team's login for this host are inconclusive.
+  for (const [location, kind] of [['https://evil.example/', 'other'], ['https://team-b.cloudflareaccess.com/cdn-cgi/access/login/staging.synthetic.example', 'other-team'],
+      ['https://team-a.cloudflareaccess.com/cdn-cgi/access/login/other.example', 'access-other'], ['https://team-a.cloudflareaccess.com/', 'access-other'],
+      ['http://team-a.cloudflareaccess.com/cdn-cgi/access/login/staging.synthetic.example', 'access-other'],
+      [login + '?redirect_url=https%3A%2F%2Fevil.example%2F', 'access-other'], [origin + '/elsewhere', 'same-origin'], ['/relative', 'same-origin'], ['', 'unparsable']])
+    assert.deepEqual([c(r(302, {location})).layer, c(r(302, {location})).redirect], ['unknown', kind], location)
+  // An Access denial needs its headers naming this host; anything else without the app headers is inconclusive.
+  const deny = {'content-type': 'text/html; charset=utf-8', 'cf-access-domain': 'staging.synthetic.example', 'cf-access-aud': 'aud'}
+  for (const status of [401, 403]) assert.deepEqual(c(r(status, deny), '<html>'), {layer: 'edge', evidence: 'access-denial'})
+  for (const [status, headers] of [[403, {'content-type': 'text/html'}], [404, {'content-type': 'text/html'}], [401, {...deny, 'cf-access-domain': 'other.example'}],
+      [401, {...deny, 'cf-access-aud': ''}], [404, deny], [401, {...deny, 'content-type': 'application/json'}], [200, {'content-type': 'text/html'}],
+      [200, {'content-type': 'application/json'}], [204, {}]])
+    assert.equal(c(r(status, headers), status === 204 ? '' : '{"error":"unauthenticated"}').layer, 'unknown', `${status} ${JSON.stringify(headers)}`)
+  // The app: its headers and JSON; an MCP event stream; an empty 202 (an MCP notification). Not a non-JSON body.
+  const app = c(r(401, APP_HEADERS), '{"error":"unauthenticated"}')
+  assert.deepEqual([app.layer, app.error, app.contentType], ['app', 'unauthenticated', 'application/json'])
+  assert.deepEqual(c(r(200, {...APP_HEADERS, 'content-type': 'text/event-stream'}), '').stream, true)
+  assert.equal(c(r(202, {...APP_HEADERS, 'content-type': ''}), '').layer, 'app')
+  assert.equal(c(r(200, {...APP_HEADERS, 'content-type': 'text/html'}), '<html>').layer, 'unknown')
+  assert.equal(c(r(200, APP_HEADERS), 'not json').layer, 'unknown')
+  assert.throws(() => classify(r(200, APP_HEADERS), '{}', origin, {}), /TLK_ACCESS_TEAM/)
+  // Shapes of successful answers.
+  const q = new URLSearchParams('wallet_id=wal_1&asset_id=USDG')
+  assert.ok(SHAPES['/api/v1/agent/balances']({as_of: 't', wallets: []}))
+  assert.ok(!SHAPES['/api/v1/agent/balances']({ok: true}))
+  const a = {as_of: 't', wallet_id: 'wal_1', asset_id: 'x', available: null, reliability: 'r', execution_authorized: false}
+  assert.ok(SHAPES['/api/v1/agent/available'](a, q))
+  assert.ok(!SHAPES['/api/v1/agent/available']({...a, wallet_id: 'wal_2'}, q), 'another wallet\'s assessment')
+  assert.ok(!SHAPES['/api/v1/agent/available']({...a, execution_authorized: true}, q))
+  assert.ok(SHAPES['/api/v1/agent/check']({...a, replay_receipt: 'r'}, q) && !SHAPES['/api/v1/agent/check'](a, q))
+  assert.ok(SHAPES['/api/v1/agent/coverage']({as_of: 't', coverage: 'operator_declared', complete: false, sources: {}}))
+  assert.ok(!SHAPES['/api/v1/agent/coverage']({as_of: 't', sources: {}}))
+  assert.ok(mcpInitialized({stream: true}) && mcpInitialized({}, {jsonrpc: '2.0', id: 1, result: {protocolVersion: '2025-06-18'}}))
+  assert.ok(!mcpInitialized({}, {jsonrpc: '2.0', id: 1, error: {}}) && !mcpInitialized({}, {}))
   const since = Date.parse('2026-12-19T10:00:00Z')
   assert.equal(liveObservation({balances: [{observation: {status: 'ok', observed_at: '2026-12-19T10:00:01Z'}}]}, since), true)
   assert.equal(liveObservation({balances: [{observation: {status: 'ok', observed_at: '2026-12-19T09:59:59Z'}}, {observation: null}]}, since), false)
@@ -326,4 +376,57 @@ test('PR10. classification, chain-off detection and the total rate', async () =>
   for (let i = 0; i < PER_MINUTE; i++) await j2.reserve('cpu', 'B+B')
   assert.ok(slept.length >= 2, 'the new run waited for the earlier run\'s reservations to age out')
   j2.close()
+})
+
+// The three findings of the independent review of 51af70a, reproduced against the stand-in: in disable-token, an
+// unrelated 404 or a redirect to an unrelated domain was counted as an edge denial, and an unrelated 200 as a
+// success. Each must now stop the run as inconclusive (or as a wrong body), and nothing after it runs.
+test('PR11. disable-token: unrelated 404s, unrelated redirects and unrelated 200s stop the run', async () => {
+  const BAL = '/api/v1/agent/balances'
+  const subjectB = (w, answer) => (req, {id}) => id === w.svc.B.id && url0(req) === BAL ? answer : null
+  const html = {'content-type': 'text/html'}
+  const cases = [
+    // finding 1: unrelated 404s and pages without the Access headers, while B is disabled
+    {stage: 'after', answer: {status: 404, headers: html, body: '<html>Not found</html>'}, why: /inconclusive.*404/},
+    {stage: 'after', answer: {status: 404, headers: {...html, 'cf-access-domain': '127.0.0.1', 'cf-access-aud': 'a'}}, why: /inconclusive.*404/},
+    {stage: 'after', answer: {status: 403, headers: {...html, 'cf-access-domain': 'other.example', 'cf-access-aud': 'a'}}, why: /inconclusive.*403/},
+    // finding 2: redirects to unrelated domains, other teams, or the right team but another host's login
+    {stage: 'after', answer: {status: 302, headers: {location: 'https://evil.example/login'}}, why: /inconclusive.*not the Access login/},
+    {stage: 'after', answer: {status: 302, headers: {location: 'https://other-team.cloudflareaccess.com/cdn-cgi/access/login/127.0.0.1'}}, why: /inconclusive.*another Access team/},
+    {stage: 'after', answer: {status: 302, headers: {location: `https://${TEAM}.cloudflareaccess.com/cdn-cgi/access/login/other.example`}}, why: /inconclusive.*not to this host/},
+    // finding 3: unrelated 200s in the success checks, before and after re-enabling
+    {stage: 'before', answer: {status: 200, headers: html, body: '<html>ok</html>'}, why: /inconclusive.*200/},
+    {stage: 'before', answer: {status: 200, headers: {'content-type': 'application/json'}, body: '{"as_of":"t","wallets":[]}'}, why: /inconclusive.*200/},
+    {stage: 'before', answer: {status: 200, headers: APP_HEADERS, body: '{"ok":true}'}, why: /wrong body shape/},
+    {stage: 'reenabled', answer: {status: 200, headers: APP_HEADERS, body: '{"as_of":"t"}'}, why: /wrong body shape/},
+  ]
+  for (const k of cases) {
+    const s = await setup()
+    s.w.bind('A'); s.w.bind('B')
+    try {
+      if (k.stage !== 'before') {
+        assert.equal((await s.go('disable-token', {stage: 'before'})).result, 'pass')
+        s.w.svc.B.enabled = false
+        if (k.stage === 'reenabled') { assert.equal((await s.go('disable-token', {stage: 'after'})).result, 'pass'); s.w.svc.B.enabled = true }
+      }
+      s.w.override = subjectB(s.w, k.answer)
+      const r = await s.go('disable-token', {stage: k.stage})
+      assert.equal(r.result, 'stop', `${k.stage} ${JSON.stringify(k.answer)} was accepted`)
+      assert.match(r.reason, k.why)
+      assert.ok(!r.requests.some(q => q.label.includes('control')), 'nothing ran after the inconclusive answer')
+      await assert.rejects(s.go('disable-token', {stage: 'before'}), /owner's review/)
+    } finally { await s.close() }
+  }
+  // The genuine answers still pass: a strict-mode Access 403 while disabled, success before and after.
+  const s = await setup()
+  s.w.bind('A'); s.w.bind('B')
+  try {
+    for (const stage of ['before', 'after', 'reenabled']) {
+      if (stage === 'after') s.w.svc.B.enabled = false
+      if (stage === 'reenabled') s.w.svc.B.enabled = true
+      const r = await s.go('disable-token', {stage})
+      assert.equal(r.result, 'pass', `${stage}: ${r.reason}`)
+      if (stage === 'after') assert.ok(r.requests.filter(q => q.label.includes('subject')).every(q => q.layer === 'edge' && q.evidence === 'access-denial'))
+    }
+  } finally { await s.close() }
 })

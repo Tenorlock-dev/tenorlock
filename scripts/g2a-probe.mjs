@@ -135,25 +135,71 @@ export class Journal {
 // ---------- responses ----------
 
 const APP_HEADERS = {'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store'}
-// The layer that answered. The app's JSON answers carry its fixed headers; anything else that is not 2xx came from
-// the edge (Access or Cloudflare). A redirect is recorded by kind only.
-export function classify(res, text, origin) {
-  const ct = res.headers.get('content-type') ?? ''
-  if (res.status >= 300 && res.status < 400) {
-    let kind = 'other'
-    try { const l = new URL(res.headers.get('location') ?? '', origin); kind = l.hostname.endsWith('.cloudflareaccess.com') ? 'access-login' : l.origin === origin ? 'same-origin' : 'other' } catch {}
-    return {layer: 'edge', redirect: kind}
-  }
-  let body
-  if (ct.startsWith('application/json')) try { body = JSON.parse(text) } catch {}
+export const TEAM = /^[a-z0-9][a-z0-9-]{0,62}$/
+
+// The layer that answered, from positive evidence only:
+//   app      the app's three fixed headers, and a JSON body, an event stream (MCP) or an empty 202 (an MCP
+//            notification);
+//   edge     Access, shown either by a redirect to exactly https://<team>.cloudflareaccess.com/cdn-cgi/access/login/
+//            <this host> (an optional redirect_url must be a path on this host), or by a 401 or 403 HTML page whose
+//            cf-access-domain names this host and which carries cf-access-aud (a refused service token, strict mode);
+//   unknown  anything else: an unrelated 404 or 200, a redirect to another host, team or path, a body the app
+//            would not send. An unknown answer is inconclusive, and the transport stops on it.
+// A redirect is recorded by kind only, never its URL.
+export function classify(res, text, origin, access) {
+  if (!access || !TEAM.test(access.team ?? '')) stop('classification needs the Access team name (TLK_ACCESS_TEAM)')
+  const host = new URL(origin).hostname
+  const ct = (res.headers.get('content-type') ?? '').toLowerCase()
+  const mediaType = ct.split(';')[0].trim()
   const appHeaders = Object.entries(APP_HEADERS).every(([k, v]) => res.headers.get(k) === v)
-  if (body && typeof body === 'object' && appHeaders) {
-    const error = typeof body.error === 'string' && /^[a-z_]{1,40}$/.test(body.error) ? body.error : undefined
-    return {layer: 'app', error, body, keys: Array.isArray(body) ? ['<array>'] : Object.keys(body).sort()}
+  if (appHeaders) {
+    if (mediaType === 'application/json') {
+      let body
+      try { body = JSON.parse(text) } catch {}
+      if (body && typeof body === 'object') {
+        const error = typeof body.error === 'string' && /^[a-z_]{1,40}$/.test(body.error) ? body.error : undefined
+        return {layer: 'app', error, body, contentType: mediaType, keys: Array.isArray(body) ? ['<array>'] : Object.keys(body).sort()}
+      }
+      return {layer: 'unknown', why: 'app headers with a body that is not a JSON object'}
+    }
+    if (mediaType === 'text/event-stream') return {layer: 'app', stream: true, contentType: mediaType, keys: ['<event-stream>']}
+    if (res.status === 202 && text === '') return {layer: 'app', contentType: mediaType || 'none', keys: ['<empty>']}
+    return {layer: 'unknown', why: `app headers with an unexpected ${mediaType || 'missing'} content type`}
   }
-  if (res.status < 300) return {layer: 'app', keys: [`<${ct.split(';')[0] || 'no content type'}>`]}
-  return {layer: 'edge'}
+  if (res.status >= 300 && res.status < 400) {
+    let l
+    const location = res.headers.get('location')
+    try { if (!location) throw new Error(); l = new URL(location, origin) } catch { return {layer: 'unknown', redirect: 'unparsable', why: 'a redirect with no usable location'} }
+    if (l.hostname !== `${access.team}.cloudflareaccess.com` && l.hostname.endsWith('.cloudflareaccess.com')) return {layer: 'unknown', redirect: 'other-team', why: 'a redirect to another Access team'}
+    if (l.hostname !== `${access.team}.cloudflareaccess.com`) return {layer: 'unknown', redirect: l.origin === origin ? 'same-origin' : 'other', why: 'a redirect that is not the Access login'}
+    if (l.protocol !== 'https:' || l.port !== '' || l.username || l.password || l.pathname !== `/cdn-cgi/access/login/${host}`)
+      return {layer: 'unknown', redirect: 'access-other', why: 'a redirect to the team domain, but not to this host\'s login'}
+    const back = l.searchParams.get('redirect_url')
+    if (back !== null) {
+      let b
+      try { b = new URL(back, origin) } catch {}
+      if (!b || b.origin !== origin) return {layer: 'unknown', redirect: 'access-other', why: 'an Access login whose return address is another host'}
+    }
+    return {layer: 'edge', redirect: 'access-login', evidence: 'login-redirect'}
+  }
+  if ((res.status === 401 || res.status === 403) && mediaType === 'text/html') {
+    const domain = (res.headers.get('cf-access-domain') ?? '').split('/')[0].toLowerCase()
+    if (domain === host.toLowerCase() && (res.headers.get('cf-access-aud') ?? '') !== '') return {layer: 'edge', evidence: 'access-denial'}
+  }
+  return {layer: 'unknown', why: `no evidence of the app or of Access (${res.status}, ${mediaType || 'no content type'})`}
 }
+
+// What a successful agent REST answer must look like, per route (docs/CONTRACT.md, P7 agent interface).
+const assessment = (b, walletId) => typeof b.as_of === 'string' && b.wallet_id === walletId && typeof b.asset_id === 'string' &&
+  'available' in b && 'reliability' in b && b.execution_authorized === false
+export const SHAPES = {
+  '/api/v1/agent/balances': b => typeof b.as_of === 'string' && Array.isArray(b.wallets),
+  '/api/v1/agent/available': (b, q) => assessment(b, q.get('wallet_id')),
+  '/api/v1/agent/check': (b, q) => assessment(b, q.get('wallet_id')) && typeof b.replay_receipt === 'string',
+  '/api/v1/agent/coverage': b => typeof b.as_of === 'string' && b.coverage === 'operator_declared' && b.complete === false && b.sources !== null && typeof b.sources === 'object',
+}
+// An MCP initialize answer: JSON-RPC 2.0 with a result naming a protocol version, or an event stream.
+export const mcpInitialized = (entry, body) => entry.stream === true || (body?.jsonrpc === '2.0' && body.id === 1 && typeof body.result?.protocolVersion === 'string')
 
 // Chain off: no answer may carry an observation that succeeded after the run began.
 export function liveObservation(body, since) {
@@ -178,7 +224,7 @@ export function redactor(values) {
 
 // ---------- the guarded transport ----------
 
-export function transport({origin, journal, fetchImpl = fetch, record, group}) {
+export function transport({origin, journal, fetchImpl = fetch, record, group, access}) {
   // Every request goes through here, the MCP SDK's included (it is given this as its fetch).
   return async function guarded(input, init = {}, meta = {}) {
     const url = guardUrl(input, origin)
@@ -196,13 +242,15 @@ export function transport({origin, journal, fetchImpl = fetch, record, group}) {
     const streaming = (res.headers.get('content-type') ?? '').startsWith('text/event-stream')
     const text = streaming ? '' : await res.text()
     if (streaming && meta.transport !== 'mcp-sdk') await res.body?.cancel()
-    const c = classify(res, text, origin)
+    let c
+    try { c = classify(res, text, origin, access) } catch (e) { journal.settle(n, {}); throw e }
     const entry = {label: meta.label ?? 'sdk', cred, transport: meta.transport ?? 'mcp-sdk', method: (init.method ?? 'GET').toUpperCase(),
-      route: meta.route ?? url.pathname, status: res.status, layer: c.layer, error: c.error, redirect: c.redirect, keys: c.keys, client_ms}
+      route: meta.route ?? url.pathname, status: res.status, layer: c.layer, evidence: c.evidence, error: c.error, redirect: c.redirect, content_type: c.contentType, stream: c.stream, keys: c.keys, client_ms}
     journal.settle(n, {status: res.status, layer: c.layer, client_ms})
     record(entry)
     if (res.status === 429) stop(`429 at ${entry.label}: rate limited`)
     if (res.status >= 500) stop(`${res.status} at ${entry.label}`)
+    if (c.layer === 'unknown') stop(`inconclusive answer at ${entry.label}: ${c.why}`)
     // Give the SDK an unread copy; checks get the parsed body.
     return {response: streaming ? res : new Response(text, {status: res.status, statusText: res.statusText, headers: res.headers}), entry, body: c.body}
   }
@@ -245,26 +293,32 @@ const ACCEPT = 'application/json, text/event-stream'
 const initialize = () => JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'tenorlock-g2a-probe', version: '0'}}})
 
 // Each check names what must come back. A mismatch stops the run.
-function expectMatch(entry, expect) {
+// Every expectation names its layer; a 200 from the app must also have the route's shape (`shape`).
+function expectMatch(entry, expect, body) {
+  if (!expect.layer) stop('internal: an expectation without a layer')
   const statusOk = Array.isArray(expect.status) ? expect.status.includes(entry.status) : expect.status === undefined || entry.status === expect.status
-  const ok = statusOk && (!expect.layer || entry.layer === expect.layer) && (!expect.error || entry.error === expect.error)   // a 2xx is never classified as edge
-  entry.expected = expect
+  let ok = statusOk && entry.layer === expect.layer && (!expect.error || entry.error === expect.error)
+  if (ok && entry.layer === 'app' && entry.status === 200 && expect.shape) ok = !!expect.shape(entry, body)
+  entry.expected = {status: expect.status, layer: expect.layer, error: expect.error, shape: expect.shape ? expect.shapeName ?? 'checked' : undefined}
   entry.ok = ok
-  if (!ok) stop(`unexpected answer at "${entry.label}": expected ${JSON.stringify(expect)}, got ${entry.status} ${entry.layer}${entry.error ? ' ' + entry.error : ''}`)
+  if (!ok) stop(`unexpected answer at "${entry.label}": expected ${JSON.stringify(entry.expected)}, got ${entry.status} ${entry.layer}${entry.error ? ' ' + entry.error : ''}${statusOk && entry.layer === expect.layer ? ' (wrong body shape)' : ''}`)
 }
 
 export async function runGroup(ctx) {
   const {group, opts, send, sdk, cred, since} = ctx
   const rest = async (label, credLabel, headers, path, expect, extra = {}) => {
     const {entry, body} = await send(ctx.origin + path, {method: 'GET', headers}, {label, cred: credLabel, transport: 'rest', route: extra.route ?? path.split('?')[0]})
-    expectMatch(entry, expect)
+    const u = new URL(ctx.origin + path)
+    const shape = SHAPES[u.pathname]
+    expectMatch(entry, expect.status === 200 || (Array.isArray(expect.status) && expect.status.includes(200))
+      ? {...expect, shape: (e, b) => e.content_type === 'application/json' && !!b && !!shape && shape(b, u.searchParams), shapeName: u.pathname} : expect, body)
     if (body && liveObservation(body, since)) stop(`"${label}" carried a live chain observation: chain reads must be off`)
     return body
   }
   const mcpRaw = async (label, credLabel, headers, expect, extraHeaders = {}) => {
-    const {entry} = await send(ctx.origin + '/mcp', {method: 'POST', headers: {...headers, 'content-type': 'application/json', accept: ACCEPT, ...extraHeaders}, body: initialize()},
+    const {entry, body} = await send(ctx.origin + '/mcp', {method: 'POST', headers: {...headers, 'content-type': 'application/json', accept: ACCEPT, ...extraHeaders}, body: initialize()},
       {label, cred: credLabel, transport: 'mcp-raw', route: '/mcp'})
-    expectMatch(entry, expect)
+    expectMatch(entry, expect.status === 200 ? {...expect, shape: mcpInitialized, shapeName: 'MCP initialize result'} : expect, body)
   }
   // The model-free MCP SDK client: initialize, tools/list, tools/call get_balances, close.
   const mcpSdk = async (label, credLabel, headers) => {
@@ -315,11 +369,11 @@ export async function runGroup(ctx) {
     case 'mcp': {
       await mcpSdk('MCP SDK flow, token A + bearer A', 'A+A', pair('A'))
       await mcpRaw('initialize, Accept both', 'A+A', pair('A'), ok)
-      await mcpRaw('initialize, Accept application/json only', 'A+A', pair('A'), {status: 406}, {accept: 'application/json'})
+      await mcpRaw('initialize, Accept application/json only', 'A+A', pair('A'), {status: 406, layer: 'app'}, {accept: 'application/json'})
       await mcpRaw('initialize, Origin null', 'A+A', pair('A'), {status: 403, layer: 'app', error: 'csrf_rejected'}, {origin: 'null'})
       for (const method of ['GET', 'DELETE']) {
         const {entry} = await send(ctx.origin + '/mcp', {method, headers: {...pair('A'), accept: 'text/event-stream'}}, {label: `${method} /mcp`, cred: 'A+A', transport: 'mcp-raw', route: '/mcp'})
-        expectMatch(entry, {status: 405})
+        expectMatch(entry, {status: 405, layer: 'app', error: 'method_not_allowed'})
       }
       break
     }
@@ -407,9 +461,13 @@ export async function sdkFlow(origin, guarded, headers, cred) {
 export async function run({mode, origin, statePath, env, outPath, group, opts = {}, approved, fetchImpl = fetch, now, sleep, write = s => process.stdout.write(s)}) {
   const o = checkOrigin(origin, {mode, approved})
   const cred = credentials(env, mode)
+  const team = env.TLK_ACCESS_TEAM
+  if (!TEAM.test(team ?? '')) stop('TLK_ACCESS_TEAM (the Access team name, the part before .cloudflareaccess.com) is missing or malformed in the env file')
+  const access = {team}
   const canaries = {header: randomBytes(12).toString('hex'), proposal: String(BigInt('0x' + randomBytes(8).toString('hex')) + 1000000000000n), path: 'c' + randomBytes(10).toString('hex')}
   const unknown = unknownBearer()
   const redact = redactor([...Object.values(env), ...Object.values(canaries), unknown])
+  redact.add(`${team}.cloudflareaccess.com`)
   privatePath(outPath, '--out')
   const fingerprint = opts.pair ? fp(env[`TLK_SVC_${opts.pair}_ID`], env[`TLK_BEARER_${opts.pair}`]) : undefined
   const journal = new Journal(statePath, {now, sleep})
@@ -421,7 +479,7 @@ export async function run({mode, origin, statePath, env, outPath, group, opts = 
   try {
     if (opts.afterReview) journal.append({t: 'resume', at: new Date().toISOString()})
     journal.append({t: 'group', group, pair: opts.pair, stage: opts.stage, at: new Date().toISOString()})
-    const guarded = transport({origin: o, journal, fetchImpl, record: e => records.push(e), group})
+    const guarded = transport({origin: o, journal, fetchImpl, record: e => records.push(e), group, access})
     const send = (url, init, meta) => guarded(url, init, meta)
     await runGroup({group, opts, origin: o, cred, since: Date.now(), canaries, unknown, record: e => records.push(e), send,
       sdk: (headers, c) => sdkFlow(o, guarded, headers, c)})

@@ -11,7 +11,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, chmodSync, writeFileSync, readFileSync, appendFileSync, rmSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { startStack } from './g2a-local.mjs'
+import { startStack, TEAM } from './g2a-local.mjs'
 import { CAP, PER_MINUTE } from './g2a-probe.mjs'
 import { SNAPSHOT_SQL } from './g2a-bind.mjs'
 import { importDocument } from './g2a-import.mjs'
@@ -67,7 +67,7 @@ try {
 
   const t = stack.tokens
   writeFileSync(ENV, [`TLK_SVC_A_ID=${t.A.id}`, `TLK_SVC_A_SECRET=${t.A.secret}`, `TLK_SVC_B_ID=${t.B.id}`, `TLK_SVC_B_SECRET=${t.B.secret}`,
-    ...Object.entries(ag).map(([k, v]) => `TLK_BEARER_${k}=${v.token}`), `TLK_WALLET_A=${W_A}`, `TLK_WALLET_G=${W_G}`, ''].join('\n'), {mode: 0o600})
+    ...Object.entries(ag).map(([k, v]) => `TLK_BEARER_${k}=${v.token}`), `TLK_WALLET_A=${W_A}`, `TLK_WALLET_G=${W_G}`, `TLK_ACCESS_TEAM=${TEAM}`, ''].join('\n'), {mode: 0o600})
   const secretValues = readFileSync(ENV, 'utf8').split('\n').map(l => l.split('=').slice(1).join('=')).filter(v => v.length >= 6)
 
   // ---------- the probe, as the owner runs it ----------
@@ -130,7 +130,18 @@ try {
   await probe('disable-token', ['--stage', 'after'])
   stack.setTokenEnabled('B', true)
   await probe('disable-token', ['--stage', 'reenabled'])
-  for (const route of ['get_balances', 'get_available_funds', 'get_data_coverage']) await probe('cpu', ['--route', route, '--count', '10'])
+  // The CPU windows exactly as the package gives them (4.4.1): each run starts at second 00 of a UTC minute, then
+  // that minute closes and one whole minute stays empty. Each window's 10 requests must fall inside its minute.
+  const nextMinute = () => new Promise(r => setTimeout(r, 60_000 - (Date.now() % 60_000) + 20))
+  for (const route of ['get_balances', 'get_available_funds', 'get_data_coverage']) {
+    await nextMinute()
+    const minute = Math.floor(Date.now() / 60_000)
+    await probe('cpu', ['--route', route, '--count', '10'])
+    const mine = readFileSync(JOURNAL, 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(e => e.t === 'reserve' && e.group === 'cpu').slice(-10).map(e => Date.parse(e.at))
+    if (mine.length !== 10 || !mine.every(t => Math.floor(t / 60_000) === minute)) fail(`cpu window ${route}: its requests left its minute`)
+    ok(`cpu window ${route}`, `10 requests inside one UTC minute, sent over ${mine[9] - mine[0]} ms`)
+    await nextMinute(); await nextMinute()
+  }
   const canary = await probe('canary')
 
   // ---------- the operator's 500-row synthetic import (package 4.6 and 7.1), in the browser on staging ----------
@@ -214,7 +225,7 @@ try {
   if (checkpointLines.length) fail(`the checkpoint Worker wrote ${checkpointLines.length} line(s); it should write none`)
   const hits = []
   for (const [kind, v] of watched) for (const l of logLines) if (l.includes(v)) {
-    const where = /^\s*\[wrangler:/.test(l) ? 'dev-server' : 'worker'
+    const where = /^\s*\[tenorlock-(app|checkpoint)\]/.test(l) ? 'worker' : 'dev-server'
     hits.push({kind, where, line: watched.reduce((m, [, w]) => m.split(w).join('<masked>'), l).slice(0, 160)})
   }
   const workerHits = hits.filter(h => h.where === 'worker')
@@ -222,7 +233,7 @@ try {
   if (workerHits.length) fail(`${workerHits.length} canary, secret or email value(s) appear in the Worker's own output`)
   if (!appLines.length) fail('no app log line found: the log check would prove nothing')
   ok('Worker log', `${appLines.length} app lines; none holds a canary, token, bearer, wallet ID or email (canary run: ${canary.result})` +
-    (hits.length ? `; ${hits.length} hit(s) only in Wrangler's local dev-server lines (${[...new Set(hits.map(h => h.kind))].join(', ')}), which staging does not have` : ''))
+    (hits.length ? `; ${hits.length} hit(s) only in Wrangler's own output (${[...new Set(hits.map(h => h.kind))].join(', ')}), which staging does not have` : ''))
   const fields = new Set(appLines.flatMap(l => Object.keys(JSON.parse(l))))
   const allowed = ['request_id', 'route', 'status', 'error', 'detail', 'workspace_ref', 'agent_ref', 'duration_ms', 'rpc', 'rpc_requests']
   if ([...fields].some(f => !allowed.includes(f))) fail(`an app log line has a field outside the allow-list: ${[...fields].filter(f => !allowed.includes(f))}`)
