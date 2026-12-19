@@ -8,7 +8,7 @@ TENORLOCK only reads. It never signs, holds keys, moves money or gives spending 
 
 ## Status
 - This is an early prototype. All data in this repository is synthetic, and the only chain it reads is the public Robinhood Chain Testnet.
-- The public website and a small demo (`/lab`) run on Cloudflare Workers.
+- The public website and a small demo (`/lab`) are built for Cloudflare Workers. tenorlock.com currently serves a coming soon page; the full site is not live yet.
 - The private app (operator dashboard, agent REST tools and MCP) runs locally. It is not open to the public.
 - Work proceeds in numbered phases and gates (see the glossary below). Each remote step needs the maintainer's explicit approval.
 
