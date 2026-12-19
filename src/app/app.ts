@@ -132,6 +132,7 @@ export type Logger = (line: string) => void
 // MCP for agents (P7). Authentication, both rate limits and the grant lookup run first, exactly as for the agent
 // REST routes, and the body is read under a size limit, all before the MCP SDK sees the request. Errors before
 // that point are the app's JSON errors; tool errors inside MCP carry the same codes (src/app/mcp.ts).
+const JSON_ARRAY = /^[ \t\n\r]*\[/   // JSON whitespace (RFC 8259), then an array
 async function mcpRequest(request: Request, env: AppEnv, deps: Deps, entry: LogEntry): Promise<Response> {
   entry.route = `${request.method} /mcp`
   if (request.method !== 'POST') throw new HttpError(405, 'method_not_allowed')
@@ -148,6 +149,10 @@ async function mcpRequest(request: Request, env: AppEnv, deps: Deps, entry: LogE
   const grants = await store.agentGrants(env.LEDGER, scope, scope.agentId!)
   if (!grants.tools.size) throw new HttpError(403, 'forbidden_scope')
   const body = await readBody(request, MAX_MCP_BYTES)
+  // One JSON-RPC message per POST (D32; the MCP 2025-11-25 transport says the body MUST be a single request,
+  // notification or response). A top-level array, well-formed or not, is refused here, before the SDK sees it, so
+  // no tool runs, nothing refreshes and nothing is written. The check is on the first non-whitespace byte only.
+  if (JSON_ARRAY.test(body)) throw new HttpError(400, 'batch_not_supported')
   const { serveMcp } = await import('./mcp.ts')
   const served = await serveMcp(request, body, agentCtx({env, deps, scope, grants, entry}), grants.tools)
   const headers = new Headers(served.headers)
