@@ -2,26 +2,34 @@
 // nothing here reads the network or the account.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, mkdtempSync, existsSync, mkdirSync, writeFileSync, cpSync } from 'node:fs'
+import { readFileSync, mkdtempSync, existsSync, mkdirSync, writeFileSync, cpSync, rmSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { lint, parseJsonc, KINDS } from '../scripts/deploy-lint.mjs'
+import { lint, parseJsonc, publicResources, validateApproved, forbiddenHosts, KINDS } from '../scripts/deploy-lint.mjs'
 import { render, safeOut } from '../scripts/render-staging.mjs'
 import * as c0module from '../src/app/c0.ts'
 const c0 = c0module.default
+// The public website's D1 IDs and hostnames, as the lint reads them.
+const PUBLIC = (({ids, hosts}) => ({ids: [...ids], hosts: [...hosts]}))(publicResources())
 const C0_BODY = '{"error":"unavailable"}'
 
 const ROOT = new URL('..', import.meta.url).pathname
 const VALUES = {STAGING_HOST: 'staging.synthetic.example', TEAM: 'synthetic-team', ACCESS_AUD: 'a'.repeat(64),
   LEDGER_DB_ID: '11111111-2222-4333-8444-555555555555', CONTROL_DB_ID: '66666666-7777-4888-9999-aaaaaaaaaaaa', CONTROL_EPOCH: '1'}
 const OUT = join(ROOT, '.wrangler/staging/test.jsonc')
+// The approved mapping these synthetic values were checked against: independent of VALUES by construction (a test
+// that changes a VALUE must not change what it is compared with).
+const APPROVED = Object.freeze({version: 1, account_id: '0123456789abcdef0123456789abcdef', staging_host: 'staging.synthetic.example',
+  d1: {LEDGER: {name: 'tenorlock-ledger-staging', id: '11111111-2222-4333-8444-555555555555'},
+    CONTROL: {name: 'tenorlock-control-staging', id: '66666666-7777-4888-9999-aaaaaaaaaaaa'}}})
+const L = (config, options) => lint(config, {approved: APPROVED, ...options})
 const rendered = kind => render(kind, VALUES, OUT)
 const clone = o => JSON.parse(JSON.stringify(o))
 
 test('DL1. every kind renders from the tracked configs and passes in the gates that allow it, and only those', () => {
   for (const kind of KINDS) for (const gate of ['g1', 'g2a', 'g2b', 'g2c']) {
-    const problems = lint(rendered(kind), {kind, gate})
+    const problems = L(rendered(kind), {kind, gate})
     if (kind === 'n-rpc' && gate !== 'g2b') assert.deepEqual(problems, ['n-rpc: chain reads are allowed in G2b only'], `${kind} ${gate}`)
     else assert.deepEqual(problems, [], `${kind} ${gate}`)
   }
@@ -38,9 +46,9 @@ test('DL1. every kind renders from the tracked configs and passes in the gates t
 
 test('DL2. the tracked configs: C0 lints clean as it is; the app config is not deployable as it is', () => {
   const c0Config = parseJsonc(readFileSync(join(ROOT, 'wrangler.c0.jsonc'), 'utf8'))
-  assert.deepEqual(lint(c0Config, {kind: 'c0', gate: 'g1'}), [])
+  assert.deepEqual(L(c0Config, {kind: 'c0', gate: 'g1'}), [])
   const app = parseJsonc(readFileSync(join(ROOT, 'wrangler.app.jsonc'), 'utf8'))
-  const problems = lint(app, {kind: 'n', gate: 'g1'})
+  const problems = L(app, {kind: 'n', gate: 'g1'})
   for (const expected of ['exactly one custom domain', 'database_id must be a real ID', 'must name a staging database', 'ACCESS_ISSUER', 'ACCESS_AUD'])
     assert.ok(problems.some(p => p.includes(expected)), expected)
   assert.ok(!('INVITED_OPERATORS' in app.vars), 'the invite list is a secret, not a variable')
@@ -48,7 +56,7 @@ test('DL2. the tracked configs: C0 lints clean as it is; the app config is not d
   assert.deepEqual(app.services, [{binding: 'CHECKPOINT', service: 'tenorlock-checkpoint', entrypoint: 'AppGate'}])
   assert.equal(app.durable_objects, undefined, 'the app holds no Durable Object binding (D35)')
   assert.equal(app.migrations, undefined, 'tenorlock-app carries no Durable Object migration (D33)')
-  assert.deepEqual(lint(parseJsonc(readFileSync(join(ROOT, 'wrangler.checkpoint.jsonc'), 'utf8')), {kind: 'checkpoint', gate: 'g1'}), [])
+  assert.deepEqual(L(parseJsonc(readFileSync(join(ROOT, 'wrangler.checkpoint.jsonc'), 'utf8')), {kind: 'checkpoint', gate: 'g1'}), [])
   assert.deepEqual(app.observability, {logs: {enabled: true, invocation_logs: false, head_sampling_rate: 1}, traces: {enabled: false}, issues: {enabled: false}, redact_query_string: true})
 })
 
@@ -85,6 +93,11 @@ test('DL3. each unsafe change is refused, by key name', () => {
     ['n', c => { c.vars.DEBUG = '1' }, 'an unexpected variable'],
     ['n', c => { c.d1_databases[0].database_id = '00000000-0000-0000-0000-000000000001' }, 'not a placeholder'],
     ['n', c => { c.d1_databases[1].database_id = c.d1_databases[0].database_id }, 'different databases'],
+    // The public website's own resources, read from wrangler.jsonc and coming-soon/wrangler.jsonc.
+    ['n', c => { c.d1_databases[0].database_id = PUBLIC.ids[0] }, 'belongs to the public website'],
+    ['n', c => { c.d1_databases[1].database_id = PUBLIC.ids.at(-1).toUpperCase() }, 'belongs to the public website'],
+    ['n', c => { c.routes[0].pattern = PUBLIC.hosts[0]; c.vars.APP_ORIGIN = `https://${PUBLIC.hosts[0]}` }, 'planned production hostname'],
+    ['c0-routed', c => { c.routes[0].pattern = `www.${PUBLIC.hosts[0]}` }, 'planned production hostname'],
     ['n', c => { c.d1_databases[0].database_name = 'tenorlock-ledger' }, 'must name a staging database'],
     ['n', c => { delete c.ratelimits }, 'RATE_LIMIT binding is required'],
     ['n', c => { c.assets.run_worker_first = ['/api/*'] }, 'run_worker_first'],
@@ -121,14 +134,14 @@ test('DL3. each unsafe change is refused, by key name', () => {
   for (const [kind, mutate, expected] of cases) {
     const c = clone(rendered(kind))
     mutate(c)
-    const problems = lint(c, {kind, gate: kind === 'n-rpc' ? 'g2b' : 'g1'})
+    const problems = L(c, {kind, gate: kind === 'n-rpc' ? 'g2b' : 'g1'})
     assert.ok(problems.some(p => p.includes(expected)), `${expected}: got ${JSON.stringify(problems)}`)
   }
 })
 
 test('DL4. a tree without the RPC ceiling or the array refusal (such as 12435b7) is refused for n', () => {
   const empty = mkdtempSync(join(tmpdir(), 'tlk-lint-'))
-  const problems = lint(rendered('n'), {kind: 'n', gate: 'g1', root: empty})
+  const problems = L(rendered('n'), {kind: 'n', gate: 'g1', root: empty})
   assert.ok(problems.some(p => p.includes('migration 0007')))
   assert.ok(problems.some(p => p.includes('pre-D30 build')))
   assert.ok(problems.some(p => p.includes('pre-D32 build')))
@@ -139,13 +152,13 @@ test('DL4. a tree without the RPC ceiling or the array refusal (such as 12435b7)
     mkdirSync(join(d32, f, '..'), {recursive: true})
     cpSync(join(ROOT, f), join(d32, f))
   }
-  const before = lint(rendered('n'), {kind: 'n', gate: 'g1', root: d32})
+  const before = L(rendered('n'), {kind: 'n', gate: 'g1', root: d32})
   assert.deepEqual(before, ['n: this tree does not check the recovery checkpoint (pre-D33 build)'], 'only the missing control migration 0005')
 })
 
 test('DL7. the checkpoint class may not restore itself, read bindings or reach the network', () => {
   const config = rendered('checkpoint')
-  assert.deepEqual(lint(config, {kind: 'checkpoint', gate: 'g1'}), [])
+  assert.deepEqual(L(config, {kind: 'checkpoint', gate: 'g1'}), [])
   const worker = readFileSync(join(ROOT, 'src/checkpoint/worker.ts'), 'utf8')
   for (const bad of ['ctx.storage.onNextSessionRestoreBookmark(b)', 'await ctx.storage.getBookmarkForTime(0)', "await fetch('https://example.com')",
       'this.env.SECRET', "connect('host:1')", 'ctx.storage.deleteAll()']) {
@@ -153,14 +166,14 @@ test('DL7. the checkpoint class may not restore itself, read bindings or reach t
     mkdirSync(join(root, 'src/checkpoint'), {recursive: true})
     writeFileSync(join(root, 'src/checkpoint/worker.ts'), worker.replace('read() { return this.core.read() }', `read() { ${bad}; return this.core.read() }`))
     cpSync(join(ROOT, 'src/checkpoint/core.ts'), join(root, 'src/checkpoint/core.ts'))
-    assert.ok(lint(config, {kind: 'checkpoint', gate: 'g1', root}).some(p => p.includes('may not restore itself')), bad)
+    assert.ok(L(config, {kind: 'checkpoint', gate: 'g1', root}).some(p => p.includes('may not restore itself')), bad)
   }
   // The app's entrypoint may not gain an administrative method (D35 item 5).
   const root = mkdtempSync(join(tmpdir(), 'tlk-ck-gate-'))
   mkdirSync(join(root, 'src/checkpoint'), {recursive: true})
   writeFileSync(join(root, 'src/checkpoint/worker.ts'), worker.replace('  abort(id: string) { return k(this.env).abort(id) }', '  abort(id: string) { return k(this.env).abort(id) }\n  reopen(epoch: number, seq: number, head: string, reason: ReopenReason) { return k(this.env).reopen(epoch, seq, head, reason) }'))
   cpSync(join(ROOT, 'src/checkpoint/core.ts'), join(root, 'src/checkpoint/core.ts'))
-  assert.ok(lint(config, {kind: 'checkpoint', gate: 'g1', root}).some(p => p.includes('AppGate entrypoint exposes an administrative method')))
+  assert.ok(L(config, {kind: 'checkpoint', gate: 'g1', root}).some(p => p.includes('AppGate entrypoint exposes an administrative method')))
   // Its only HTTP answer is 404, from the Worker and from the object.
   assert.ok(worker.includes('export default {\n  fetch: () => new Response(null, {status: 404})\n}'), 'the Worker answers 404')
   assert.ok(worker.includes('fetch() { return new Response(null, {status: 404}) }'), 'the object answers 404')
@@ -171,7 +184,9 @@ test('DL5. the renderer writes only under .wrangler/ or outside the repository, 
   assert.throws(() => safeOut(join(ROOT, 'wrangler.staging.jsonc')), /refusing/)
   assert.ok(safeOut(join(ROOT, '.wrangler/staging/n.jsonc')))
   const out = join(mkdtempSync(join(tmpdir(), 'tlk-render-')), 'n.jsonc')
-  const env = {...process.env, TLK_STAGING_HOST: VALUES.STAGING_HOST, TLK_TEAM: VALUES.TEAM, TLK_ACCESS_AUD: VALUES.ACCESS_AUD,
+  const approvedFile = join(mkdtempSync(join(tmpdir(), 'tlk-approved-')), 'approved.json')
+  writeFileSync(approvedFile, JSON.stringify(APPROVED), {mode: 0o600})
+  const env = {...process.env, TLK_APPROVED: approvedFile, TLK_STAGING_HOST: VALUES.STAGING_HOST, TLK_TEAM: VALUES.TEAM, TLK_ACCESS_AUD: VALUES.ACCESS_AUD,
     TLK_LEDGER_DB_ID: VALUES.LEDGER_DB_ID, TLK_CONTROL_DB_ID: VALUES.CONTROL_DB_ID}
   const printed = execFileSync(process.execPath, [join(ROOT, 'scripts/render-staging.mjs'), '--kind', 'n', '--gate', 'g1', '--out', out], {env, encoding: 'utf8'})
   assert.match(printed, /deploy lint: pass \(n, g1\)/)
@@ -199,4 +214,130 @@ test('DL6. C0 answers every path and method with the same 503, and imports nothi
   const code = source.replace(/\/\/.*$/gm, '')
   assert.match(code, /fetch\(request: Request\): Response/, 'the handler takes the request only: no env, no ctx')
   assert.doesNotMatch(code, /\benv\b|\bawait\b|\bglobalThis\b|\bfetch\(\s*['"`]/, 'C0 reads no binding and makes no request')
+})
+
+test('DL10. the public website\'s databases and hostnames are known to the lint, and the approved staging host passes', () => {
+  // The tracked public configs name two real D1 databases (dev and main) and the coming-soon hostname.
+  assert.equal(PUBLIC.ids.length, 2, 'the dev and main D1 IDs were read')
+  assert.ok(PUBLIC.ids.every(id => /^[0-9a-f-]{36}$/.test(id) && !/^0{8}-/.test(id)), 'placeholder IDs are left out')
+  assert.ok(PUBLIC.hosts.length >= 1, 'the public hostname was read')
+  // An approved staging host under the same zone passes when the route is exactly that host.
+  const host = `staging.${PUBLIC.hosts[0]}`
+  const config = render('c0-routed', {...VALUES, STAGING_HOST: host}, join(ROOT, '.wrangler/staging/dl10.jsonc'))
+  assert.deepEqual(lint(config, {kind: 'c0-routed', gate: 'g1', approved: {...APPROVED, staging_host: host}}), [])
+})
+
+test('DL11. a routed build takes exactly the approved hostname; unrouted builds take none; ambiguity is refused', () => {
+  const zone = PUBLIC.hosts[0]
+  const routedAs = (kind, host, approvedHost = APPROVED.staging_host) => {
+    const c = clone(rendered(kind)); c.routes = [{pattern: host, custom_domain: true}]
+    if (c.vars?.APP_ORIGIN) c.vars.APP_ORIGIN = `https://${host}`
+    return lint(c, {kind, gate: 'g1', approved: {...APPROVED, staging_host: approvedHost}})
+  }
+  for (const kind of ['c0-routed', 'n']) {
+    // The approved host passes; every other host fails, including siblings that look plausible.
+    assert.deepEqual(routedAs(kind, `staging.${zone}`, `staging.${zone}`), [], kind)
+    for (const other of [zone, `www.${zone}`, `app.${zone}`, `mcp.${zone}`, `staging2.${zone}`, `stage.${zone}`, `api.${zone}`, 'staging.other.example'])
+      assert.ok(routedAs(kind, other, `staging.${zone}`).some(p => /approved staging hostname|planned production hostname/.test(p)), `${kind} ${other}`)
+    // The expected host never comes from the config: with no mapping, a routed build is refused outright.
+    assert.ok(lint(rendered(kind), {kind, gate: 'g1'}).some(p => p.includes('no approved mapping')), `${kind} without a mapping`)
+  }
+  // Malformed and ambiguous routes.
+  const bad = [
+    [c => { c.routes = [{pattern: 'Staging.Synthetic.Example', custom_domain: true}] }, 'bare lowercase hostname'],
+    [c => { c.routes = [{pattern: 'staging.synthetic.example.', custom_domain: true}] }, 'bare lowercase hostname'],
+    [c => { c.routes = [{pattern: 'staging.synthetic.example:443', custom_domain: true}] }, 'bare lowercase hostname'],
+    [c => { c.routes = [{pattern: '*.synthetic.example', custom_domain: true}] }, 'bare lowercase hostname'],
+    [c => { c.routes = [{pattern: 'staging.synthetic.example', custom_domain: true, zone_name: 'synthetic.example'}] }, 'exactly {pattern, custom_domain}'],
+    [c => { c.routes = [{pattern: 'staging.synthetic.example'}] }, 'exactly {pattern, custom_domain}'],
+    [c => { c.routes = ['staging.synthetic.example'] }, 'exactly {pattern, custom_domain}'],
+    [c => { c.routes = {pattern: 'staging.synthetic.example', custom_domain: true} }, 'routes must be a list'],
+    [c => { c.route = {pattern: 'staging.synthetic.example', custom_domain: true} }, 'single route key is ambiguous'],
+    [c => { c.routes.push({pattern: 'staging.synthetic.example', custom_domain: true}) }, 'one hostname only']
+  ]
+  for (const [mutate, expected] of bad) {
+    const c = clone(rendered('c0-routed')); mutate(c)
+    assert.ok(L(c, {kind: 'c0-routed', gate: 'g1'}).some(p => p.includes(expected)), `${expected}: ${JSON.stringify(c.routes ?? c.route)}`)
+  }
+  // Unrouted builds stay route-free, with or without a mapping.
+  for (const kind of ['c0', 'checkpoint']) {
+    assert.deepEqual(lint(rendered(kind), {kind, gate: 'g1'}), [], kind)
+    const c = clone(rendered(kind)); c.route = {pattern: APPROVED.staging_host, custom_domain: true}
+    assert.ok(L(c, {kind, gate: 'g1'}).length > 0, `${kind} with a route key`)
+  }
+})
+
+// A copy of the two public sources in a scratch folder, so each can be broken on its own.
+function publicCopy() {
+  const base = mkdtempSync(join(tmpdir(), 'tlk-public-'))
+  mkdirSync(join(base, 'coming-soon'))
+  for (const f of ['wrangler.jsonc', 'coming-soon/wrangler.jsonc']) cpSync(join(ROOT, f), join(base, f))
+  return base
+}
+
+test('DL12. the public sources fail closed, each on its own, even when the other would satisfy DL10', () => {
+  const ok = publicCopy()
+  assert.deepEqual(L(rendered('n'), {kind: 'n', gate: 'g1', publicBase: ok}), [], 'an intact copy passes')
+  const site = JSON.stringify(parseJsonc(readFileSync(join(ROOT, 'wrangler.jsonc'), 'utf8')))
+  const soon = JSON.stringify(parseJsonc(readFileSync(join(ROOT, 'coming-soon/wrangler.jsonc'), 'utf8')))
+  const breaks = [
+    ['coming-soon missing (wrangler.jsonc alone still has both IDs)', b => rmSync(join(b, 'coming-soon/wrangler.jsonc')), /coming-soon\/wrangler.jsonc is missing or unreadable/],
+    ['wrangler.jsonc missing (coming-soon alone still has the host)', b => rmSync(join(b, 'wrangler.jsonc')), /wrangler.jsonc is missing or unreadable/],
+    ['coming-soon unreadable', b => chmodSync(join(b, 'coming-soon/wrangler.jsonc'), 0), /coming-soon\/wrangler.jsonc is missing or unreadable/],
+    ['wrangler.jsonc a folder', b => { rmSync(join(b, 'wrangler.jsonc')); mkdirSync(join(b, 'wrangler.jsonc')) }, /wrangler.jsonc is missing or unreadable/],
+    ['wrangler.jsonc malformed', b => writeFileSync(join(b, 'wrangler.jsonc'), '{"env": '), /wrangler.jsonc is malformed/],
+    ['coming-soon malformed', b => writeFileSync(join(b, 'coming-soon/wrangler.jsonc'), 'routes ='), /coming-soon\/wrangler.jsonc is malformed/],
+    ['main D1 removed', b => { const c = JSON.parse(site); delete c.env.main.d1_databases; writeFileSync(join(b, 'wrangler.jsonc'), JSON.stringify(c)) }, /env.main must hold exactly one real D1 ID/],
+    ['dev D1 set to a placeholder', b => { const c = JSON.parse(site); c.env.dev.d1_databases[0].database_id = '00000000-0000-0000-0000-000000000000'; writeFileSync(join(b, 'wrangler.jsonc'), JSON.stringify(c)) }, /env.dev must hold exactly one real D1 ID/],
+    ['dev and main the same ID', b => { const c = JSON.parse(site); c.env.dev.d1_databases[0].database_id = c.env.main.d1_databases[0].database_id; writeFileSync(join(b, 'wrangler.jsonc'), JSON.stringify(c)) }, /must differ/],
+    ['coming-soon routes removed', b => { const c = JSON.parse(soon); delete c.routes; writeFileSync(join(b, 'coming-soon/wrangler.jsonc'), JSON.stringify(c)) }, /no custom domain/],
+    ['coming-soon route not a custom domain', b => { const c = JSON.parse(soon); c.routes = c.routes.map(r => ({...r, custom_domain: false})); writeFileSync(join(b, 'coming-soon/wrangler.jsonc'), JSON.stringify(c)) }, /no custom domain/]
+  ]
+  for (const [label, brk, expected] of breaks) {
+    const b = publicCopy(); brk(b)
+    assert.throws(() => publicResources(b), expected, label)
+    for (const kind of KINDS) {
+      const problems = L(rendered(kind), {kind, gate: kind === 'n-rpc' ? 'g2b' : 'g1', publicBase: b})
+      assert.ok(problems.some(p => p.startsWith('public website sources:')), `${label}: ${kind}`)
+    }
+  }
+})
+
+test('DL13. the approved mapping is validated, and staging IDs must be exactly the approved ones', () => {
+  const pub = publicResources()
+  assert.deepEqual(validateApproved(APPROVED, pub), [])
+  const m = f => { const a = clone(APPROVED); f(a); return validateApproved(a, pub) }
+  for (const [f, expected] of [
+    [a => { a.extra = 1 }, 'keys must be exactly'],
+    [a => { a.version = 2 }, 'version must be 1'],
+    [a => { a.account_id = 'ABC' }, 'account_id'],
+    [a => { a.staging_host = PUBLIC.hosts[0] }, 'planned production hostname'],
+    [a => { a.staging_host = `mcp.${PUBLIC.hosts[0]}` }, 'planned production hostname'],
+    [a => { a.staging_host = 'https://staging.synthetic.example' }, 'bare lowercase hostname'],
+    [a => { delete a.d1.CONTROL }, 'exactly LEDGER and CONTROL'],
+    [a => { a.d1.LEDGER.name = 'tenorlock-lab-main' }, 'd1.LEDGER.name must be'],
+    [a => { a.d1.LEDGER.id = PUBLIC.ids[0] }, 'belongs to the public website'],
+    [a => { a.d1.CONTROL.id = PUBLIC.ids[1].toUpperCase() }, 'lowercase UUID'],
+    [a => { a.d1.LEDGER.id = '00000000-0000-0000-0000-000000000001' }, 'placeholder'],
+    [a => { a.d1.CONTROL.id = a.d1.LEDGER.id }, 'different IDs']
+  ]) assert.ok(m(f).some(p => p.includes(expected)), `${expected}: ${JSON.stringify(m(f))}`)
+  assert.ok(forbiddenHosts(pub).has(`app.${PUBLIC.hosts[0]}`))
+
+  // Against a rendered n: duplicate, swapped, placeholder, public, unrelated (valid, non-public, not approved), not yet captured.
+  const unrelated = '99999999-8888-4777-8666-555555555555'
+  for (const [values, approved, expected] of [
+    [{...VALUES, CONTROL_DB_ID: VALUES.LEDGER_DB_ID}, APPROVED, 'different databases'],
+    [{...VALUES, LEDGER_DB_ID: VALUES.CONTROL_DB_ID, CONTROL_DB_ID: VALUES.LEDGER_DB_ID}, APPROVED, 'is not the approved LEDGER ID'],
+    [{...VALUES, LEDGER_DB_ID: '00000000-0000-0000-0000-000000000003'}, APPROVED, 'not a placeholder'],
+    [{...VALUES, LEDGER_DB_ID: PUBLIC.ids[0].toUpperCase()}, APPROVED, 'belongs to the public website'],
+    [{...VALUES, CONTROL_DB_ID: unrelated}, APPROVED, 'is not the approved CONTROL ID'],
+    [VALUES, {...APPROVED, d1: {...APPROVED.d1, LEDGER: {...APPROVED.d1.LEDGER, id: null}}}, 'no LEDGER ID yet']
+  ]) {
+    const c = render('n', values, join(ROOT, '.wrangler/staging/dl13.jsonc'))
+    const problems = lint(c, {kind: 'n', gate: 'g1', approved})
+    assert.ok(problems.some(p => p.includes(expected)), `${expected}: ${JSON.stringify(problems)}`)
+  }
+  // The unrelated ID passes every check that does not consult the mapping: only the mapping catches it.
+  const c = render('n', {...VALUES, CONTROL_DB_ID: unrelated}, join(ROOT, '.wrangler/staging/dl13.jsonc'))
+  assert.deepEqual(lint(c, {kind: 'n', gate: 'g1', approved: {...APPROVED, d1: {...APPROVED.d1, CONTROL: {...APPROVED.d1.CONTROL, id: unrelated}}}}), [])
 })

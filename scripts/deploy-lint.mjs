@@ -44,7 +44,69 @@ const SELF_BINDING = {name: 'K', class_name: 'Checkpoint'}
 // the Worker makes no outbound request of any kind.
 const CHECKPOINT_FORBIDDEN = /RestoreBookmark|getBookmarkForTime|getCurrentBookmark|\bfetch\s*\(\s*[^)\s]|\bconnect\s*\(|WebSocket|deleteAll|\benv\.(?!K\b)/
 
-export function lint(config, {kind, gate, root = ROOT}) {
+// The public website's resources (D10) and the coming-soon page, read from their tracked configs: a staging config
+// may never bind one of their D1 databases or take one of their hostnames. Read from this repository unless a test
+// passes another base. Fail closed: each file must exist, parse and hold what it is known to hold (wrangler.jsonc:
+// the dev and main environments, each with one real D1 ID; coming-soon/wrangler.jsonc: at least one custom
+// domain). Anything less throws, so a missing or emptied source can never make the lint pass.
+export const PUBLIC_SOURCES = ['wrangler.jsonc', 'coming-soon/wrangler.jsonc']
+export function publicResources(base = ROOT) {
+  const read = f => {
+    let text
+    try { text = readFileSync(join(base, f), 'utf8') } catch { throw new Error(`public website source ${f} is missing or unreadable`) }
+    try { return parseJsonc(text) } catch { throw new Error(`public website source ${f} is malformed`) }
+  }
+  const [site, soon] = PUBLIC_SOURCES.map(read)
+  const ids = new Set(), hosts = new Set()
+  for (const env of ['dev', 'main']) {
+    const real = (site?.env?.[env]?.d1_databases ?? []).map(b => String(b?.database_id ?? '').toLowerCase()).filter(id => UUID.test(id) && !/^[0-]+[0-9a-f]?$/.test(id))
+    if (real.length !== 1) throw new Error(`public website source ${PUBLIC_SOURCES[0]} is incomplete (env.${env} must hold exactly one real D1 ID)`)
+    ids.add(real[0])
+  }
+  if (ids.size !== 2) throw new Error(`public website source ${PUBLIC_SOURCES[0]} is incomplete (the dev and main D1 IDs must differ)`)
+  for (const r of Array.isArray(soon?.routes) ? soon.routes : []) {
+    const h = typeof r?.pattern === 'string' ? r.pattern.toLowerCase() : ''
+    if (r?.custom_domain === true && HOST.test(h)) hosts.add(h)
+  }
+  if (hosts.size === 0) throw new Error(`public website source ${PUBLIC_SOURCES[1]} is incomplete (no custom domain)`)
+  return {ids, hosts}
+}
+// Hostnames a staging route may never take, whatever the approved mapping says: each public hostname and its
+// www, app and mcp names (the planned production names, procedure section 15).
+export const forbiddenHosts = pub => new Set([...pub.hosts].flatMap(h => [h, `www.${h}`, `app.${h}`, `mcp.${h}`]))
+
+// The approved staging mapping (owner decision, kept outside Git; scripts/staging-approved.mjs loads it). It is
+// the independent record a rendered config is checked against: the expected hostname and database IDs never come
+// from the config being checked. Database IDs are null until each database is created and its ID captured from
+// the creation result.
+export const APPROVED_D1 = {LEDGER: {name: 'tenorlock-ledger-staging', dir: 'migrations-ledger'}, CONTROL: {name: 'tenorlock-control-staging', dir: 'migrations-control'}}
+export function validateApproved(a, pub) {
+  const problems = []
+  const no = (cond, message) => { if (cond) problems.push('approved mapping: ' + message) }
+  if (!a || typeof a !== 'object' || Array.isArray(a)) return ['approved mapping: not an object']
+  no(JSON.stringify(Object.keys(a).sort()) !== JSON.stringify(['account_id', 'd1', 'staging_host', 'version']), 'keys must be exactly version, account_id, staging_host, d1')
+  no(a.version !== 1, 'version must be 1')
+  no(typeof a.account_id !== 'string' || !/^[0-9a-f]{32}$/.test(a.account_id), 'account_id must be 32 lowercase hex characters')
+  no(typeof a.staging_host !== 'string' || !HOST.test(a.staging_host), 'staging_host must be a bare lowercase hostname')
+  no(typeof a.staging_host === 'string' && forbiddenHosts(pub).has(a.staging_host), 'staging_host is a public website or planned production hostname')
+  const d1 = a.d1 && typeof a.d1 === 'object' ? a.d1 : {}
+  no(JSON.stringify(Object.keys(d1).sort()) !== JSON.stringify(['CONTROL', 'LEDGER']), 'd1 must hold exactly LEDGER and CONTROL')
+  const ids = []
+  for (const [binding, expected] of Object.entries(APPROVED_D1)) {
+    const e = d1[binding] ?? {}
+    no(JSON.stringify(Object.keys(e).sort()) !== JSON.stringify(['id', 'name']), `d1.${binding} keys must be exactly name and id`)
+    no(e.name !== expected.name, `d1.${binding}.name must be ${expected.name}`)
+    if (e.id === null) continue
+    no(typeof e.id !== 'string' || !UUID.test(e.id), `d1.${binding}.id must be null or a lowercase UUID`)
+    no(typeof e.id === 'string' && PLACEHOLDER_ID.test(e.id), `d1.${binding}.id is a placeholder`)
+    no(typeof e.id === 'string' && pub.ids.has(e.id.toLowerCase()), `d1.${binding}.id belongs to the public website`)
+    ids.push(e.id)
+  }
+  no(ids.length === 2 && ids[0] === ids[1], 'LEDGER and CONTROL must have different IDs')
+  return problems
+}
+
+export function lint(config, {kind, gate, root = ROOT, approved, publicBase = ROOT}) {
   const problems = []
   const no = (cond, message) => { if (cond) problems.push(message) }
   if (!KINDS.includes(kind)) return [`unknown kind (expected one of ${KINDS.join(', ')})`]
@@ -67,13 +129,32 @@ export function lint(config, {kind, gate, root = ROOT}) {
   no(obs.traces?.enabled !== false, 'observability.traces.enabled must be false')
   no(obs.issues?.enabled !== false, 'observability.issues.enabled must be false')
   no(obs.logs?.destinations?.length > 0 || obs.traces?.destinations?.length > 0, 'observability destinations: no log export')
-  const routes = config.routes ?? (config.route ? [config.route] : [])
+  // Routes: unambiguous custom domains only, and for a routed kind exactly the approved staging hostname.
+  let pub = null
+  try { pub = publicResources(publicBase) } catch (e) { problems.push(`public website sources: ${e.message}`) }
+  no(config.route !== undefined, 'route: use routes (a single route key is ambiguous)')
+  no(config.routes !== undefined && !Array.isArray(config.routes), 'routes must be a list')
+  const routes = Array.isArray(config.routes) ? config.routes : []
   for (const r of routes) {
-    const pattern = typeof r === 'string' ? r : r.pattern
-    no(typeof r === 'string' || r.custom_domain !== true, 'routes: only custom domains (no zone route patterns)')
-    no(typeof pattern !== 'string' || !HOST.test(pattern), 'routes: a custom domain must be a bare hostname')
+    const ok = r && typeof r === 'object' && JSON.stringify(Object.keys(r).sort()) === JSON.stringify(['custom_domain', 'pattern'])
+    no(!ok, 'routes: each route must be exactly {pattern, custom_domain} (no zone, path or wildcard)')
+    no(!ok || r.custom_domain !== true, 'routes: only custom domains (no zone route patterns)')
+    no(!ok || typeof r.pattern !== 'string' || !HOST.test(r.pattern), 'routes: a custom domain must be a bare lowercase hostname')
+    if (ok && pub) no(forbiddenHosts(pub).has(String(r.pattern).toLowerCase()), 'routes: a public website or planned production hostname, never a staging host')
   }
   no(routes.length > 1, 'routes: one hostname only (no alternate hosts)')
+  const routed = kind === 'c0-routed' || kind === 'n' || kind === 'n-rpc'
+  const needsApproved = routed
+  let approvedOk = false
+  if (needsApproved) {
+    if (approved === undefined) problems.push(`${kind}: no approved mapping (set TLK_APPROVED); the expected hostname and IDs come only from it`)
+    else if (pub) {
+      const ap = validateApproved(approved, pub)
+      problems.push(...ap)
+      approvedOk = ap.length === 0
+    }
+  }
+  if (routed && approvedOk && routes.length === 1) no(routes[0].pattern !== approved.staging_host, `${kind}: the hostname is not the approved staging hostname`)
   no(kind === 'c0' && routes.length > 0, 'c0: no hostname (use c0-routed to attach one)')
   no(kind === 'checkpoint' && routes.length > 0, 'checkpoint: no hostname or route (no public endpoint)')
   no(kind !== 'c0' && kind !== 'checkpoint' && routes.length !== 1, `${kind}: exactly one custom domain`)
@@ -123,6 +204,14 @@ export function lint(config, {kind, gate, root = ROOT}) {
   for (const b of d1) {
     no(!UUID.test(b.database_id ?? '') || PLACEHOLDER_ID.test(b.database_id), `${kind}: d1 ${b.binding} database_id must be a real ID, not a placeholder`)
     no(!/-staging$/.test(b.database_name ?? ''), `${kind}: d1 ${b.binding} must name a staging database`)
+    no(!!pub && pub.ids.has(String(b.database_id).toLowerCase()), `${kind}: d1 ${b.binding} database_id belongs to the public website, never staging`)
+    const expected = approvedOk ? approved.d1[b.binding] : null
+    if (approvedOk && expected) {
+      no(expected.id === null, `${kind}: the approved mapping has no ${b.binding} ID yet (capture it from the creation result first)`)
+      no(expected.id !== null && String(b.database_id).toLowerCase() !== expected.id, `${kind}: d1 ${b.binding} database_id is not the approved ${b.binding} ID`)
+      no(b.database_name !== expected.name, `${kind}: d1 ${b.binding} database_name is not the approved name`)
+      no(!String(b.migrations_dir ?? '').replace(/\\/g, '/').endsWith(APPROVED_D1[b.binding].dir), `${kind}: d1 ${b.binding} migrations_dir must be ${APPROVED_D1[b.binding].dir}`)
+    }
   }
   no(d1.length === 2 && d1[0].database_id === d1[1].database_id, `${kind}: LEDGER and CONTROL must be different databases`)
   no(!(config.ratelimits?.length === 1 && config.ratelimits[0].name === 'RATE_LIMIT'), `${kind}: the RATE_LIMIT binding is required`)
@@ -161,7 +250,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const [path, ...rest] = process.argv.slice(2)
   const opt = k => rest[rest.indexOf('--' + k) + 1]
   if (!path || !rest.includes('--kind') || !rest.includes('--gate')) { console.error('usage: deploy-lint.mjs <config> --kind <kind> --gate <gate>'); process.exit(2) }
-  const problems = lint(parseJsonc(readFileSync(path, 'utf8')), {kind: opt('kind'), gate: opt('gate')})
+  const {loadApproved} = await import('./staging-approved.mjs')
+  let approved
+  try { approved = process.env.TLK_APPROVED ? loadApproved(process.env.TLK_APPROVED) : undefined } catch (e) { console.error(`deploy lint: ${e.message}`); process.exit(1) }
+  const problems = lint(parseJsonc(readFileSync(path, 'utf8')), {kind: opt('kind'), gate: opt('gate'), approved})
   if (problems.length) { console.error(`deploy lint: ${problems.length} problem(s)\n` + problems.map(p => '  - ' + p).join('\n')); process.exit(1) }
   console.log(`deploy lint: pass (${opt('kind')}, ${opt('gate')})`)
 }

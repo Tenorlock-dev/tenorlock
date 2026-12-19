@@ -2,8 +2,11 @@
 // fills the placeholders from TLK_* environment variables, writes it where Git never sees it, and lints it.
 // Local only: no network, no account. It prints the output path and the lint result, never a value.
 //
-//   TLK_STAGING_HOST=… TLK_TEAM=… TLK_ACCESS_AUD=… TLK_LEDGER_DB_ID=… TLK_CONTROL_DB_ID=… \
+//   TLK_APPROVED=<private mapping> TLK_STAGING_HOST=… TLK_TEAM=… TLK_ACCESS_AUD=… TLK_LEDGER_DB_ID=… TLK_CONTROL_DB_ID=… \
 //     node scripts/render-staging.mjs --kind n --gate g1 [--out <path>]
+//
+// The values fill the config; the approved mapping (scripts/staging-approved.mjs) is the independent record the
+// lint checks them against. c0-routed, n and n-rpc need it; c0 and checkpoint have no hostname or ID to check.
 //
 // Inputs by kind: c0 and checkpoint none; c0-routed TLK_STAGING_HOST; n and n-rpc all five, plus TLK_CONTROL_EPOCH (default 1).
 // The output defaults to .wrangler/staging/<kind>.jsonc (ignored by Git). A path inside the repository anywhere
@@ -11,6 +14,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { parseJsonc, lint, KINDS, GATES } from './deploy-lint.mjs'
+import { loadApproved } from './staging-approved.mjs'
 import { PUBLIC_TESTNET_RPC } from '../src/chain/reader.ts'
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname)
@@ -58,7 +62,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const config = render(kind, values, out)
   mkdirSync(dirname(out), {recursive: true})
   writeFileSync(out, '// Rendered by scripts/render-staging.mjs. Untracked; holds real IDs. Do not copy into the repository.\n' + JSON.stringify(config, null, 2) + '\n', {mode: 0o600})
-  const problems = lint(config, {kind, gate})
+  let approved
+  try { approved = process.env.TLK_APPROVED ? loadApproved(process.env.TLK_APPROVED) : undefined } catch (e) { console.error(`deploy lint: ${e.message}`); process.exit(1) }
+  const problems = lint(config, {kind, gate, approved})
   console.log(`rendered ${kind} to ${relative(process.cwd(), out)}`)
   if (problems.length) { console.error(`deploy lint: ${problems.length} problem(s)\n` + problems.map(p => '  - ' + p).join('\n')); process.exit(1) }
   console.log(`deploy lint: pass (${kind}, ${gate})`)
