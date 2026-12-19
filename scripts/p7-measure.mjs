@@ -4,7 +4,12 @@
 //   - the chain is the in-process fixture from test/chain-fixtures.mjs: no socket is opened for it;
 //   - Access is the test world's synthetic keys.
 //
-//   node scripts/p7-measure.mjs [scratch-folder] [--json out.json]
+//   node scripts/p7-measure.mjs [scratch-folder] [--json out.json] [--budgeted]
+//
+// --budgeted (D32): the chain setting is the public testnet endpoint, so every attempt goes through the RPC ceiling
+// (a window row in the ledger, the spend in both databases), exactly as in staging, while every request is still
+// answered by the in-process fake through the injected chainFetch. Without egress: global fetch is wrapped to
+// refuse any host that is not loopback, and the script fails if anything tries.
 //
 // rows_read and rows_written come from each D1 result's meta, as local D1 reports them. first() returns no meta,
 // so the counter runs it as all(), which reads the same rows. The Node CPU figure is process.cpuUsage() around one
@@ -19,6 +24,15 @@ import { join } from 'node:path'
 const ROOT = new URL('..', import.meta.url).pathname
 const args = process.argv.slice(2)
 const jsonOut = args.includes('--json') ? args[args.indexOf('--json') + 1] : null
+const budgeted = args.includes('--budgeted')
+if (budgeted) {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (input, init) => {
+    const host = new URL(input instanceof Request ? input.url : String(input)).hostname
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(host)) throw new Error('egress refused in --budgeted measurement: ' + host)
+    return realFetch(input, init)
+  }
+}
 const dir = args[0] && !args[0].startsWith('--') ? args[0] : mkdtempSync(join(tmpdir(), 'tlk-p7-measure-'))
 const env0 = {...process.env, WRANGLER_SEND_METRICS: 'false'}
 for (const db of ['tenorlock-ledger', 'tenorlock-control'])
@@ -29,6 +43,7 @@ const { world, ALICE } = await import('../test/app-world.mjs')
 const { fakeRpc } = await import('../test/chain-fixtures.mjs')
 const { AGENT_TOOLS } = await import('../src/app/agent.ts')
 const { handle } = await import('../src/app/app.ts')
+const { PUBLIC_TESTNET_RPC } = await import('../src/chain/reader.ts')
 
 // ---- A counting wrapper over a D1 binding ----
 const log = []   // {db, sql, read, written}
@@ -69,7 +84,7 @@ try {
   w.env.CONTROL = counted('control', proxy.env.CONTROL)
   class EveryAddress extends Map { get(k) { return super.get(k) ?? {eth: 5n * 10n ** 17n, usdg: 2_500_000_000n} } }
   const rpc = fakeRpc({headTime: Math.floor(w.now / 1000), state: {balances: new EveryAddress()}})
-  w.env.CHAIN_RPC_URL = 'http://127.0.0.1:8792/'
+  w.env.CHAIN_RPC_URL = budgeted ? PUBLIC_TESTNET_RPC : 'http://127.0.0.1:8792/'
   Object.assign(w.deps, {chainFetch: rpc.fetch, sleep: async () => {}, random: () => 0})
   const expire = () => { w.advance(61_000); rpc.state.headTime = Math.floor(w.now / 1000) }
   const ok = (r, what) => { if (r.status >= 300) throw new Error(`${what}: ${r.status} ${JSON.stringify(r.body)}`); return r.body }
@@ -77,6 +92,9 @@ try {
   // The journey's figures: 2,500 USDG; 700 and 300 unfunded; 200 escrow-funded (excluded); reserve 500.
   const me = ok(await w.as(ALICE, 'GET', '/api/v1/me'), 'sign in')
   const wallet = ok(await w.as(ALICE, 'POST', '/api/v1/wallets', {address: '0xabCDeF0123456789AbcdEf0123456789aBCDEF01', label: 'Synthetic treasury'}), 'wallet').id
+  const iso = ms => new Date(ms).toISOString().slice(0, 19) + 'Z'
+  if (budgeted) await proxy.env.LEDGER.prepare(`INSERT INTO rpc_budget (id, source_id, cap, used, starts_at, expires_at, subjects, created_at) VALUES ('measure', 'public_rpc', 1000, 0, ?, ?, ?, ?)`)
+    .bind(iso(w.now - 60_000), iso(w.now + 30 * 864e5), JSON.stringify(['0xabcdef0123456789abcdef0123456789abcdef01']), iso(w.now)).run()
   for (const [outstanding, funding, extra] of [['700000000', 'unfunded', {}], ['300000000', 'unfunded', {}], ['0', 'escrow_funded', {escrow_funded_amount: '200000000'}]])
     ok(await w.as(ALICE, 'POST', '/api/v1/obligations', {wallet_id: wallet, asset_id: 'USDG', category: 'debt', funding, outstanding, due_at: '2026-12-28', label: 'Synthetic', ...extra}), 'obligation')
   ok(await w.as(ALICE, 'PUT', `/api/v1/reserves/${wallet}/USDG`, {amount: '500000000'}), 'reserve')
@@ -95,7 +113,8 @@ try {
     const r = await fn()
     const wall = performance.now() - t0, used = process.cpuUsage(cpu)
     const sum = (rows, k) => rows.reduce((n, s) => n + (s[k] ?? 0), 0)
-    const auth = log.filter(s => s.db === 'control' || AUTH.test(s.sql)), tool = log.filter(s => !(s.db === 'control' || AUTH.test(s.sql)))
+    const isAuth = s => (s.db === 'control' && !/\brpc_spend\b/.test(s.sql)) || AUTH.test(s.sql)   // the RPC spend counts with the refresh
+    const auth = log.filter(isAuth), tool = log.filter(s => !isAuth(s))
     return {status: r.status, statements: log.length, rows_read: sum(log, 'read'), rows_written: sum(log, 'written'),
       auth: {statements: auth.length, rows_read: sum(auth, 'read'), rows_written: sum(auth, 'written')},
       tool: {statements: tool.length, rows_read: sum(tool, 'read'), rows_written: sum(tool, 'written')},
@@ -149,6 +168,12 @@ try {
       await repeat(`MCP ${t.name} expired`, expire, async () => { const r = await client.callTool({name: t.name, arguments: argsOf(t)}); return {status: r.isError ? 400 : 200} })
     await client.close()
   } else results['MCP'] = 'skipped: SDK not installed'
+  if (budgeted) {
+    const l = await proxy.env.LEDGER.prepare("SELECT used, cap FROM rpc_budget WHERE id = 'measure'").first()
+    const c = await proxy.env.CONTROL.prepare("SELECT used FROM rpc_spend WHERE budget_id = 'measure'").first()
+    results['budget window after the run'] = {cap: l.cap, ledger_used: l.used, control_used: c?.used ?? 0, fake_http_requests: rpc.requests.length}
+    if (l.used >= l.cap) throw new Error('the measurement window ran out; raise its cap')
+  }
 } finally {
   await proxy.dispose()
 }

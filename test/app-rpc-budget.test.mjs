@@ -10,7 +10,7 @@ import { RpcBudgetError, rpcBatch } from '../src/chain/rpc.ts'
 import { reserveRpc } from '../src/app/budget.ts'
 import { scheduledVerification } from '../src/app/app.ts'
 import { ASSETS } from '../src/core.ts'
-import { ledger } from '../scripts/d1.mjs'
+import { ledger, control } from '../scripts/d1.mjs'
 
 const A1 = '0x1111111111111111111111111111111111111111', A2 = '0x2222222222222222222222222222222222222222'
 const iso = ms => new Date(ms).toISOString().slice(0, 19) + 'Z'
@@ -73,18 +73,19 @@ test('B3 retries and reorg re-reads each take a unit; a refused unit stops the r
 })
 
 test('B4 the boundary under concurrency: 100 attempts at once against a cap of 80, exactly 80 leave', async () => {
-  const db = ledger()
+  const db = ledger(), ctl = control()
   budget(db, {cap: 80})
   let sent = 0
   const transport = {url: PUBLIC_TESTNET_RPC, retries: 0, sleep: async () => {},
     // The fake yields before answering, so all 100 attempts are in flight at once.
     fetch: async () => { sent++; await new Promise(r => setTimeout(r, 1)); return new Response(JSON.stringify([{jsonrpc: '2.0', id: 1, result: '0xb626'}]), {status: 200}) },
-    reserve: () => reserveRpc(db, 'public_rpc', A1, T0)}
+    reserve: () => reserveRpc({ledger: db, control: ctl}, 'public_rpc', A1, T0)}
   const outcomes = await Promise.allSettled(Array.from({length: 100}, () => rpcBatch(transport, [{method: 'eth_chainId', params: []}])))
   assert.equal(sent, 80)
   assert.equal(outcomes.filter(o => o.status === 'fulfilled').length, 80)
   assert.ok(outcomes.filter(o => o.status === 'rejected').every(o => o.reason instanceof RpcBudgetError))
   assert.equal(used(db), 80)
+  assert.equal(ctl.raw.prepare('SELECT used FROM rpc_spend').get().used, 80, 'the control copy agrees')
   // The table itself refuses an overshoot, whatever the code does.
   assert.throws(() => db.raw.prepare("UPDATE rpc_budget SET used = used + 1").run(), /CHECK constraint/)
 })
@@ -98,11 +99,15 @@ test('B5 a window refuses outside its time, for an unlisted address, and when th
   for (const [name, options, address] of cases) {
     const db = ledger()
     budget(db, options)
-    await assert.rejects(reserveRpc(db, 'public_rpc', address, T0), RpcBudgetError, name)
+    await assert.rejects(reserveRpc({ledger: db, control: control()}, 'public_rpc', address, T0), RpcBudgetError, name)
     assert.equal(used(db), 0, name)
   }
   const broken = {prepare: () => ({bind: () => ({first: async () => { throw new Error('D1_ERROR: storage') }})})}
-  await assert.rejects(reserveRpc(broken, 'public_rpc', A1, T0), e => e instanceof RpcBudgetError && e.reason === 'accounting_failed')
+  await assert.rejects(reserveRpc({ledger: broken, control: control()}, 'public_rpc', A1, T0), e => e instanceof RpcBudgetError && e.reason === 'accounting_failed')
+  const healthy = ledger(); budget(healthy, {})
+  await assert.rejects(reserveRpc({ledger: healthy, control: broken}, 'public_rpc', A1, T0), e => e instanceof RpcBudgetError && e.reason === 'accounting_failed', 'control failing')
+  await assert.rejects(reserveRpc({ledger: healthy, control: undefined}, 'public_rpc', A1, T0), e => e instanceof RpcBudgetError && e.reason === 'accounting_failed', 'control missing')
+  assert.equal(used(healthy), 0, 'nothing taken in the ledger when the control copy fails')
   let sent = 0
   const reader = new RpcChainReader({url: PUBLIC_TESTNET_RPC, fetch: async () => { sent++; return new Response('[]') },
     reserve: () => { throw new Error('anything') }}, 'public_rpc')

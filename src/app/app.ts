@@ -42,7 +42,7 @@ function chainFor(c: Ctx): observe.Chain | null {
   // The bare reader refuses everything, so no path can reach the public endpoint without a reservation.
   if (endpoint.sourceId === 'public_rpc')
     return {reader: make(async () => { throw new RpcBudgetError('no_subject') }), cache: c.deps.cache ?? null, requests: () => requests,
-      readerFor: address => make(() => reserveRpc(c.env.LEDGER, endpoint.sourceId, address, c.deps.now()))}
+      readerFor: address => make(() => reserveRpc({ledger: c.env.LEDGER, control: c.env.CONTROL}, endpoint.sourceId, address, c.deps.now()))}
   return {reader: make(), cache: c.deps.cache ?? null, requests: () => requests}
 }
 async function refreshFor(c: Ctx, walletId: string) {
@@ -219,7 +219,7 @@ export async function scheduledVerification(env: AppEnv, deps: Deps, log: Logger
   const endpoint = rpcEndpoint(env.CHAIN_RPC_URL)
   if (!endpoint) return null
   let requests = 0
-  const reserve = endpoint.sourceId === 'public_rpc' ? () => reserveRpc(env.LEDGER, endpoint.sourceId, 'asset_verification', deps.now()) : undefined
+  const reserve = endpoint.sourceId === 'public_rpc' ? () => reserveRpc({ledger: env.LEDGER, control: env.CONTROL}, endpoint.sourceId, 'asset_verification', deps.now()) : undefined
   const reader = new RpcChainReader({url: endpoint.url, fetch: deps.chainFetch ?? deps.fetch, onRequest: () => { requests++ }, reserve}, endpoint.sourceId)
   let report
   try { report = await observe.verifyAssets(env.LEDGER, reader, deps.now()) } catch (error) {
