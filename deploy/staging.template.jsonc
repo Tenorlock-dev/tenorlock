@@ -6,8 +6,11 @@
 //   c0-routed  C0 with the staging hostname attached, for the protection checks before any data-capable build
 //   n          the first data-capable build: the app, staging databases, Access settings; chain reads off
 //   n-rpc      n plus the public testnet RPC, for the G2b window only (the lint refuses it in any other gate)
+//   checkpoint the tenorlock-checkpoint Worker (D33), rendered from wrangler.checkpoint.jsonc unchanged: it has no
+//              hostname, binding or value of its own, and is deployed before n, whose binding names it
 {
   "c0": {},
+  "checkpoint": {},
   "c0-routed": {
     "routes": [{"pattern": "{{STAGING_HOST}}", "custom_domain": true}]
   },

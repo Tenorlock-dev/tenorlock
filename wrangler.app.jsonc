@@ -19,6 +19,10 @@
     // Deletions and revocations, as hashes. Never restored together with the ledger (MVP-PLAN §18).
     {"binding": "CONTROL", "database_name": "tenorlock-control", "database_id": "00000000-0000-0000-0000-000000000002", "migrations_dir": "migrations-control"}
   ],
+  // The recovery checkpoint (D33): a Durable Object class of the separate tenorlock-checkpoint Worker
+  // (wrangler.checkpoint.jsonc). A cross-Worker binding carries no class migration, so this Worker can still roll
+  // back to C0. Locally, run both: npx wrangler dev -c wrangler.app.jsonc -c wrangler.checkpoint.jsonc --local.
+  "durable_objects": {"bindings": [{"name": "CHECKPOINT", "class_name": "Checkpoint", "script_name": "tenorlock-checkpoint"}]},
   // Approximate and per location (Cloudflare docs). Keys: "ip:<address>" before auth, "ws:<workspace>" after.
   "ratelimits": [{"name": "RATE_LIMIT", "namespace_id": "4601", "simple": {"limit": 60, "period": 60}}],
   // Empty on purpose: every request fails closed (503) until these are set. No auth bypass exists.
@@ -26,7 +30,8 @@
   "vars": {"ACCESS_ISSUER": "", "ACCESS_AUD": "", "ACCESS_JWKS_URL": "", "APP_ORIGIN": "", "CONTROL_EPOCH": ""},
   // Worker secrets (D32): never in this file, a command argument or a log. A deploy or version upload fails while
   // either is missing; locally, scripts/p7-local.mjs writes synthetic values to an untracked file.
-  "secrets": {"required": ["INVITED_OPERATORS", "RECEIPT_KEYS"]},
+  // LOG_PSEUDONYM_KEY (D33) keys the HMAC that turns workspace and agent IDs into log references.
+  "secrets": {"required": ["INVITED_OPERATORS", "RECEIPT_KEYS", "LOG_PSEUDONYM_KEY"]},
   // D32 item 5: the app's own allow-listed log line is kept; Cloudflare's automatic invocation logs (URL, path,
   // headers) stay off outside an explicitly approved window, query values are redacted whenever anything is
   // logged, and traces and error grouping are off. scripts/deploy-lint.mjs refuses any other setting.

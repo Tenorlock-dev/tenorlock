@@ -4,7 +4,8 @@
 //   node scripts/p7-local.mjs            then open http://127.0.0.1:8788
 //
 // What runs:
-//   - the app Worker in workerd (wrangler dev --local), with the dashboard build and its own local D1 state;
+//   - the app Worker in workerd (wrangler dev --local), with the dashboard build and its own local D1 state, and
+//     the tenorlock-checkpoint Worker in the same session, whose Durable Object holds the recovery checkpoint;
 //   - a synthetic JWKS on 127.0.0.1:8791, standing in for the Access team keys;
 //   - a fixture chain on 127.0.0.1:8792 (test/chain-fixtures.mjs): chain 0xb626, every address holds 2,500 USDG
 //     and 0.5 ETH;
@@ -58,11 +59,14 @@ const sql = command => execFileSync('npx', ['wrangler', 'd1', 'execute', 'tenorl
 
 const vars = {ACCESS_ISSUER: ISSUER, ACCESS_AUD: AUD, ACCESS_JWKS_URL: `http://127.0.0.1:${PORTS.jwks}/cdn-cgi/access/certs`, APP_ORIGIN: ORIGIN,
   CONTROL_EPOCH: '1', CHAIN_RPC_URL: `http://127.0.0.1:${PORTS.rpc}/`}
-// The two required secrets (D32), synthetic, in an untracked file inside the scratch folder: never a command argument.
+// The three required secrets (D32, D33), synthetic, in an untracked file inside the scratch folder: never a command argument.
 mkdirSync(PERSIST, {recursive: true})
 const secrets = `${PERSIST}/synthetic-secrets.env`
-writeFileSync(secrets, `INVITED_OPERATORS=${OPERATOR.email}\nRECEIPT_KEYS=k1:${Buffer.alloc(32, 7).toString('base64url')}\n`, {mode: 0o600})
-const dev = spawn('npx', ['wrangler', 'dev', '-c', 'wrangler.app.jsonc', '--local', '--persist-to', PERSIST, '--port', String(PORTS.app), '--ip', '127.0.0.1',
+writeFileSync(secrets, `INVITED_OPERATORS=${OPERATOR.email}\nRECEIPT_KEYS=k1:${Buffer.alloc(32, 7).toString('base64url')}\nLOG_PSEUDONYM_KEY=${Buffer.alloc(32, 9).toString('base64url')}\n`, {mode: 0o600})
+// Both Workers in one session (D33): the app, and tenorlock-checkpoint whose Durable Object it binds to.
+// P7_NO_CHECKPOINT=1 leaves the checkpoint Worker out, for the emulated check that the app then refuses (503).
+const workers = process.env.P7_NO_CHECKPOINT === '1' ? ['-c', 'wrangler.app.jsonc'] : ['-c', 'wrangler.app.jsonc', '-c', 'wrangler.checkpoint.jsonc']
+const dev = spawn('npx', ['wrangler', 'dev', ...workers, '--local', '--persist-to', PERSIST, '--port', String(PORTS.app), '--ip', '127.0.0.1',
   '--show-interactive-dev-session=false', '--env-file', secrets, ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`])], {cwd: ROOT, env, detached: true})
 let out = ''
 dev.stdout.on('data', d => { out += d }); dev.stderr.on('data', d => { out += d })
@@ -85,6 +89,20 @@ await listen(PORTS.edge, async (req, res) => {
     res.writeHead(r.status, h); res.end(Buffer.from(await r.arrayBuffer()))
   } catch { res.writeHead(502); res.end('The local Worker is not answering.') }
 })
+
+// Without the checkpoint Worker: probe the private routes as the signed-in operator and the service token, print
+// the statuses and bodies, and stop. Every one must be 503 auth_unavailable.
+if (process.env.P7_NO_CHECKPOINT === '1') {
+  const svc = {'cf-access-client-id': SERVICE.id, 'cf-access-client-secret': SERVICE.secret, authorization: 'Bearer tlk_agt_x', 'content-type': 'application/json'}
+  for (const [method, path, headers, body] of [['GET', '/api/v1/me'], ['GET', '/api/v1/wallets'], ['POST', '/api/v1/agents', {origin: ORIGIN, 'x-tenorlock-request': '1', 'content-type': 'application/json'}, '{"name":"x"}'],
+      ['GET', '/api/v1/agent/balances', svc], ['POST', '/mcp', svc, '{"jsonrpc":"2.0","id":1,"method":"tools/list"}']]) {
+    const r = await fetch(ORIGIN + path, {method, headers, body})
+    console.log(`${method} ${path} -> ${r.status} ${await r.text()}`)
+  }
+  for (const srv of servers) srv.close()
+  try { process.kill(-dev.pid, 'SIGTERM') } catch {}
+  process.exit(0)
+}
 
 // Sign the operator in once, so the workspace exists, and bind the synthetic service token to it.
 const me = await (await fetch(`${ORIGIN}/api/v1/me`)).json()

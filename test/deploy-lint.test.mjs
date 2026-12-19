@@ -2,7 +2,7 @@
 // nothing here reads the network or the account.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, mkdtempSync, existsSync } from 'node:fs'
+import { readFileSync, mkdtempSync, existsSync, mkdirSync, writeFileSync, cpSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -44,7 +44,10 @@ test('DL2. the tracked configs: C0 lints clean as it is; the app config is not d
   for (const expected of ['exactly one custom domain', 'database_id must be a real ID', 'must name a staging database', 'ACCESS_ISSUER', 'ACCESS_AUD'])
     assert.ok(problems.some(p => p.includes(expected)), expected)
   assert.ok(!('INVITED_OPERATORS' in app.vars), 'the invite list is a secret, not a variable')
-  assert.deepEqual(app.secrets.required, ['INVITED_OPERATORS', 'RECEIPT_KEYS'])
+  assert.deepEqual(app.secrets.required, ['INVITED_OPERATORS', 'RECEIPT_KEYS', 'LOG_PSEUDONYM_KEY'])
+  assert.deepEqual(app.durable_objects, {bindings: [{name: 'CHECKPOINT', class_name: 'Checkpoint', script_name: 'tenorlock-checkpoint'}]})
+  assert.equal(app.migrations, undefined, 'tenorlock-app carries no Durable Object migration (D33)')
+  assert.deepEqual(lint(parseJsonc(readFileSync(join(ROOT, 'wrangler.checkpoint.jsonc'), 'utf8')), {kind: 'checkpoint', gate: 'g1'}), [])
   assert.deepEqual(app.observability, {logs: {enabled: true, invocation_logs: false, head_sampling_rate: 1}, traces: {enabled: false}, issues: {enabled: false}, redact_query_string: true})
 })
 
@@ -86,7 +89,28 @@ test('DL3. each unsafe change is refused, by key name', () => {
     ['n', c => { c.assets.run_worker_first = ['/api/*'] }, 'run_worker_first'],
     ['n', c => { c.vars.ACCESS_AUD = '{{ACCESS_AUD}}' }, 'unfilled {{PLACEHOLDER}}'],
     ['n', c => { c.env = {staging: {}} }, 'no named environments'],
-    ['n', c => { c.name = 'tenorlock-app-n' }, 'name must be tenorlock-app']
+    ['n', c => { c.name = 'tenorlock-app-n' }, 'name must be tenorlock-app'],
+    // D33: the checkpoint Worker and the binding to it.
+    ['n', c => { delete c.durable_objects }, 'exactly the CHECKPOINT binding'],
+    ['n', c => { c.durable_objects.bindings[0].script_name = 'tenorlock-app' }, 'exactly the CHECKPOINT binding'],
+    ['n', c => { c.durable_objects.bindings.push({name: 'X', class_name: 'X'}) }, 'exactly the CHECKPOINT binding'],
+    ['n', c => { c.migrations = [{tag: 'v1', new_sqlite_classes: ['Checkpoint']}] }, 'no Durable Object migrations in tenorlock-app'],
+    ['n', c => { c.vars.LOG_PSEUDONYM_KEY = 'x' }, 'LOG_PSEUDONYM_KEY is a Worker secret'],
+    ['n', c => { c.secrets.required = ['INVITED_OPERATORS', 'RECEIPT_KEYS'] }, 'secrets.required must list LOG_PSEUDONYM_KEY'],
+    ['checkpoint', c => { c.name = 'tenorlock-app' }, 'name must be tenorlock-checkpoint'],
+    ['checkpoint', c => { c.routes = [{pattern: VALUES.STAGING_HOST, custom_domain: true}] }, 'checkpoint: no hostname'],
+    ['checkpoint', c => { c.workers_dev = true }, 'workers_dev must be false'],
+    ['checkpoint', c => { c.preview_urls = true }, 'preview_urls must be false'],
+    ['checkpoint', c => { c.d1_databases = [{binding: 'LEDGER', database_id: VALUES.LEDGER_DB_ID}] }, 'checkpoint: no d1_databases'],
+    ['checkpoint', c => { c.services = [{binding: 'APP', service: 'tenorlock-app'}] }, 'checkpoint: no services'],
+    ['checkpoint', c => { c.vars = {CHAIN_RPC_URL: 'https://rpc.testnet.chain.robinhood.com'} }, 'checkpoint: no vars'],
+    ['checkpoint', c => { c.secrets = {required: ['X']} }, 'checkpoint: no secrets'],
+    ['checkpoint', c => { c.assets = {directory: 'app/dist'} }, 'checkpoint: no assets'],
+    ['checkpoint', c => { c.triggers = {crons: ['* * * * *']} }, 'no schedules'],
+    ['checkpoint', c => { c.migrations.push({tag: 'v2', deleted_classes: ['Checkpoint']}) }, 'migrations must be exactly v1'],
+    ['checkpoint', c => { c.migrations = [{tag: 'v1', new_classes: ['Checkpoint']}] }, 'migrations must be exactly v1'],
+    ['checkpoint', c => { c.observability.logs.invocation_logs = true }, 'invocation_logs must be false'],
+    ['checkpoint', c => { c.main = 'src/app/app.ts' }, 'main must be src/checkpoint/worker.ts']
   ]
   for (const [kind, mutate, expected] of cases) {
     const c = clone(rendered(kind))
@@ -102,6 +126,32 @@ test('DL4. a tree without the RPC ceiling or the array refusal (such as 12435b7)
   assert.ok(problems.some(p => p.includes('migration 0007')))
   assert.ok(problems.some(p => p.includes('pre-D30 build')))
   assert.ok(problems.some(p => p.includes('pre-D32 build')))
+  assert.ok(problems.some(p => p.includes('pre-D33 build')))
+  // The D32 tree (26abd1c) has no checkpoint: refused for n as well.
+  const d32 = mkdtempSync(join(tmpdir(), 'tlk-lint-d32-'))
+  for (const f of ['migrations-ledger/0007_rpc_budget.sql', 'src/app/app.ts', 'src/chain/rpc.ts', 'src/app/auth.ts', 'src/app/store.ts']) {
+    mkdirSync(join(d32, f, '..'), {recursive: true})
+    cpSync(join(ROOT, f), join(d32, f))
+  }
+  const before = lint(rendered('n'), {kind: 'n', gate: 'g1', root: d32})
+  assert.deepEqual(before, ['n: this tree does not check the recovery checkpoint (pre-D33 build)'], 'only the missing control migration 0005')
+})
+
+test('DL7. the checkpoint class may not restore itself, read bindings or reach the network', () => {
+  const config = rendered('checkpoint')
+  assert.deepEqual(lint(config, {kind: 'checkpoint', gate: 'g1'}), [])
+  const worker = readFileSync(join(ROOT, 'src/checkpoint/worker.ts'), 'utf8')
+  for (const bad of ['ctx.storage.onNextSessionRestoreBookmark(b)', 'await ctx.storage.getBookmarkForTime(0)', "await fetch('https://example.com')",
+      'this.env.SECRET', "connect('host:1')", 'ctx.storage.deleteAll()']) {
+    const root = mkdtempSync(join(tmpdir(), 'tlk-ck-'))
+    mkdirSync(join(root, 'src/checkpoint'), {recursive: true})
+    writeFileSync(join(root, 'src/checkpoint/worker.ts'), worker.replace('read() { return this.core.read() }', `read() { ${bad}; return this.core.read() }`))
+    cpSync(join(ROOT, 'src/checkpoint/core.ts'), join(root, 'src/checkpoint/core.ts'))
+    assert.ok(lint(config, {kind: 'checkpoint', gate: 'g1', root}).some(p => p.includes('may not restore itself')), bad)
+  }
+  // Its only HTTP answer is 404, from the Worker and from the object.
+  assert.ok(worker.includes('export default {\n  fetch: () => new Response(null, {status: 404})\n}'), 'the Worker answers 404')
+  assert.ok(worker.includes('fetch() { return new Response(null, {status: 404}) }'), 'the object answers 404')
 })
 
 test('DL5. the renderer writes only under .wrangler/ or outside the repository, and prints no value', () => {

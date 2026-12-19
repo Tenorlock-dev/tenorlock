@@ -5,7 +5,7 @@
 //   TLK_STAGING_HOST=… TLK_TEAM=… TLK_ACCESS_AUD=… TLK_LEDGER_DB_ID=… TLK_CONTROL_DB_ID=… \
 //     node scripts/render-staging.mjs --kind n --gate g1 [--out <path>]
 //
-// Inputs by kind: c0 none; c0-routed TLK_STAGING_HOST; n and n-rpc all five, plus TLK_CONTROL_EPOCH (default 1).
+// Inputs by kind: c0 and checkpoint none; c0-routed TLK_STAGING_HOST; n and n-rpc all five, plus TLK_CONTROL_EPOCH (default 1).
 // The output defaults to .wrangler/staging/<kind>.jsonc (ignored by Git). A path inside the repository anywhere
 // else is refused, so a rendered config with real IDs cannot land in a tracked file.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -21,7 +21,7 @@ export function render(kind, values, outPath) {
   if (!KINDS.includes(kind)) throw new Error(`unknown kind (expected one of ${KINDS.join(', ')})`)
   const template = parseJsonc(readFileSync(join(ROOT, 'deploy/staging.template.jsonc'), 'utf8'))
   const overlayOf = k => { const o = template[k]; const {extends: parent, ...rest} = o; return parent ? merge(overlayOf(parent), rest) : rest }
-  const base = parseJsonc(readFileSync(join(ROOT, kind.startsWith('c0') ? 'wrangler.c0.jsonc' : 'wrangler.app.jsonc'), 'utf8'))
+  const base = parseJsonc(readFileSync(join(ROOT, kind.startsWith('c0') ? 'wrangler.c0.jsonc' : kind === 'checkpoint' ? 'wrangler.checkpoint.jsonc' : 'wrangler.app.jsonc'), 'utf8'))
   let config = merge(base, overlayOf(kind))
   // Fill placeholders from the given values only; an unfilled one stays and the lint refuses it.
   const fill = s => s.replace(/\{\{([A-Z_]+)\}\}/g, (m, name) => name === 'PUBLIC_TESTNET_RPC' ? PUBLIC_TESTNET_RPC : values[name] ?? m)
@@ -51,7 +51,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2)
   const opt = k => args.includes('--' + k) ? args[args.indexOf('--' + k) + 1] : undefined
   const kind = opt('kind'), gate = opt('gate')
-  if (!KINDS.includes(kind) || !GATES.includes(gate)) { console.error('usage: render-staging.mjs --kind <c0|c0-routed|n|n-rpc> --gate <g1|g2a|g2b|g2c> [--out <path>]'); process.exit(2) }
+  if (!KINDS.includes(kind) || !GATES.includes(gate)) { console.error('usage: render-staging.mjs --kind <c0|c0-routed|checkpoint|n|n-rpc> --gate <g1|g2a|g2b|g2c> [--out <path>]'); process.exit(2) }
   const out = safeOut(opt('out') ?? join(ROOT, '.wrangler/staging', `${kind}.jsonc`))
   const values = Object.fromEntries(Object.entries(INPUTS).map(([k, env]) => [k, process.env[env]]).filter(([, v]) => v !== undefined))
   values.CONTROL_EPOCH ??= '1'

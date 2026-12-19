@@ -2,10 +2,11 @@
 // allow, before any upload. Local only: it reads files, never the network or the account. Messages name config
 // keys, never their values, so its output can go into evidence as it is.
 //
-//   node scripts/deploy-lint.mjs <rendered-config> --kind c0|c0-routed|n|n-rpc --gate g1|g2a|g2b|g2c
+//   node scripts/deploy-lint.mjs <rendered-config> --kind c0|c0-routed|checkpoint|n|n-rpc --gate g1|g2a|g2b|g2c
 //
 // Kinds (deploy/staging.template.jsonc): c0 and c0-routed are the restricted fallback; n is the first build
-// that can reach data, chain reads off; n-rpc adds the public testnet RPC and is allowed in G2b only.
+// that can reach data, chain reads off; n-rpc adds the public testnet RPC and is allowed in G2b only; checkpoint is
+// the separate tenorlock-checkpoint Worker (D33), whose Durable Object N binds to.
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { PUBLIC_TESTNET_RPC } from '../src/chain/reader.ts'
@@ -26,7 +27,7 @@ export function parseJsonc(text) {
   return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'))
 }
 
-export const KINDS = ['c0', 'c0-routed', 'n', 'n-rpc']
+export const KINDS = ['c0', 'c0-routed', 'checkpoint', 'n', 'n-rpc']
 export const GATES = ['g1', 'g2a', 'g2b', 'g2c']
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const PLACEHOLDER_ID = /^0{8}-0{4}-0{4}-0{4}-0{11}[0-9a-f]$/
@@ -35,7 +36,11 @@ const TEAM_ISSUER = /^https:\/\/([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)\.cloudflare
 const DATA_BINDINGS = ['d1_databases', 'kv_namespaces', 'r2_buckets', 'durable_objects', 'services', 'queues', 'ratelimits', 'vectorize',
   'hyperdrive', 'analytics_engine_datasets', 'ai', 'browser', 'workflows', 'mtls_certificates', 'send_email', 'dispatch_namespaces',
   'secrets_store_secrets', 'images', 'version_metadata', 'tail_consumers', 'pipelines', 'unsafe']
-const FORBIDDEN_VARS = ['INVITED_OPERATORS', 'RECEIPT_KEYS']   // Worker secrets (D32 item 4), never plain variables
+const FORBIDDEN_VARS = ['INVITED_OPERATORS', 'RECEIPT_KEYS', 'LOG_PSEUDONYM_KEY']   // Worker secrets (D32 item 4, D33), never plain variables
+const CHECKPOINT_BINDING = {name: 'CHECKPOINT', class_name: 'Checkpoint', script_name: 'tenorlock-checkpoint'}
+// The checkpoint class must never restore itself (point-in-time recovery is reachable only from its own code), and
+// the Worker makes no outbound request of any kind.
+const CHECKPOINT_FORBIDDEN = /RestoreBookmark|getBookmarkForTime|getCurrentBookmark|\bfetch\s*\(\s*[^)\s]|\bconnect\s*\(|WebSocket|deleteAll|\benv\./
 
 export function lint(config, {kind, gate, root = ROOT}) {
   const problems = []
@@ -44,9 +49,11 @@ export function lint(config, {kind, gate, root = ROOT}) {
   if (!GATES.includes(gate)) return [`unknown gate (expected one of ${GATES.join(', ')})`]
   const c0 = kind.startsWith('c0')
   const text = JSON.stringify(config)
+  const src = f => existsSync(join(root, f)) ? readFileSync(join(root, f), 'utf8') : ''
 
   // Everywhere.
-  no(config.name !== 'tenorlock-app', 'name must be tenorlock-app (one Worker, so C0 is a rollback target of N)')
+  if (kind === 'checkpoint') no(config.name !== 'tenorlock-checkpoint', 'checkpoint: name must be tenorlock-checkpoint (its own Worker and lifecycle)')
+  else no(config.name !== 'tenorlock-app', 'name must be tenorlock-app (one Worker, so C0 is a rollback target of N)')
   no(config.workers_dev !== false, 'workers_dev must be false')
   no(config.preview_urls !== false, 'preview_urls must be false')
   no(config.env !== undefined, 'env: a rendered config is flat (no named environments)')
@@ -66,7 +73,25 @@ export function lint(config, {kind, gate, root = ROOT}) {
   }
   no(routes.length > 1, 'routes: one hostname only (no alternate hosts)')
   no(kind === 'c0' && routes.length > 0, 'c0: no hostname (use c0-routed to attach one)')
-  no(kind !== 'c0' && routes.length !== 1, `${kind}: exactly one custom domain`)
+  no(kind === 'checkpoint' && routes.length > 0, 'checkpoint: no hostname or route (no public endpoint)')
+  no(kind !== 'c0' && kind !== 'checkpoint' && routes.length !== 1, `${kind}: exactly one custom domain`)
+  no(kind !== 'checkpoint' && config.migrations?.length > 0, `${kind}: no Durable Object migrations in tenorlock-app (a rollback cannot cross one, and C0 must stay a target)`)
+
+  if (kind === 'checkpoint') {
+    no(!String(config.main).endsWith('src/checkpoint/worker.ts'), 'checkpoint: main must be src/checkpoint/worker.ts')
+    for (const key of DATA_BINDINGS) no(config[key] !== undefined && !(Array.isArray(config[key]) && config[key].length === 0), `checkpoint: no ${key}`)
+    no(config.vars && Object.keys(config.vars).length > 0, 'checkpoint: no vars')
+    no(config.secrets?.required?.length > 0, 'checkpoint: no secrets')
+    no(config.assets !== undefined, 'checkpoint: no assets')
+    no(config.compatibility_flags?.length > 0, 'checkpoint: no compatibility flags')
+    no(JSON.stringify(config.migrations) !== JSON.stringify([{tag: 'v1', new_sqlite_classes: ['Checkpoint']}]),
+      'checkpoint: migrations must be exactly v1 creating the SQLite class Checkpoint (never a delete, rename or transfer)')
+    no(config.exports !== undefined, 'checkpoint: declare the class by its v1 migration only')
+    const code = (src('src/checkpoint/worker.ts') + src('src/checkpoint/core.ts')).replace(/\/\/.*$/gm, '')
+    no(!code.includes('class Checkpoint extends DurableObject'), 'checkpoint: this tree has no Checkpoint class')
+    no(CHECKPOINT_FORBIDDEN.test(code), 'checkpoint: the class may not restore itself, read env or make outbound requests')
+    return problems
+  }
 
   if (c0) {
     no(config.main !== join(root, 'src/app/c0.ts') && !String(config.main).endsWith('src/app/c0.ts'), 'c0: main must be src/app/c0.ts')
@@ -80,8 +105,10 @@ export function lint(config, {kind, gate, root = ROOT}) {
 
   // n and n-rpc: the first data-capable build and its G2b variant.
   no(!String(config.main).endsWith('src/app/app.ts'), `${kind}: main must be src/app/app.ts`)
-  for (const key of DATA_BINDINGS.filter(k => !['d1_databases', 'ratelimits'].includes(k)))
+  for (const key of DATA_BINDINGS.filter(k => !['d1_databases', 'ratelimits', 'durable_objects'].includes(k)))
     no(config[key] !== undefined && !(Array.isArray(config[key]) && config[key].length === 0), `${kind}: no ${key}`)
+  no(JSON.stringify(config.durable_objects) !== JSON.stringify({bindings: [CHECKPOINT_BINDING]}),
+    `${kind}: durable_objects must be exactly the CHECKPOINT binding to tenorlock-checkpoint's Checkpoint class`)
   const d1 = config.d1_databases ?? []
   no(d1.length !== 2 || d1.map(b => b.binding).sort().join() !== 'CONTROL,LEDGER', `${kind}: d1_databases must be exactly LEDGER and CONTROL`)
   for (const b of d1) {
@@ -112,10 +139,12 @@ export function lint(config, {kind, gate, root = ROOT}) {
     no(vars.CHAIN_RPC_URL !== PUBLIC_TESTNET_RPC, 'n-rpc: CHAIN_RPC_URL must be the approved public testnet endpoint')
   }
   // Never the pre-ceiling build (12435b7) or anything without the RPC ceiling: the source must reserve before dispatch.
-  const src = f => existsSync(join(root, f)) ? readFileSync(join(root, f), 'utf8') : ''
   no(!existsSync(join(root, 'migrations-ledger/0007_rpc_budget.sql')), `${kind}: migration 0007 (RPC ceiling) is missing from this tree`)
   no(!/reserveRpc\(/.test(src('src/app/app.ts')) || !/t\.reserve\(\)/.test(src('src/chain/rpc.ts')), `${kind}: this tree does not reserve RPC attempts before dispatch (pre-D30 build)`)
   no(!/batch_not_supported/.test(src('src/app/app.ts')), `${kind}: this tree accepts JSON-RPC arrays on /mcp (pre-D32 build)`)
+  no(!existsSync(join(root, 'migrations-control/0005_narrowing_chain.sql')) || !/await gate\(/.test(src('src/app/auth.ts')) || !/narrow\(/.test(src('src/app/store.ts')),
+    `${kind}: this tree does not check the recovery checkpoint (pre-D33 build)`)
+  no(!/pseudonymLine\(/.test(src('src/app/app.ts')), `${kind}: this tree logs raw workspace and agent IDs (pre-D33 build)`)
   return problems
 }
 
