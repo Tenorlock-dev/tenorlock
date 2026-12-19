@@ -91,7 +91,8 @@ await listen(PORTS.edge, async (req, res) => {
 })
 
 // Without the checkpoint Worker: probe the private routes as the signed-in operator and the service token, print
-// the statuses and bodies, and stop. Every one must be 503 auth_unavailable.
+// the statuses and bodies, and stop. Operator routes must be 503 auth_unavailable. The agent probes get 401 first,
+// because the synthetic service identity is not bound yet and that check comes before the checkpoint.
 if (process.env.P7_NO_CHECKPOINT === '1') {
   const svc = {'cf-access-client-id': SERVICE.id, 'cf-access-client-secret': SERVICE.secret, authorization: 'Bearer tlk_agt_x', 'content-type': 'application/json'}
   for (const [method, path, headers, body] of [['GET', '/api/v1/me'], ['GET', '/api/v1/wallets'], ['POST', '/api/v1/agents', {origin: ORIGIN, 'x-tenorlock-request': '1', 'content-type': 'application/json'}, '{"name":"x"}'],
