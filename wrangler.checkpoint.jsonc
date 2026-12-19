@@ -1,0 +1,16 @@
+// The tenorlock-checkpoint Worker (D33): the recovery checkpoint K as one SQLite-backed Durable Object class.
+// tenorlock-app reaches it through its CHECKPOINT binding (script_name). This Worker has no routes, no workers.dev
+// or preview URL, no bindings, variables or secrets, no assets, no schedules and no outbound requests; its fetch
+// handler answers 404. Its class migration lives here, so tenorlock-app has none and can still roll back to C0.
+// It is never rolled back or restored (the checkpoint must stay outside every restore set).
+// scripts/deploy-lint.mjs --kind checkpoint enforces all of it. Deploying it needs the owner's explicit approval.
+{
+  "name": "tenorlock-checkpoint",
+  "main": "src/checkpoint/worker.ts",
+  "compatibility_date": "2025-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "migrations": [{"tag": "v1", "new_sqlite_classes": ["Checkpoint"]}],
+  "observability": {"logs": {"enabled": true, "invocation_logs": false, "head_sampling_rate": 1}, "traces": {"enabled": false},
+    "issues": {"enabled": false}, "redact_query_string": true}
+}
