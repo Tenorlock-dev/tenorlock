@@ -1,4 +1,4 @@
-// D35 item 5, emulated: the app's checkpoint binding cannot reach an administrative method, in workerd.
+// Emulated check: the app's checkpoint binding cannot reach an administrative method, in workerd.
 // It starts the real tenorlock-checkpoint Worker together with a small probe Worker in one `wrangler dev --local`
 // session. The probe declares the app's CHECKPOINT binding copied from wrangler.app.jsonc (so it is exactly the
 // app's shape), plus, as a positive control, a binding to the RecoveryAdmin entrypoint. It calls every method on

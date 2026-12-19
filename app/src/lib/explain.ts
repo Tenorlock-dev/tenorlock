@@ -1,4 +1,4 @@
-// The explanation view's model (MVP-PLAN F11, journey step 6): the balance, each deduction, the reserve and
+// The explanation view's model: the balance, each deduction, the reserve and
 // what remains, with every assumption behind them. Built from the assessment exactly as the API returned it:
 // nothing is recomputed here, and a missing figure stays "Unknown", never zero.
 import { show } from './amounts.ts'
@@ -75,7 +75,7 @@ export function explain(a: Row) {
   return {headline, tone, lines, excluded, facts, notice: a.notice as string, executionAuthorized: a.execution_authorized === true}
 }
 
-// Replay (journey step 10): the replayed figures must equal the original, field by field.
+// Replay: the replayed figures must equal the original, field by field.
 export function compareReplay(original: Row, replayed: Row) {
   const {assessment_id: _a, replay_receipt: _r, ...figures} = original
   const differences = Object.keys(figures).filter(k => JSON.stringify(figures[k]) !== JSON.stringify(replayed[k]))

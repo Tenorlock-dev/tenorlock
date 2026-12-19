@@ -1,7 +1,7 @@
-// Request logs (MVP-PLAN §18): request ID, route template, status, error code, workspace and agent references
+// Request logs: request ID, route template, status, error code, workspace and agent references
 // and duration only. Nothing else can be passed through: no address, amount, label, email, token or body.
 // P6 adds the chain read's outcome code and its request count: no address, block or balance.
-// D33: workspace and agent IDs never reach the log. Each becomes a keyed pseudonym, HMAC-SHA-256 under the
+// Workspace and agent IDs never reach the app's log line. Each becomes a keyed pseudonym, HMAC-SHA-256 under the
 // dedicated secret LOG_PSEUDONYM_KEY, so lines about one workspace can still be correlated, but an ID cannot be
 // recovered or confirmed without the key. Internal IDs stay in the ledger's audit records, which only the
 // workspace's operator and the owner can read. `detail` names the case of a suspension (a checkpoint code).

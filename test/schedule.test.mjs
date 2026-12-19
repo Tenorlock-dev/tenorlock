@@ -1,4 +1,4 @@
-// ROADMAP milestone 1 (MVP-PLAN P1): time-aware schedule projection. Dependency-free.
+// Milestone 1 (P1): time-aware schedule projection. Dependency-free.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { projectSchedule, utcInstant, IncompleteScheduleError } from '../src/core.ts'

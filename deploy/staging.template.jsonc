@@ -1,4 +1,4 @@
-// The P8 staging overlay (D32 item 1). Placeholders only: real values never enter a tracked file. The renderer
+// The P8 staging overlay. Placeholders only: real values never enter a tracked file. The renderer
 // (scripts/render-staging.mjs) merges one block onto wrangler.c0.jsonc or wrangler.app.jsonc, fills the
 // {{PLACEHOLDERS}} from TLK_* environment variables, writes the result under .wrangler/staging/ (untracked), and
 // runs scripts/deploy-lint.mjs on it. Every kind keeps workers.dev and preview URLs off and invocation logs off.
@@ -6,7 +6,7 @@
 //   c0-routed  C0 with the staging hostname attached, for the protection checks before any data-capable build
 //   n          the first data-capable build: the app, staging databases, Access settings; chain reads off
 //   n-rpc      n plus the public testnet RPC, for the G2b window only (the lint refuses it in any other gate)
-//   checkpoint the tenorlock-checkpoint Worker (D33), rendered from wrangler.checkpoint.jsonc unchanged: it has no
+//   checkpoint the tenorlock-checkpoint Worker, rendered from wrangler.checkpoint.jsonc unchanged: it has no
 //              hostname, binding or value of its own, and is deployed before n, whose binding names it
 {
   "c0": {},

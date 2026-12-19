@@ -1,4 +1,4 @@
-// D32 item 1: the staging template, renderer, deploy lint and the restricted fallback C0. Synthetic values only;
+// The staging template, renderer, deploy lint and the restricted fallback C0. Synthetic values only;
 // nothing here reads the network or the account.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -54,8 +54,8 @@ test('DL2. the tracked configs: C0 lints clean as it is; the app config is not d
   assert.ok(!('INVITED_OPERATORS' in app.vars), 'the invite list is a secret, not a variable')
   assert.deepEqual(app.secrets.required, ['INVITED_OPERATORS', 'RECEIPT_KEYS', 'LOG_PSEUDONYM_KEY'])
   assert.deepEqual(app.services, [{binding: 'CHECKPOINT', service: 'tenorlock-checkpoint', entrypoint: 'AppGate'}])
-  assert.equal(app.durable_objects, undefined, 'the app holds no Durable Object binding (D35)')
-  assert.equal(app.migrations, undefined, 'tenorlock-app carries no Durable Object migration (D33)')
+  assert.equal(app.durable_objects, undefined, 'the app holds no Durable Object binding')
+  assert.equal(app.migrations, undefined, 'tenorlock-app carries no Durable Object migration')
   assert.deepEqual(L(parseJsonc(readFileSync(join(ROOT, 'wrangler.checkpoint.jsonc'), 'utf8')), {kind: 'checkpoint', gate: 'g1'}), [])
   assert.deepEqual(app.observability, {logs: {enabled: true, invocation_logs: false, head_sampling_rate: 1}, traces: {enabled: false}, issues: {enabled: false}, redact_query_string: true})
 })
@@ -104,7 +104,7 @@ test('DL3. each unsafe change is refused, by key name', () => {
     ['n', c => { c.vars.ACCESS_AUD = '{{ACCESS_AUD}}' }, 'unfilled {{PLACEHOLDER}}'],
     ['n', c => { c.env = {staging: {}} }, 'no named environments'],
     ['n', c => { c.name = 'tenorlock-app-n' }, 'name must be tenorlock-app'],
-    // D33: the checkpoint Worker and the binding to it.
+    // The checkpoint Worker and the binding to it.
     ['n', c => { delete c.services }, 'services must be exactly CHECKPOINT'],
     ['n', c => { c.services[0].entrypoint = 'RecoveryAdmin' }, 'services must be exactly CHECKPOINT'],
     ['n', c => { delete c.services[0].entrypoint }, 'services must be exactly CHECKPOINT'],
@@ -143,17 +143,17 @@ test('DL4. a tree without the RPC ceiling or the array refusal (such as 12435b7)
   const empty = mkdtempSync(join(tmpdir(), 'tlk-lint-'))
   const problems = L(rendered('n'), {kind: 'n', gate: 'g1', root: empty})
   assert.ok(problems.some(p => p.includes('migration 0007')))
-  assert.ok(problems.some(p => p.includes('pre-D30 build')))
-  assert.ok(problems.some(p => p.includes('pre-D32 build')))
-  assert.ok(problems.some(p => p.includes('pre-D33 build')))
-  // The D32 tree (26abd1c) has no checkpoint: refused for n as well.
+  assert.ok(problems.some(p => p.includes('built before the RPC ceiling')))
+  assert.ok(problems.some(p => p.includes('built before the single-message rule')))
+  assert.ok(problems.some(p => p.includes('built before the checkpoint')))
+  // The tree at 26abd1c has no checkpoint: refused for n as well.
   const d32 = mkdtempSync(join(tmpdir(), 'tlk-lint-d32-'))
   for (const f of ['migrations-ledger/0007_rpc_budget.sql', 'src/app/app.ts', 'src/chain/rpc.ts', 'src/app/auth.ts', 'src/app/store.ts']) {
     mkdirSync(join(d32, f, '..'), {recursive: true})
     cpSync(join(ROOT, f), join(d32, f))
   }
   const before = L(rendered('n'), {kind: 'n', gate: 'g1', root: d32})
-  assert.deepEqual(before, ['n: this tree does not check the recovery checkpoint (pre-D33 build)'], 'only the missing control migration 0005')
+  assert.deepEqual(before, ['n: this tree does not check the recovery checkpoint (built before the checkpoint)'], 'only the missing control migration 0005')
 })
 
 test('DL7. the checkpoint class may not restore itself, read bindings or reach the network', () => {
@@ -168,7 +168,7 @@ test('DL7. the checkpoint class may not restore itself, read bindings or reach t
     cpSync(join(ROOT, 'src/checkpoint/core.ts'), join(root, 'src/checkpoint/core.ts'))
     assert.ok(L(config, {kind: 'checkpoint', gate: 'g1', root}).some(p => p.includes('may not restore itself')), bad)
   }
-  // The app's entrypoint may not gain an administrative method (D35 item 5).
+  // The app's entrypoint may not gain an administrative method.
   const root = mkdtempSync(join(tmpdir(), 'tlk-ck-gate-'))
   mkdirSync(join(root, 'src/checkpoint'), {recursive: true})
   writeFileSync(join(root, 'src/checkpoint/worker.ts'), worker.replace('  abort(id: string) { return k(this.env).abort(id) }', '  abort(id: string) { return k(this.env).abort(id) }\n  reopen(epoch: number, seq: number, head: string, reason: ReopenReason) { return k(this.env).reopen(epoch, seq, head, reason) }'))

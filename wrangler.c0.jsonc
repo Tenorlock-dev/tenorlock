@@ -1,4 +1,4 @@
-// C0, the restricted fallback (D32 item 1): the same Worker name as wrangler.app.jsonc, so it is a version of the
+// C0, the restricted fallback: the same Worker name as wrangler.app.jsonc, so it is a version of the
 // same Worker and a rollback target, but with nothing that can reach data. No bindings, variables, secrets,
 // assets, schedules or routes; no workers.dev or preview URL. scripts/deploy-lint.mjs --kind c0 enforces all of it.
 // Deploying it (or anything) needs the owner's explicit G1 approval; this file is local preparation only.

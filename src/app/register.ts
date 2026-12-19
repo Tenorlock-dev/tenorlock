@@ -1,4 +1,4 @@
-// The register (MVP-PLAN §4 F4 to F6, §6, §11, §12; P5). Obligations with explicit transitions and immutable
+// The register (P5). Obligations with explicit transitions and immutable
 // revisions, reserves, JSON and CSV imports (preview, resolutions, atomic apply), assessment with signed
 // replay receipts, schedule and coverage. Domain rules stay in core.ts and import.ts; this file only reads
 // and writes the ledger, always scoped by workspace_id.
@@ -14,7 +14,7 @@ import { MAX_IMPORT_BYTES, diffImport, validateImportFile, type DiffRow, type Im
 import { csvToImportDoc } from '../csv.ts'
 
 const DAY_MS = 86_400_000
-export const PREVIEW_TTL_MS = DAY_MS   // previews expire after 24 hours (§12)
+export const PREVIEW_TTL_MS = DAY_MS   // previews expire after 24 hours
 type Row = Record<string, unknown>
 
 // ---- Guarded batches --------------------------------------------------------------------------------
@@ -42,7 +42,7 @@ const toObligation = (r: ObligationRow): Obligation => ({
   outstanding: r.outstanding, escrowFundedAmount: r.escrow_funded_amount, dueAt: r.due_at, revision: r.revision,
   sourceNs: r.source_ns, sourceId: r.source_id, label: r.label
 })
-// Every revision stores the full state after the change, so any past assessment can be rebuilt (§8).
+// Every revision stores the full state after the change, so any past assessment can be rebuilt.
 const STATE_FIELDS = ['wallet_id', 'asset_id', 'source_ns', 'source_id', 'category', 'funding', 'escrow_funded_amount',
   'status', 'outstanding', 'due_at', 'label', 'counterparty'] as const
 const stateOf = (r: Row) => JSON.stringify(Object.fromEntries(STATE_FIELDS.map(k => [k, r[k] ?? null])))
@@ -132,7 +132,7 @@ async function writeRevision(db: D1Database, scope: WorkspaceScope, current: Obl
 
 // Amendment of an open obligation (open -> open). wallet_id and asset_id never change. The revision kind
 // names what happened: only the category (category_change), only a lower outstanding (partial_payment),
-// otherwise amend. Any manual change marks the row edited since its last import (§12).
+// otherwise amend. Any manual change marks the row edited since its last import.
 export async function amendObligation(db: D1Database, scope: WorkspaceScope, id: string, body: Row, requestId: string, nowMs: number) {
   onlyKeys(body, ['expected_revision', ...EDITABLE])
   const expected = expectedRevision(body)
@@ -180,7 +180,7 @@ export async function transitionObligation(db: D1Database, scope: WorkspaceScope
   return writeRevision(db, scope, current, expected, next, kind, reason, from, requestId, nowMs)
 }
 
-// ---- Reserves (F6) ----------------------------------------------------------------------------------
+// ---- Reserves -------------------------------------------------------------------------------------
 // One active reserve per wallet and asset. An unset reserve is unknown, never zero; '0' is a valid value.
 // Every change supersedes the active row and adds a new revision, so a replay can find the old value.
 export async function setReserve(db: D1Database, scope: WorkspaceScope, walletId: string, assetRef: string, body: Row, requestId: string, nowMs: number) {
@@ -220,11 +220,11 @@ export async function listReserves(db: D1Database, scope: WorkspaceScope) {
   }))}
 }
 
-// ---- Imports (F5, §12) ------------------------------------------------------------------------------
+// ---- Imports -------------------------------------------------------------------------------------
 // The body is either the canonical JSON import document, or a CSV envelope
 // {"format":"csv","namespace":…,"chain_id":46630,"content":"<csv text>"}. content_sha256 is the hash of the
 // JSON body as sent, or of "csv", the namespace, the chain ID and the CSV text, so the same CSV under another
-// namespace is a different import. Only normalized rows are stored, never the file (§18).
+// namespace is a different import. Only normalized rows are stored, never the file.
 export async function previewImport(db: D1Database, scope: WorkspaceScope, text: string, requestId: string, nowMs: number) {
   let doc: unknown
   try { doc = JSON.parse(text) } catch { throw new HttpError(422, 'import_invalid', 'file') }
@@ -248,7 +248,7 @@ export async function previewImport(db: D1Database, scope: WorkspaceScope, text:
       .bind(scope.workspaceId, file.namespace),
     db.prepare('SELECT id, address FROM wallets WHERE workspace_id = ?').bind(scope.workspaceId)])
   if (!ws.length) throw new HttpError(404, 'not_found')
-  // Idempotent replay: the same content as an applied batch writes nothing (§12).
+  // Idempotent replay: the same content as an applied batch writes nothing.
   if (applied.length) throw conflict('already_applied', 'content_sha256')
   const diff = diffImport({namespace: file.namespace, rows: file.rows, register: register.map(r => toRegisterRow(r as unknown as ObligationRow)),
     wallets: Object.fromEntries(wallets.map(w => [w.address as string, w.id as string]))})
@@ -335,7 +335,7 @@ function checkResolution(row: Row, res: Resolution, register: ObligationRow | un
   }
 }
 
-// Atomic apply (§12). The whole write is one D1 batch with a fixed number of statements, whatever the row
+// Atomic apply. The whole write is one D1 batch with a fixed number of statements, whatever the row
 // count: rows travel as one JSON parameter and are expanded with json_each, inside the 100-parameter and
 // 100 KB statement limits. The guard refuses the batch unless the ledger is still at base_ledger_version,
 // the preview is still open and no batch with the same content has been applied.
@@ -457,7 +457,7 @@ export async function applyImport(db: D1Database, scope: WorkspaceScope, id: str
   return getImport(db, scope, id, nowMs)
 }
 
-// ---- Assessment, schedule, coverage (F8, §11, §12) ------------------------------------------------
+// ---- Assessment, schedule, coverage -------------------------------------------------------------
 // Pending conflicts for one wallet: unresolved conflict rows of open previews that name the wallet, either
 // as the file's wallet or as the register row's wallet. Unknown is never counted as zero: the count is required.
 const pendingConflictsSql = (walletFilter: boolean) => `SELECT count(*) AS n FROM import_rows r JOIN import_batches b
@@ -492,7 +492,7 @@ const toObservation = (o: Row | null, walletId: string, assetId: string): Observ
   id: o.id as string, walletId, assetId, status: o.status as Observation['status'], amount: o.amount as string | null,
   blockTime: o.block_time as string | null, errorCode: o.error_code as Observation['errorCode']}
 
-// Runs the pure assessment and shapes the response of §11 on the newest stored observation. The route refreshes
+// Runs the pure assessment and shapes the assessment response on the newest stored observation. The route refreshes
 // it first when it is over 60 s old (src/app/observe.ts). When the newest observation is not a good reading, the
 // previous good one appears only as `last_known`, with its age: historical context that never feeds the arithmetic.
 function assessmentBody(inputs: Inputs, walletId: string, assetId: string, asOf: string, proposal: string | null, conflicts: number,
@@ -506,14 +506,14 @@ function assessmentBody(inputs: Inputs, walletId: string, assetId: string, asOf:
   return {as_of, chain_id, wallet_id, address: inputs.wallet.address as string, ownership: 'unverified' as const, ...rest,
     observation: a.observation && o ? {id: o.id, block_number: o.block_number, block_hash: o.block_hash, block_time: o.block_time,
       observed_at: o.observed_at, finality: o.finality, source: o.source_id} : null,
-    // Context only. The arithmetic above never uses it (§10).
+    // Context only. The arithmetic above never uses it.
     last_known: last ? {observation_id: last.id, balance: last.amount, block_number: last.block_number, block_time: last.block_time,
       finality: last.finality, age_seconds: (Date.parse(asOf) - Date.parse(last.block_time as string)) / 1000} : null,
     latest_observation: o && o.status !== 'ok' ? {id: o.id, status: o.status, error_code: o.error_code, observed_at: o.observed_at} : null}
 }
 
 // A proposal in base units, or null. Callers run this before any chain refresh, so a request that is bound to be
-// 400 never reads the chain (D29); assess() runs it again on the same input.
+// 400 never reads the chain, so bad input never spends an RPC call; assess() runs it again on the same input.
 export const proposalOf = (raw: string | null) => raw === null ? null : String(parseAtomic(raw, 'amount', 'proposal'))
 
 export async function assess(db: D1Database, receiptKeys: string | undefined, scope: WorkspaceScope, walletId: string, assetRef: string,
@@ -592,7 +592,7 @@ export const coverageLatestSql = (filtered: boolean) => `SELECT o.wallet_id, o.a
     (SELECT id FROM observations WHERE workspace_id = w.workspace_id AND wallet_id = w.id AND asset_id = a.asset_id ORDER BY observed_at DESC, id DESC LIMIT 1)
   WHERE w.workspace_id = ? AND w.archived_at IS NULL${filtered ? ' AND w.id IN (SELECT value FROM json_each(?))' : ''}`
 
-// ---- Replay (§11) -----------------------------------------------------------------------------------
+// ---- Replay -----------------------------------------------------------------------------------
 // Order: signature, then the caller's current permission for that workspace and wallet, then recompute with
 // the original as_of and the original inputs, read back from revision history. Missing history is 410
 // replay_expired, never a substitute. Later changes go in changes_since, never into the replayed figures.

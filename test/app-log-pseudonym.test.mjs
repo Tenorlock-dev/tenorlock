@@ -1,4 +1,4 @@
-// D33: workspace and agent IDs in operational logs are keyed pseudonyms (HMAC-SHA-256 under LOG_PSEUDONYM_KEY).
+// Workspace and agent IDs in the app's own log lines are keyed pseudonyms (HMAC-SHA-256 under LOG_PSEUDONYM_KEY).
 // Internal IDs stay in the ledger's audit records. Synthetic data only.
 import test from 'node:test'
 import assert from 'node:assert/strict'

@@ -1,4 +1,4 @@
-// The agent interface (MVP-PLAN §11, P7): six read-only tools. Each one is a thin view over one service call,
+// The agent interface (P7): six read-only tools. Each one is a thin view over one service call,
 // and the agent REST mirror and MCP both call the functions below, so nothing else computes. An agent sees only
 // the wallets it is granted: a wallet of another workspace is 404, an ungranted one in this workspace is 403.
 import type { WorkspaceScope } from './scope.ts'
@@ -16,7 +16,7 @@ export type AgentCtx = {
   scope: WorkspaceScope
   wallets: ReadonlySet<string>           // the agent's wallet grants
   nowMs: number
-  refresh: (walletId: string) => Promise<unknown>   // the same 60 s minimum-age refresh as the operator's assess (§10)
+  refresh: (walletId: string) => Promise<unknown>   // the same 60 s minimum-age refresh as the operator's assess
 }
 type Args = Record<string, string | undefined>
 type Param = { name: string, required: boolean, description: string }
@@ -97,7 +97,7 @@ async function assessment(c: AgentCtx, args: Args, proposal: string | null) {
   const walletId = await access(c, args.wallet_id)
   const a = asset(args.asset_id)
   if (proposal !== null && proposal === '') throw new HttpError(400, 'invalid_request', 'proposal')
-  register.proposalOf(proposal)   // a bad proposal is 400 before any chain read (D29)
+  register.proposalOf(proposal)   // a bad proposal is 400 before any chain read, so bad input never spends an RPC call
   await c.refresh(walletId)
   return register.assess(c.db, c.receiptKeys, c.scope, walletId, a.assetId, proposal, c.nowMs)
 }

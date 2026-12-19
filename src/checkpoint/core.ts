@@ -1,4 +1,4 @@
-// The recovery checkpoint K (D32 item 2, D33). One row, outside the restore set of LEDGER and CONTROL:
+// The recovery checkpoint K. One row, outside the restore set of LEDGER and CONTROL:
 // - epoch: the authoritative recovery epoch. The Worker setting and both databases must match it.
 // - state: open or recovering.
 // - seq, head: the position and hash-chain head of CONTROL's narrowing chain (deletions, revocations,

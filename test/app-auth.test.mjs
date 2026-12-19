@@ -1,4 +1,4 @@
-// P4 application-level authorization tests (D17). Synthetic identities and workspaces only.
+// P4 application-level authorization tests. Synthetic identities and workspaces only.
 // Access JWTs are minted with a local test key pair and served from a fixture JWKS through an injected
 // fetch. These tests do not exercise real Cloudflare Access; that integration is a separate, later check.
 import test from 'node:test'
@@ -15,7 +15,7 @@ import { WORKSPACE_TABLES, reapplyDeletions } from '../src/app/store.ts'
 import { reinviteOperator } from '../src/app/recovery.ts'
 
 
-// ---- Owner scenarios (D17) ------------------------------------------------------------------------------
+// ---- Owner scenarios -------------------------------------------------------------------------------------
 
 test('1. operator A cannot read operator B obligations or wallets', async () => {
   const w = world()
@@ -164,7 +164,7 @@ test('8. a deleted workspace restored from an old backup stays inaccessible, the
   assert.deepEqual(changed, {workspaces: 1, agents: 0, service_identities: 0})
   for (const table of WORKSPACE_TABLES)
     assert.equal(w.env.LEDGER.raw.prepare(`SELECT count(*) n FROM ${table} WHERE workspace_id = ?`).get(a.workspace).n, 0, table)
-  // Bob is untouched. Alice stays blocked although still invited (D18 B), until she is re-invited explicitly.
+  // Bob is untouched. Alice stays blocked although still invited, until she is re-invited explicitly.
   assert.equal((await w.as(BOB, 'GET', `/api/v1/obligations/${b.obligation}`)).status, 200)
   assert.deepEqual((await w.as(ALICE, 'GET', '/api/v1/me')).body, {error: 'unauthenticated'})
   await reinviteOperator(w.env.CONTROL, ALICE.sub, w.now)
@@ -243,7 +243,7 @@ test('11. logs carry only the allowed fields, never addresses, amounts, labels, 
       assert.ok(!JSON.stringify(db.prepare(`SELECT * FROM "${name}"`).all()).includes(token.slice(41)), name)   // the whole 43-character secret (it can itself contain '_')
 })
 
-// ---- §9 negative tests on the Access assertion --------------------------------------------------------
+// ---- Negative tests on the Access assertion ---------------------------------------------------------
 
 test('Access assertions: every malformed, forged or mis-scoped JWT is refused', async () => {
   const w = world()
@@ -450,7 +450,7 @@ test('sensitive values in the query string never reach the log', async () => {
   }
 })
 
-// P7: the Vue dashboard (D27) replaced the P4 shell. It is served as static assets with the headers in
+// P7: the Vue dashboard replaced the P4 shell. It is served as static assets with the headers in
 // app/public/_headers, and the Worker no longer answers `/`. The checks below need no build and no dependency.
 test('dashboard: static assets carry a strict CSP, and the Worker serves no page itself', async () => {
   const w = world()
@@ -459,7 +459,7 @@ test('dashboard: static assets carry a strict CSP, and the Worker serves no page
   const headers = readFileSync(new URL('../app/public/_headers', import.meta.url), 'utf8')
   const csp = /Content-Security-Policy: (.+)/.exec(headers)[1]
   assert.match(csp, /^default-src 'none'; script-src 'self'; style-src 'self';/)
-  assert.ok(!/unsafe-inline|unsafe-eval/.test(csp), 'no inline script or style is allowed any more (D18 residual closed)')
+  assert.ok(!/unsafe-inline|unsafe-eval/.test(csp), 'no inline script or style is allowed any more')
   for (const h of ['X-Frame-Options: DENY', 'X-Content-Type-Options: nosniff', 'Referrer-Policy: no-referrer', 'X-Robots-Tag: noindex, nofollow', 'Cache-Control: no-store'])
     assert.ok(headers.includes(h), h)
   const config = readFileSync(new URL('../wrangler.app.jsonc', import.meta.url), 'utf8')
@@ -476,7 +476,7 @@ test('dashboard source never sets HTML from data and never stores secrets in the
   }
 })
 
-// ---- Fixes from the independent security review (D18) ---------------------------------------------------
+// ---- Fixes from an independent security review ----------------------------------------------------------
 
 test('review: the Bearer scheme is case-insensitive, the token is not', async () => {
   const w = world()

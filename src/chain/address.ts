@@ -1,4 +1,4 @@
-// EVM address checks (D15, MVP-PLAN §16 P6). The address is kept exactly as written and compared in lower case.
+// EVM address checks (P6). The address is kept exactly as written and compared in lower case.
 //
 // The rule written in P6 for letter case:
 // - Mixed case is an EIP-55 checksum and must match it exactly. A mismatch is a typo or a tampered address.

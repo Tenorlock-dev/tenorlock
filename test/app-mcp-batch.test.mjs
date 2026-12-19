@@ -1,4 +1,4 @@
-// D32 item 3: private /mcp takes one JSON-RPC message per HTTP POST. A top-level array is refused with 400
+// Private /mcp takes one JSON-RPC message per HTTP POST. A top-level array is refused with 400
 // batch_not_supported after the Origin check, both rate limits, authentication, the grant lookup and the body
 // limit, and before the MCP SDK: no tool runs, nothing refreshes, no RPC request leaves and nothing is written.
 // The refusals need no SDK (the SDK is never loaded for them); the single-message checks do, and are skipped

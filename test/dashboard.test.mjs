@@ -1,5 +1,5 @@
-// P7 dashboard logic (D27): the API client, exact amounts, the explanation model (journey step 6), receipt
-// comparison (step 10) and import resolutions. Plain TypeScript with no Vue import, so no dependency is needed.
+// P7 dashboard logic: the API client, exact amounts, the explanation model, receipt
+// comparison and import resolutions. Plain TypeScript with no Vue import, so no dependency is needed.
 // The explanation runs on real assessment bodies from the app, not hand-written ones.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -46,7 +46,7 @@ test('D2. amounts are exact both ways, and bad input is explained, never rounded
   assert.equal(show(null, 'USDG'), 'Unknown', 'missing is never zero')
 })
 
-test('D3. the explanation shows every deduction, the reserve, the result and every assumption (step 6)', async () => {
+test('D3. the explanation shows every deduction, the reserve, the result and every assumption', async () => {
   const {w, a} = await agentWorld()
   const r = await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${a.wallet}&asset=USDG&proposal=${usdg(800)}`)
   assert.equal(r.status, 200)
@@ -81,7 +81,7 @@ test('D4. an unavailable result says why and shows Unknown, never a computed fig
   assert.match(m.facts.find(f => f.term === 'Reliability').detail, /No reserve is set/)
 })
 
-test('D5. replay comparison: the operator\'s replay of a receipt matches field by field (step 10)', async () => {
+test('D5. replay comparison: the operator\'s replay of a receipt matches field by field', async () => {
   const {w, a} = await agentWorld()
   const original = (await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${a.wallet}&asset=USDG&proposal=${usdg(1)}`)).body
   const replay = await w.as(ALICE, 'POST', '/api/v1/assess/replay', {receipt: original.replay_receipt})

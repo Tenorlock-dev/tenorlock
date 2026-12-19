@@ -1,4 +1,4 @@
-// Observation query optimization (D30): the index-friendly queries return exactly what the earlier forms
+// Observation query optimization: the index-friendly queries return exactly what the earlier forms
 // returned, on named cases and on seeded random histories. The earlier SQL is kept here, verbatim, as the
 // reference. Dependency-free: node:sqlite through scripts/d1.mjs, with every ledger migration applied.
 import { test } from 'node:test'

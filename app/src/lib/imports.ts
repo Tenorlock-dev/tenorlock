@@ -1,5 +1,5 @@
 // Import preview helpers (P7): the request body for a file, and the resolutions for apply. Every conflict row
-// needs exactly one decision before apply is offered (CONTRACT P5); nothing is decided by default.
+// needs exactly one decision before apply is offered (the P5 import contract); nothing is decided by default.
 export const CHAIN_ID = 46630
 type Row = Record<string, any>
 

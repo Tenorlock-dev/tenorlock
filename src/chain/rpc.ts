@@ -1,5 +1,5 @@
-// A minimal JSON-RPC 2.0 batch client for read-only calls (MVP-PLAN §7, §10). It replaces viem: the reader
-// needs six methods, and a hand-written client keeps the module dependency-free and small (D20).
+// A minimal JSON-RPC 2.0 batch client for read-only calls. It replaces viem: the reader
+// needs six methods, and a hand-written client keeps the module dependency-free and small.
 //
 // - One POST per batch. A batch is one subrequest.
 // - Timeout of 3 s per attempt. At most 2 retries with jitter, only after a timeout, a network error or a 5xx.
@@ -37,7 +37,7 @@ export class RpcBudgetError extends Error {
   constructor(reason: string) { super(`rpc_budget: ${reason}`); this.reason = reason }
 }
 export const RATE_LIMIT_CODES = new Set([-32005, -32090, 429])
-export const DEFAULT_TIMEOUT_MS = 3000   // per attempt (MVP-PLAN §10)
+export const DEFAULT_TIMEOUT_MS = 3000   // per attempt
 export const DEFAULT_RETRIES = 2
 
 export async function rpcBatch(t: Transport, calls: RpcCall[]): Promise<RpcAnswer[]> {

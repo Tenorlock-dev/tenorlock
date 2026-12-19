@@ -1,4 +1,4 @@
-// The P8 deploy lint (D32 item 1). It reads one rendered Wrangler config and refuses anything a gate does not
+// The P8 deploy lint. It reads one rendered Wrangler config and refuses anything a gate does not
 // allow, before any upload. Local only: it reads files, never the network or the account. Messages name config
 // keys, never their values, so its output can go into evidence as it is.
 //
@@ -6,7 +6,7 @@
 //
 // Kinds (deploy/staging.template.jsonc): c0 and c0-routed are the restricted fallback; n is the first build
 // that can reach data, chain reads off; n-rpc adds the public testnet RPC and is allowed in G2b only; checkpoint is
-// the separate tenorlock-checkpoint Worker (D33), whose Durable Object N binds to.
+// the separate tenorlock-checkpoint Worker, whose Durable Object N binds to.
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { PUBLIC_TESTNET_RPC } from '../src/chain/reader.ts'
@@ -36,15 +36,15 @@ const TEAM_ISSUER = /^https:\/\/([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)\.cloudflare
 const DATA_BINDINGS = ['d1_databases', 'kv_namespaces', 'r2_buckets', 'durable_objects', 'services', 'queues', 'ratelimits', 'vectorize',
   'hyperdrive', 'analytics_engine_datasets', 'ai', 'browser', 'workflows', 'mtls_certificates', 'send_email', 'dispatch_namespaces',
   'secrets_store_secrets', 'images', 'version_metadata', 'tail_consumers', 'pipelines', 'unsafe']
-const FORBIDDEN_VARS = ['INVITED_OPERATORS', 'RECEIPT_KEYS', 'LOG_PSEUDONYM_KEY']   // Worker secrets (D32 item 4, D33), never plain variables
-// The app reaches the checkpoint only through its AppGate entrypoint (D35); only the checkpoint binds its class.
+const FORBIDDEN_VARS = ['INVITED_OPERATORS', 'RECEIPT_KEYS', 'LOG_PSEUDONYM_KEY']   // Worker secrets, never plain variables: a variable is visible in the dashboard and the config
+// The app reaches the checkpoint only through its AppGate entrypoint, which has no administrative method; only the checkpoint binds its class.
 const APP_GATE_BINDING = {binding: 'CHECKPOINT', service: 'tenorlock-checkpoint', entrypoint: 'AppGate'}
 const SELF_BINDING = {name: 'K', class_name: 'Checkpoint'}
 // The checkpoint class must never restore itself (point-in-time recovery is reachable only from its own code), and
 // the Worker makes no outbound request of any kind.
 const CHECKPOINT_FORBIDDEN = /RestoreBookmark|getBookmarkForTime|getCurrentBookmark|\bfetch\s*\(\s*[^)\s]|\bconnect\s*\(|WebSocket|deleteAll|\benv\.(?!K\b)/
 
-// The public website's resources (D10) and the coming-soon page, read from their tracked configs: a staging config
+// The public website's resources and the coming-soon page, read from their tracked configs: a staging config
 // may never bind one of their D1 databases or take one of their hostnames. Read from this repository unless a test
 // passes another base. Fail closed: each file must exist, parse and hold what it is known to hold (wrangler.jsonc:
 // the dev and main environments, each with one real D1 ID; coming-soon/wrangler.jsonc: at least one custom
@@ -75,7 +75,7 @@ export function publicResources(base = ROOT) {
 // www, app and mcp names (the planned production names, procedure section 15).
 export const forbiddenHosts = pub => new Set([...pub.hosts].flatMap(h => [h, `www.${h}`, `app.${h}`, `mcp.${h}`]))
 
-// The approved staging mapping (owner decision, kept outside Git; scripts/staging-approved.mjs loads it). It is
+// The approved staging mapping (approved by the owner and kept outside Git; scripts/staging-approved.mjs loads it). It is
 // the independent record a rendered config is checked against: the expected hostname and database IDs never come
 // from the config being checked. Database IDs are null until each database is created and its ID captured from
 // the creation result.
@@ -124,7 +124,7 @@ export function lint(config, {kind, gate, root = ROOT, approved, publicBase = RO
   no(config.triggers?.crons?.length > 0, 'triggers.crons: no schedules in P8')
   no(/\{\{[A-Z_]+\}\}/.test(text), 'an unfilled {{PLACEHOLDER}} remains')
   const obs = config.observability ?? {}
-  no(obs.logs?.invocation_logs !== false, 'observability.logs.invocation_logs must be false (D32 item 5)')
+  no(obs.logs?.invocation_logs !== false, 'observability.logs.invocation_logs must be false')
   no(obs.redact_query_string !== true, 'observability.redact_query_string must be true')
   no(obs.traces?.enabled !== false, 'observability.traces.enabled must be false')
   no(obs.issues?.enabled !== false, 'observability.issues.enabled must be false')
@@ -174,10 +174,10 @@ export function lint(config, {kind, gate, root = ROOT, approved, publicBase = RO
     no(config.exports !== undefined, 'checkpoint: declare the class by its v1 migration only')
     const code = (src('src/checkpoint/worker.ts') + src('src/checkpoint/core.ts')).replace(/\/\/.*$/gm, '')
     no(!code.includes('class Checkpoint extends DurableObject'), 'checkpoint: this tree has no Checkpoint class')
-    // The app's entrypoint must have no administrative method (D35 item 5).
+    // The app's entrypoint must have no administrative method: recovery steps belong to RecoveryAdmin only.
     const gateBody = code.slice(code.indexOf('export class AppGate '), code.indexOf('\n}', code.indexOf('export class AppGate ')))
     no(!code.includes('export class AppGate extends WorkerEntrypoint') || !code.includes('export class RecoveryAdmin extends WorkerEntrypoint'),
-      'checkpoint: this tree has no AppGate and RecoveryAdmin entrypoints (pre-D35 build)')
+      'checkpoint: this tree has no AppGate and RecoveryAdmin entrypoints (built before the entrypoint split)')
     no(/^\s+(transitions|recreate|resolve|suspend|reopen)\(/m.test(gateBody), 'checkpoint: the AppGate entrypoint exposes an administrative method')
     no(CHECKPOINT_FORBIDDEN.test(code), 'checkpoint: the class may not restore itself, read env or make outbound requests')
     return problems
@@ -238,11 +238,11 @@ export function lint(config, {kind, gate, root = ROOT, approved, publicBase = RO
   }
   // Never the pre-ceiling build (12435b7) or anything without the RPC ceiling: the source must reserve before dispatch.
   no(!existsSync(join(root, 'migrations-ledger/0007_rpc_budget.sql')), `${kind}: migration 0007 (RPC ceiling) is missing from this tree`)
-  no(!/reserveRpc\(/.test(src('src/app/app.ts')) || !/t\.reserve\(\)/.test(src('src/chain/rpc.ts')), `${kind}: this tree does not reserve RPC attempts before dispatch (pre-D30 build)`)
-  no(!/batch_not_supported/.test(src('src/app/app.ts')), `${kind}: this tree accepts JSON-RPC arrays on /mcp (pre-D32 build)`)
+  no(!/reserveRpc\(/.test(src('src/app/app.ts')) || !/t\.reserve\(\)/.test(src('src/chain/rpc.ts')), `${kind}: this tree does not reserve RPC attempts before dispatch (built before the RPC ceiling)`)
+  no(!/batch_not_supported/.test(src('src/app/app.ts')), `${kind}: this tree accepts JSON-RPC arrays on /mcp (built before the single-message rule)`)
   no(!existsSync(join(root, 'migrations-control/0005_narrowing_chain.sql')) || !/await gate\(/.test(src('src/app/auth.ts')) || !/narrow\(/.test(src('src/app/store.ts')),
-    `${kind}: this tree does not check the recovery checkpoint (pre-D33 build)`)
-  no(!/pseudonymLine\(/.test(src('src/app/app.ts')), `${kind}: this tree logs raw workspace and agent IDs (pre-D33 build)`)
+    `${kind}: this tree does not check the recovery checkpoint (built before the checkpoint)`)
+  no(!/pseudonymLine\(/.test(src('src/app/app.ts')), `${kind}: this tree logs raw workspace and agent IDs (built before log pseudonyms)`)
   return problems
 }
 

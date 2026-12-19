@@ -1,4 +1,4 @@
-// P3 domain engine (MVP-PLAN §16 P3). Pure functions only: no Worker, no database, no npm packages.
+// P3 domain engine. Pure functions only: no Worker, no database, no npm packages.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -298,7 +298,7 @@ test('the same inputs always give the same output', () => {
   assert.throws(() => assessWallet(brief({asOf: 'now'})))
 })
 
-// --- Presentation (D9 finding, kept for 6 and 18 decimals) ------------------------------------------
+// --- Presentation (kept for 6 and 18 decimals) --------------------------------------------------------
 test('presentation: exact human figures and a summary for USDG (6 decimals)', () => {
   const p = presentAssessment(assessWallet(brief()))
   assert.deepEqual(p.display, {unit: 'USDG', balance: '1000', obligations: '700', reserve: '150', available: '150',
@@ -369,7 +369,7 @@ test('core stays pure: no I/O, clock or platform APIs', async () => {
   }
 })
 
-// --- Review fixes and owner amendments (D15) ---------------------------------------------------------
+// --- Review fixes and owner amendments --------------------------------------------------------------
 test('clock skew: up to 5 s ahead is accepted with a warning, further ahead is never fresh', () => {
   assert.deepEqual(freshnessOf(AS_OF, at(-5)), {freshness: 'current', ageSeconds: -5, clockSkew: true})
   assert.deepEqual(freshnessOf(AS_OF, at(-6)), {freshness: 'future', ageSeconds: -6, clockSkew: false})

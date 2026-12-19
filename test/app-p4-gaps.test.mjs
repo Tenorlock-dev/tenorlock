@@ -1,5 +1,5 @@
-// Regression tests for the P4 mutation survivors judged to be real gaps (D30 mutation rerun,
-// docs/evidence/P4-RESIDUALS.md). Each test names the mutation it kills. All pass on the code as it was:
+// Regression tests for the P4 mutation survivors judged to be real gaps (found by a
+// mutation testing rerun). Each test names the mutation it kills. All pass on the code as it was:
 // they pin existing behaviour, they do not change it.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -141,7 +141,7 @@ test('M18: a ledger-current recovery copies grant versions, so an agent whose gr
   const before = backupTo(w.env.CONTROL, dir, 'control')
   assert.equal((await w.as(ALICE, 'PUT', `/api/v1/agents/${agent.id}/grants`, {grants: full(a.wallet)})).status, 200)
   w.env.CONTROL = d1(before)
-  // D33: the checkpoint sees CONTROL behind it, so everything is suspended (503), not only this agent (401).
+  // The checkpoint sees CONTROL behind it, so everything is suspended (503), not only this agent (401).
   assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 503, 'refused before recovery')
   await recover(w, '2', true)   // the ledger still holds the change (its chain position equals the checkpoint's)
   assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 200)
@@ -168,7 +168,7 @@ test('D04: a deletion whose purge failed is still finished after a control resto
   await setup(w, BOB, 'svc-b.access')
   const controlBefore = backupTo(w.env.CONTROL, dir, 'control')
   const batch = w.env.LEDGER.batch.bind(w.env.LEDGER)
-  let n = 0   // the deletion's second ledger batch is the purge (the first marks the workspace 'deleting', D33)
+  let n = 0   // the deletion's second ledger batch is the purge (the first marks the workspace 'deleting')
   w.env.LEDGER.batch = async statements => { if (n++ === 1) throw new Error('purge interrupted'); return batch(statements) }
   assert.notEqual((await w.as(ALICE, 'POST', '/api/v1/workspace/delete', {workspace_id: a.workspace})).status, 200)
   w.env.CONTROL = d1(controlBefore)

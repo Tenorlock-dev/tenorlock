@@ -1,5 +1,5 @@
 // The recovery checkpoint for the offline tests: the real CheckpointCore (src/checkpoint/core.ts) on node:sqlite,
-// behind two surfaces shaped like the Worker's entrypoints (D35): `gate`, the app's AppGate binding, with exactly
+// behind two surfaces shaped like the Worker's entrypoints: `gate`, the app's AppGate binding, with exactly
 // APP_METHODS, and `admin`, the recovery Worker's RecoveryAdmin binding, with exactly ADMIN_METHODS. Results are structured-cloned
 // as Durable Object RPC would. `faults` makes the whole object unreachable, or single methods fail. Not a test file.
 import { DatabaseSync } from 'node:sqlite'

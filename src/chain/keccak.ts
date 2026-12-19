@@ -1,5 +1,5 @@
 // Keccak-256 as Ethereum uses it (the original Keccak padding 0x01, not SHA-3's 0x06). WebCrypto has no
-// Keccak, and the chain module stays dependency-free (D20), so this is a small reference implementation on
+// Keccak, and the chain module stays dependency-free, so this is a small reference implementation on
 // 64-bit lanes held as BigInt. It hashes short inputs only (addresses, 40 bytes), where speed does not matter.
 // Checked against published vectors in test/chain.test.mjs.
 const RC = [0x0000000000000001n, 0x0000000000008082n, 0x800000000000808an, 0x8000000080008000n, 0x000000000000808bn,

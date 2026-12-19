@@ -1,5 +1,5 @@
 // Milestone 2: the demo MCP server over Streamable HTTP at /mcp. Stateless: a fresh server per request,
-// no session and no Durable Object (MVP-PLAN §7). Tool logic lives in demo-tools.ts, which has no SDK import.
+// no session and no Durable Object. Tool logic lives in demo-tools.ts, which has no SDK import.
 import { McpServer } from '@modelcontextprotocol/server'
 import { createMcpHandler } from 'agents/mcp/server'
 import { z } from 'zod'

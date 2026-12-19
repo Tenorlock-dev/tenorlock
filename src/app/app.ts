@@ -1,4 +1,4 @@
-// The private TENORLOCK app Worker (MVP-PLAN §6, §9; CONTRACT v0.2). P4 scope: authentication, workspace
+// The private TENORLOCK app Worker (HTTP contract v0.2). P4 scope: authentication, workspace
 // isolation, agent credentials and grants, export and deletion, audit, log redaction and limits.
 // A small table router instead of Hono, so this file has no dependency and runs in the offline tests.
 import { authenticateAgent, authenticateOperator, rateLimit, accessConfig, type AppEnv, type Deps } from './auth.ts'
@@ -39,7 +39,7 @@ function chainFor(c: Ctx): observe.Chain | null {
   let requests = 0
   const make = (reserve?: () => Promise<void>) => new RpcChainReader({url: endpoint.url, fetch: c.deps.chainFetch ?? c.deps.fetch, sleep: c.deps.sleep,
     random: c.deps.random, onRequest: () => { requests++ }, reserve}, endpoint.sourceId)
-  // The public endpoint is reachable only through the RPC ceiling (D30): every attempt reserved for that address.
+  // The public endpoint is reachable only through the RPC ceiling: every attempt reserved for that address.
   // The bare reader refuses everything, so no path can reach the public endpoint without a reservation.
   if (endpoint.sourceId === 'public_rpc')
     return {reader: make(async () => { throw new RpcBudgetError('no_subject') }), cache: c.deps.cache ?? null, requests: () => requests,
@@ -88,7 +88,7 @@ const ROUTES: Route[] = [
     const wallet = oneParam(c.url, 'wallet', true)!, asset = oneParam(c.url, 'asset', true)!, proposal = oneParam(c.url, 'proposal', false)
     findAsset(asset)   // a bad asset or proposal is 400 before any chain read
     register.proposalOf(proposal)
-    await refreshFor(c, wallet)   // a refresh when the newest observation is over 60 s old (§10)
+    await refreshFor(c, wallet)   // a refresh when the newest observation is over 60 s old
     return register.assess(c.env.LEDGER, c.env.RECEIPT_KEYS, c.scope, wallet, asset, proposal, c.deps.now())
   }),
   route('POST', '/api/v1/assess/replay', 'operator', async c => register.replay(c.env.LEDGER, c.env.RECEIPT_KEYS, c.scope, await readJson(c.request, MAX_LARGE_JSON), c.deps.now())),
@@ -102,7 +102,7 @@ const ROUTES: Route[] = [
   route('POST', '/api/v1/agents/{id}/revoke', 'operator', async c => { await readJson(c.request); return store.revokeAgent(c.env.LEDGER, c.env.CONTROL, guard(c.env), c.scope, c.params[0], c.requestId, c.deps.now()) }),
   route('GET', '/api/v1/export', 'operator', c => store.exportWorkspace(c.env.LEDGER, c.scope, c.deps.now())),
   route('POST', '/api/v1/workspace/delete', 'operator', async c => store.deleteWorkspace(c.env.LEDGER, c.env.CONTROL, guard(c.env), c.scope, await readJson(c.request), c.deps.now())),
-  // The size limit applies while reading, before any parsing (§12). The preview is stored; apply is separate.
+  // The size limit applies while reading, before any parsing. The preview is stored; apply is separate.
   created('POST', '/api/v1/imports', async c => register.previewImport(c.env.LEDGER, c.scope, await readBody(c.request, MAX_IMPORT_BYTES), c.requestId, c.deps.now())),
   // The agent REST mirror of the six MCP tools (P7): GET only, each calling the same function as MCP.
   ...Object.values(TOOLS).map(tool => route('GET', tool.path, 'agent', c => tool.run(agentCtx(c), restArgs(tool, c.url)), tool.name))
@@ -139,7 +139,7 @@ async function mcpRequest(request: Request, env: AppEnv, deps: Deps, entry: LogE
   entry.route = `${request.method} /mcp`
   if (request.method !== 'POST') throw new HttpError(405, 'method_not_allowed')
   // An MCP client is not a browser, and browsers send Origin on every POST, so any Origin is refused here, before
-  // the rate limiter, authentication or the SDK (D29; the MCP transport spec requires Origin validation). Leaving
+  // the rate limiter, authentication or the SDK (the MCP transport spec requires Origin validation). Leaving
   // out CORS headers would not do this: a cross-site "simple" request still reaches the server.
   if (request.headers.has('origin')) throw new HttpError(403, 'csrf_rejected')
   accessConfig(env)
@@ -151,7 +151,7 @@ async function mcpRequest(request: Request, env: AppEnv, deps: Deps, entry: LogE
   const grants = await store.agentGrants(env.LEDGER, scope, scope.agentId!)
   if (!grants.tools.size) throw new HttpError(403, 'forbidden_scope')
   const body = await readBody(request, MAX_MCP_BYTES)
-  // One JSON-RPC message per POST (D32; the MCP 2025-11-25 transport says the body MUST be a single request,
+  // One JSON-RPC message per POST (the MCP 2025-11-25 transport says the body MUST be a single request,
   // notification or response). A top-level array, well-formed or not, is refused here, before the SDK sees it, so
   // no tool runs, nothing refreshes and nothing is written. The check is on the first non-whitespace byte only.
   if (JSON_ARRAY.test(body)) throw new HttpError(400, 'batch_not_supported')
@@ -209,7 +209,7 @@ export async function handle(request: Request, env: AppEnv, deps: Deps, log: Log
   return response
 }
 
-// The Cache API holds public chain reads for 30 s, keyed by chain and address (§10). Best effort: a failure is a miss.
+// The Cache API holds public chain reads for 30 s, keyed by chain and address. Best effort: a failure is a miss.
 const workerCache: observe.ReadCache = {
   async get(key) {
     const hit = await caches.default.match(new Request('https://chain-cache.invalid/' + key))
@@ -221,7 +221,7 @@ const workerCache: observe.ReadCache = {
   }
 }
 
-// Daily asset verification (§10), for a cron trigger. No trigger is configured yet: adding one is part of P8.
+// Daily asset verification, for a cron trigger. No trigger is configured yet: adding one is part of P8.
 // It never promotes an asset; promotion is an owner step after the gated live check (P6B).
 export async function scheduledVerification(env: AppEnv, deps: Deps, log: Logger = console.log) {
   const endpoint = rpcEndpoint(env.CHAIN_RPC_URL)

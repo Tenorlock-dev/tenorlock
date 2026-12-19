@@ -1,4 +1,4 @@
-// What each caller of the checkpoint may do (D35 item 5). Pure: shared by the Worker, the app, the tests and the
+// What each caller of the checkpoint may do. Pure: shared by the Worker, the app, the tests and the
 // deploy lint. The app's service binding reaches the AppGate entrypoint only, which has exactly APP_METHODS: it
 // can read K, create it on first use, and announce, confirm or withdraw its own narrowing change. Everything that
 // can suspend, recreate, resolve or reopen K is on RecoveryAdmin, which the app never binds.

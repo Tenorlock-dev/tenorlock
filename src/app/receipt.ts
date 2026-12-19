@@ -1,9 +1,9 @@
-// Replay receipts (MVP-PLAN §11, D8). v1.<kid>.<base64url payload>.<base64url HMAC-SHA-256>, signed
+// Replay receipts. v1.<kid>.<base64url payload>.<base64url HMAC-SHA-256>, signed
 // under a Worker secret with a key ID so keys can rotate. A receipt travels only in bodies, never in URLs
 // or logs. It names its inputs; it does not carry their values.
 import { HttpError, base64url, fromBase64url } from './util.ts'
 
-export const RULES_VERSION = 'p6.1'   // p6.1 adds `last` (the last_known observation, D20)
+export const RULES_VERSION = 'p6.1'   // p6.1 adds `last` (the last_known observation)
 // A receipt names every obligation of its wallet and asset (about 60 characters each once encoded), so it
 // grows with the register. 120,000 characters covers about 2,000 obligations and fits the 128 KiB replay body.
 export const MAX_RECEIPT_CHARS = 120_000

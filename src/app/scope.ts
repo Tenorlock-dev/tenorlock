@@ -1,4 +1,4 @@
-// WorkspaceScope (MVP-PLAN §7): every ledger query takes one, and only the auth layer creates them.
+// WorkspaceScope: every ledger query takes one, and only the auth layer creates them.
 // The brand is a module-private symbol, so code outside this file cannot build a scope by hand.
 declare const brand: unique symbol
 export type WorkspaceScope = {

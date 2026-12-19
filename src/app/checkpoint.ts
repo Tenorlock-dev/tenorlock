@@ -1,4 +1,4 @@
-// The app's side of the recovery checkpoint K (D32 item 2, D33, D35). K lives in the tenorlock-checkpoint Worker's
+// The app's side of the recovery checkpoint K. K lives in the tenorlock-checkpoint Worker's
 // Durable Object; the app reaches it only through the service binding CHECKPOINT to that Worker's AppGate
 // entrypoint, which cannot suspend, recreate, resolve or reopen K. This module:
 // - keeps CONTROL's narrowing chain (migration 0005): every deletion, revocation, operator block and
@@ -12,7 +12,7 @@ import { deletionStatements, logPosition, type Hashed } from './control.ts'
 import { HttpError, sha256Hex } from './util.ts'
 
 export { GENESIS }
-// What the app's service binding reaches: the AppGate entrypoint of tenorlock-checkpoint (D35). It has no method
+// What the app's service binding reaches: the AppGate entrypoint of tenorlock-checkpoint. It has no method
 // that can suspend, recreate, resolve or reopen K; those are on CheckpointAdmin, used only by the recovery steps.
 export type CheckpointGate = {
   read(): Promise<KState | null>

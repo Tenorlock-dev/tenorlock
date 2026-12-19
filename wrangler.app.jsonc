@@ -1,4 +1,4 @@
-// The private TENORLOCK app Worker (MVP-PLAN §6). LOCAL ONLY for now (decision D17): there is no remote
+// The private TENORLOCK app Worker. Local only: there is no remote
 // environment here on purpose, and the all-zero database IDs are placeholders, so nothing can be deployed
 // from this file. Creating the real D1 databases, the Access application and a staging deploy each need
 // the owner's explicit approval (P8). It is separate from wrangler.jsonc, which serves the public website.
@@ -9,17 +9,17 @@
   "compatibility_date": "2025-10-01",
   // The MCP handler (P7) imports node:async_hooks, as on the demo Worker.
   "compatibility_flags": ["nodejs_als"],
-  // The Vue dashboard (D27), built with `npm run build:app`. Static files hold no data; their headers are in
+  // The Vue dashboard, built with `npm run build:app`. Static files hold no data; their headers are in
   // app/public/_headers. Every /api/ request and /mcp run the Worker first, so they are always authenticated.
   "assets": {"directory": "./app/dist", "run_worker_first": ["/api/*", "/mcp"], "not_found_handling": "single-page-application"},
   "workers_dev": false,
   "preview_urls": false,
   "d1_databases": [
     {"binding": "LEDGER", "database_name": "tenorlock-ledger", "database_id": "00000000-0000-0000-0000-000000000001", "migrations_dir": "migrations-ledger"},
-    // Deletions and revocations, as hashes. Never restored together with the ledger (MVP-PLAN §18).
+    // Deletions and revocations, as hashes. Never restored together with the ledger.
     {"binding": "CONTROL", "database_name": "tenorlock-control", "database_id": "00000000-0000-0000-0000-000000000002", "migrations_dir": "migrations-control"}
   ],
-  // The recovery checkpoint (D33, D35): a service binding to the AppGate entrypoint of the separate
+  // The recovery checkpoint: a service binding to the AppGate entrypoint of the separate
   // tenorlock-checkpoint Worker (wrangler.checkpoint.jsonc), which can read K and announce, confirm or withdraw a
   // change, and cannot suspend, recreate, resolve or reopen it. This Worker holds no Durable Object binding and no
   // class migration, so it can still roll back to C0. Locally, run both in one session:
@@ -28,15 +28,16 @@
   // Approximate and per location (Cloudflare docs). Keys: "ip:<address>" before auth, "ws:<workspace>" after.
   "ratelimits": [{"name": "RATE_LIMIT", "namespace_id": "4601", "simple": {"limit": 60, "period": 60}}],
   // Empty on purpose: every request fails closed (503) until these are set. No auth bypass exists.
-  // CONTROL_EPOCH must equal the epoch in both databases (D18). Raising it suspends access for a recovery.
+  // CONTROL_EPOCH must equal the epoch in both databases. Raising it suspends access for a recovery.
   "vars": {"ACCESS_ISSUER": "", "ACCESS_AUD": "", "ACCESS_JWKS_URL": "", "APP_ORIGIN": "", "CONTROL_EPOCH": ""},
-  // Worker secrets (D32): never in this file, a command argument or a log. A deploy or version upload fails while
+  // Worker secrets: never in this file, a command argument or a log. A deploy or version upload fails while
   // either is missing; locally, scripts/p7-local.mjs writes synthetic values to an untracked file.
-  // LOG_PSEUDONYM_KEY (D33) keys the HMAC that turns workspace and agent IDs into log references.
+  // LOG_PSEUDONYM_KEY keys the HMAC that turns workspace and agent IDs into log references.
   "secrets": {"required": ["INVITED_OPERATORS", "RECEIPT_KEYS", "LOG_PSEUDONYM_KEY"]},
-  // D32 item 5: the app's own allow-listed log line is kept; Cloudflare's automatic invocation logs (URL, path,
-  // headers) stay off outside an explicitly approved window, query values are redacted whenever anything is
-  // logged, and traces and error grouping are off. scripts/deploy-lint.mjs refuses any other setting.
+  // The app's own allow-listed log line is kept; Cloudflare's automatic invocation logs stay off outside an
+  // explicitly approved window, query values are redacted whenever anything is logged, and traces and error
+  // grouping are off. scripts/deploy-lint.mjs refuses any other setting. Known gap (found in G2a): Workers Logs
+  // still attaches each request's URL and path to the app's own lines, so an ID in a path segment is logged.
   "observability": {"logs": {"enabled": true, "invocation_logs": false, "head_sampling_rate": 1}, "traces": {"enabled": false},
     "issues": {"enabled": false}, "redact_query_string": true}
 }

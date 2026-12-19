@@ -1,4 +1,4 @@
-// P7 part J (D29): local D1 rows read and written, and fixture RPC requests, per agent tool, on the fresh and the
+// P7 measurement: local D1 rows read and written, and fixture RPC requests, per agent tool, on the fresh and the
 // expired path, over REST and MCP. Everything is local and synthetic:
 //   - D1 is miniflare's local SQLite (getPlatformProxy, remote bindings off), in a scratch folder, never .wrangler/state;
 //   - the chain is the in-process fixture from test/chain-fixtures.mjs: no socket is opened for it;
@@ -6,7 +6,7 @@
 //
 //   node scripts/p7-measure.mjs [scratch-folder] [--json out.json] [--budgeted]
 //
-// --budgeted (D32): the chain setting is the public testnet endpoint, so every attempt goes through the RPC ceiling
+// --budgeted: the chain setting is the public testnet endpoint, so every attempt goes through the RPC ceiling
 // (a window row in the ledger, the spend in both databases), exactly as in staging, while every request is still
 // answered by the in-process fake through the injected chainFetch. Without egress: global fetch is wrapped to
 // refuse any host that is not loopback, and the script fails if anything tries.
@@ -15,7 +15,7 @@
 // so the counter runs it as all(), which reads the same rows. The Node CPU figure is process.cpuUsage() around one
 // request: the app code in this process (routing, JWT and receipt crypto, JSON), without the D1 engine, which runs
 // in workerd. Neither is a Cloudflare figure; runtime CPU and startup belong to P8.
-// checkpoint_calls (D33) counts calls to the recovery checkpoint stub: one read per private request, plus begin and
+// checkpoint_calls counts calls to the recovery checkpoint stub: one read per private request, plus begin and
 // commit on a narrowing write.
 process.env.WRANGLER_SEND_METRICS = 'false'
 import { execFileSync } from 'node:child_process'

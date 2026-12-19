@@ -1,4 +1,4 @@
-// The tenorlock-checkpoint Worker (D33, D35): the recovery checkpoint K as one SQLite-backed Durable Object class.
+// The tenorlock-checkpoint Worker: the recovery checkpoint K as one SQLite-backed Durable Object class.
 // tenorlock-app reaches it only through a service binding to the AppGate entrypoint; recovery uses RecoveryAdmin.
 // This Worker has no routes, no workers.dev or preview URL, no variables or secrets, no binding except to its own
 // class, no assets, no schedules and no outbound requests; its fetch handlers answer 404. Its class migration lives here, so tenorlock-app has none and can still roll back to C0.

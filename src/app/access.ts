@@ -1,4 +1,4 @@
-// Cloudflare Access JWT verification (MVP-PLAN §9). RS256 only, key chosen by kid from the configured
+// Cloudflare Access JWT verification. RS256 only, key chosen by kid from the configured
 // JWKS URL (never one named by the token), and iss, aud, exp and nbf checked on every request.
 import { HttpError, fromBase64url } from './util.ts'
 

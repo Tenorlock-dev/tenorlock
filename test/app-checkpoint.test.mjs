@@ -1,4 +1,4 @@
-// D33: the recovery checkpoint (a SQLite Durable Object in the tenorlock-checkpoint Worker), tested through the
+// The recovery checkpoint (a SQLite Durable Object in the tenorlock-checkpoint Worker), tested through the
 // real CheckpointCore on node:sqlite. Synthetic data only, no network. Each scenario checks the three things the
 // owner named: a deleted workspace (W), a removed grant (G) and a revoked credential (R) stay inaccessible.
 import test from 'node:test'
@@ -411,7 +411,7 @@ test('CK15. a lost epoch cannot be reopened by skipping re-enrolment', async () 
   await neverOpen(s, 'refused reopen')
 })
 
-// ---- D35 item 5: recovery-only privileges at the checkpoint boundary ----
+// ---- Recovery-only privileges at the checkpoint boundary ----
 
 // The public methods each class in src/checkpoint/worker.ts defines, read from the source (workerd classes cannot
 // be imported under Node). Comments are removed first.

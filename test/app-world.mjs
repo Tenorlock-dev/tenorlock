@@ -15,7 +15,7 @@ export const BOB = {sub: 'sub-bob-0002', email: 'bob@synthetic.example'}
 export const SHARED_ADDRESS = '0xabCDeF0123456789AbcdEf0123456789aBCDEF01'   // a valid EIP-55 checksum (P6)
 export const USDG = 'eip155:46630/erc20:0x7E955252E15c84f5768B83c41a71F9eba181802F'
 export const T0 = Date.parse('2026-12-18T12:00:00Z')
-// A synthetic log pseudonym key (D33), never used outside tests.
+// A synthetic log pseudonym key, never used outside tests.
 export const LOG_KEY = Buffer.from(new Uint8Array(32).fill(51)).toString('base64url')
 // Synthetic replay-receipt keys (never used outside tests): k2 signs, k1 still verifies after a rotation.
 export const RECEIPT_KEYS_ROTATED = () => `k2:${b64u(new Uint8Array(32).fill(34))},k1:${b64u(new Uint8Array(32).fill(17))}`

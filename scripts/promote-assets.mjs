@@ -1,5 +1,5 @@
-// Promotes testnet ETH and USDG to chain_verified in the LOCAL app database, from the recorded D25 evidence
-// (D26). No network: the chain reader is fed by the replay of test/fixtures/p6b-d25.json, and the database is
+// Promotes testnet ETH and USDG to chain_verified in the LOCAL app database, from the recorded run D25
+// (a live testnet verification). No network: the chain reader is fed by the replay of test/fixtures/p6b-d25.json, and the database is
 // the local D1 that `wrangler dev --local` uses for wrangler.app.jsonc. The same verifyAssets code path runs as
 // for a live check, so the asset_checks row records block 166415417 and source p6b_d25_record.
 //
@@ -24,7 +24,7 @@ try {
   if (process.argv.includes('--apply')) {
     const {reader, used} = replayReader(loadFixture(), {count: 2})
     const v = await verifyAssets(db, reader, Date.now(), {promote: true})
-    console.log(`Verification replayed from the D25 record (${used()} recorded exchanges, no network): block ${v.block?.number},`,
+    console.log(`Verification replayed from the run D25 record (${used()} recorded exchanges, no network): block ${v.block?.number},`,
       v.assets.map(a => `${a.asset_id.split('/').at(-1)} ${a.outcome}/${a.effect}`).join(', '))
     await show('Local assets after:')
   } else console.log('Nothing changed. Run with --apply to promote.')

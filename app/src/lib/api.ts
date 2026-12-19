@@ -39,7 +39,7 @@ export function createApi(fetchFn: Fetch) {
     post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
     put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
     patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
-    // An import file is sent as it is, so its content hash is the file's own (CONTRACT P5).
+    // An import file is sent as it is, so its content hash is the file's own (the P5 import contract).
     postText: <T>(path: string, text: string) => request<T>('POST', path, undefined, text)
   }
 }

@@ -26,7 +26,7 @@ export function formatUnits(value: string, decimals: number): string {
   return (negative ? '-' : '') + whole + (fraction ? '.' + fraction : '')
 }
 
-// Schedule projection (ROADMAP milestone 1). Pure: the caller supplies the clock.
+// Schedule projection (milestone 1). Pure: the caller supplies the clock.
 const DAY_MS = 86_400_000
 export const SCHEDULE_WINDOWS: readonly number[] = [1, 7, 30]
 
@@ -85,7 +85,7 @@ export function projectSchedule<T extends DatedObligation>(
 }
 
 // ---------------------------------------------------------------------------------------------
-// P3 domain engine (MVP-PLAN §6, §10, §11, §12). Pure: no I/O, no clock, no Cloudflare APIs.
+// P3 domain engine. Pure: no I/O, no clock, no Cloudflare APIs.
 // Amounts are canonical atomic decimal strings in and out. Different assets are never added together.
 // ---------------------------------------------------------------------------------------------
 
@@ -100,7 +100,7 @@ export class DomainError extends Error {
   }
 }
 
-// Asset registry: the two MVP assets only (D Q4). Arbitrary tokens cannot be added.
+// Asset registry: the two MVP assets only. Arbitrary tokens cannot be added.
 export const CHAIN_ID = 46630
 export type Asset = {
   readonly assetId: string, readonly chainId: number, readonly kind: 'native' | 'erc20',
@@ -180,7 +180,7 @@ export function parseDueDate(value: unknown, field: string | null = 'due_at'): s
   return parseInstant(value, field)
 }
 
-// Obligations (§6). Promise and debt are categories of one obligation.
+// Obligations. Promise and debt are categories of one obligation.
 export const CATEGORIES = ['promise', 'debt'] as const
 export const FUNDING = ['unfunded', 'partially_funded', 'escrow_funded'] as const
 export const STATUSES = ['open', 'settled', 'cancelled'] as const
@@ -245,8 +245,8 @@ export function fundEscrow(o: Pick<Obligation, 'outstanding' | 'escrowFundedAmou
     : {funding: 'partially_funded' as const, outstanding: String(remainder), escrowFundedAmount}
 }
 
-// Freshness (§10): age is as_of minus the observed block's time. current <= 60 s < aging <= 900 s < stale.
-// Clock skew (owner amendment, D15): a block time up to 5 s after as_of is accepted with a clock_skew
+// Freshness: age is as_of minus the observed block's time. current <= 60 s < aging <= 900 s < stale.
+// Clock skew: a block time up to 5 s after as_of is accepted with a clock_skew
 // warning. Further ahead it is 'future': never fresh, and the assessment is indeterminate.
 export const MAX_CLOCK_SKEW_SECONDS = 5
 export type Freshness = 'current' | 'aging' | 'stale' | 'future'
@@ -256,7 +256,7 @@ export function freshnessOf(asOf: string, blockTime: string): {freshness: Freshn
   return {freshness: ageSeconds <= 60 ? 'current' : ageSeconds <= 900 ? 'aging' : 'stale', ageSeconds, clockSkew: ageSeconds < 0}
 }
 
-// Assessment (§6, §11).
+// Assessment.
 export const REASONS = ['balance_unavailable', 'balance_stale', 'reserve_not_configured', 'pending_conflicts',
   'asset_mismatch', 'chain_mismatch', 'observation_orphaned', 'rpc_rate_limited', 'observation_in_future'] as const
 export type Reason = typeof REASONS[number]
@@ -369,7 +369,7 @@ export function assessWallet(input: AssessmentInput) {
 }
 export type Assessment = ReturnType<typeof assessWallet>
 
-// Presentation shared by every agent-facing surface (D9 finding): computed figures in human units plus a
+// Presentation shared by every agent-facing surface, so an agent never has to convert units itself: computed figures in human units plus a
 // one-line summary, so a client quotes them instead of redoing the arithmetic. Exact, no rounding.
 export function formatAmount(atomic: string, unit: {symbol: string, decimals: number}): string {
   return formatUnits(atomic, unit.decimals) + ' ' + unit.symbol
@@ -404,7 +404,7 @@ export function presentAssessment(a: Assessment) {
   return {display, summary}
 }
 
-// Coverage report (§12). Unknown stays unknown, and the report never claims completeness.
+// Coverage report. Unknown stays unknown, and the report never claims completeness.
 export const NOT_READ = 'On-chain allowances and other exposures are not read in the MVP.'
 export type CoverageInput = {
   asOf: string,
@@ -442,7 +442,7 @@ export function coverageReport(input: CoverageInput) {
   }
 }
 
-// Private schedule (§6, P5). The same window rules as projectSchedule, for one wallet and one asset, without
+// Private schedule (P5). The same window rules as projectSchedule, for one wallet and one asset, without
 // a balance: the schedule groups declared obligations by due date and never needs the chain. Only open
 // unfunded or partially funded rows count, at their outstanding amount; escrow-funded rows are excluded.
 export function scheduleWallet(input: {asOf: string, days: number, walletId: string, assetId: string, obligations: Obligation[]}) {

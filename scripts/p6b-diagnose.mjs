@@ -1,5 +1,6 @@
-// P6B diagnostic (D24, spent; P6B closed by D26: live mode refuses). Finds out why the script's first request gets no answer within 3 s
-// while a curl request with only eth_chainId answered in 1.35 s (D23).
+// P6B diagnostic (P6B is closed: live mode refuses). Labels such as D23 and D24 name the private approval of each
+// live run; they are opaque here and are only compared and recorded. Finds out why the script's first request gets no answer within 3 s
+// while a curl request with only eth_chainId answered in 1.35 s (run D23).
 //
 // It sends exactly two requests, one after the other, with Node's fetch, no retry and a 20 s limit each:
 //   R1  the script's exact first request: eth_chainId + eth_getBlockByNumber("latest", false)
@@ -15,7 +16,7 @@ import { writeFileSync, mkdirSync } from 'node:fs'
 import { PUBLIC_TESTNET_RPC } from '../src/chain/reader.ts'
 import { MAX_HTTP_REQUESTS, OUT_DIR, priorRuns, trimReply, failureOf } from './p6b-live-check.mjs'
 
-export const AUTHORIZATION = null      // D24 is spent and P6B is closed (D26)
+export const AUTHORIZATION = null      // run D24 is spent and P6B is closed
 export const LIMIT_MS = 20_000
 export const REQUESTS = [
   {name: 'R1 script first request (chainId + latest block)', calls: [['eth_chainId', []], ['eth_getBlockByNumber', ['latest', false]]]},
@@ -62,7 +63,7 @@ export async function main(argv, env, deps = {}) {
     return {executed: false, requests: REQUESTS.length}
   }
   const authorization = deps.authorization === undefined ? AUTHORIZATION : deps.authorization
-  if (authorization === null) throw new Error('Refused: P6B is closed (D26)')
+  if (authorization === null) throw new Error('Refused: P6B is closed')
   if (env.TENORLOCK_P6B_AUTHORIZATION !== authorization) throw new Error(`Refused: set TENORLOCK_P6B_AUTHORIZATION=${authorization}`)
   const earlier = priorRuns(outDir)
   if (earlier.some(r => r.authorization === authorization)) throw new Error(`Refused: a ${authorization} record already exists`)

@@ -1,4 +1,4 @@
-// CSV import (MVP-PLAN §12). Pure, like import.ts. CSV is a second spelling of the canonical JSON import:
+// CSV import. Pure, like import.ts. CSV is a second spelling of the canonical JSON import:
 // csvToImportDoc returns the same document a JSON upload would carry, so both go through one validator
 // and one diff, and the same rows normalize identically (JSON and CSV parity).
 import { CHAIN_ID, DomainError } from './core.ts'

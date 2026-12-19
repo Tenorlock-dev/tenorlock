@@ -1,4 +1,4 @@
-// Import validation and diff (MVP-PLAN §12). Pure, like core.ts: no I/O, no clock, no hashing.
+// Import validation and diff. Pure, like core.ts: no I/O, no clock, no hashing.
 // The caller enforces the byte limit before parsing, supplies the register rows and the wallet map,
 // and computes content_sha256. Files hold human-unit amounts; every output amount is atomic.
 import { checkAddress } from './chain/address.ts'
@@ -14,7 +14,7 @@ const FILE_FIELDS = ['schema', 'source', 'chain_id', 'obligations']
 const SOURCE_FIELDS = ['namespace', 'generated_at']
 const ROW_FIELDS = ['source_id', 'wallet', 'asset', 'category', 'funding', 'status', 'outstanding',
   'escrow_funded_amount', 'due_at', 'label', 'counterparty']
-// Labels and counterparties: 120 characters, the same limit as the ledger columns and the API (D18).
+// Labels and counterparties: 120 characters, the same limit as the ledger columns and the API.
 // Source IDs keep 200, since they come from other systems.
 export const MAX_LABEL = 120
 const MAX_SOURCE_ID = 200
@@ -183,7 +183,7 @@ export function diffImport(input: { namespace: string, rows: unknown[], register
     .map(r => ({obligation_id: r.id, source_id: r.sourceId, status: r.status}))
   const summary: Record<ImportAction | 'missing', number> = {create: 0, update: 0, unchanged: 0, conflict: 0, reject: 0, missing: missing.length}
   for (const r of rows) summary[r.action]++
-  // Every row without a due date counts as an import-friction signal (§2), whatever its first failure.
+  // Every row without a due date counts as an import-friction signal, whatever its first failure.
   const undated = input.rows.filter(raw => isObject(raw) && (raw.due_at === undefined || raw.due_at === null || raw.due_at === '')).length
   const possibleDuplicates = rows.filter(r => r.possible_duplicate_of !== null).length
   return {namespace: input.namespace, rows, missing, summary, undated_rejections: undated, possible_duplicates: possibleDuplicates}

@@ -1,4 +1,4 @@
-// Request body limits and CSRF checks for the private app (MVP-PLAN §9, §12, §18).
+// Request body limits and CSRF checks for the private app.
 import { HttpError } from './util.ts'
 import { DomainError } from '../core.ts'
 
@@ -41,7 +41,7 @@ export function checkCsrf(request: Request, appOrigin: string) {
       request.headers.get('x-tenorlock-request') !== '1') throw new HttpError(403, 'csrf_rejected')
 }
 
-// Maps any thrown value to the app's error codes (§11). Shared by the REST routes and MCP (P7).
+// Maps any thrown value to the app's error codes. Shared by the REST routes and MCP (P7).
 export function toHttpError(error: unknown): HttpError {
   if (error instanceof HttpError) return error
   if (error instanceof DomainError) {

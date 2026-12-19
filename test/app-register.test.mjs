@@ -1,4 +1,4 @@
-// P5 register, imports, assessment and replay (MVP-PLAN §16 P5, D19). Synthetic workspaces and synthetic
+// P5 register, imports, assessment and replay. Synthetic workspaces and synthetic
 // financial data only. Observations are inserted directly, because the chain reader is P6.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -80,7 +80,7 @@ test('R2. amendments: partial payment, category change keeps the identity, amend
   assert.equal((await w.as(ALICE, 'GET', '/api/v1/me')).body.workspace.ledger_version, v0 + 3)
   for (const body of [{expected_revision: 4, wallet_id: s.wallet}, {expected_revision: 4, asset_id: 'ETH'}, {expected_revision: 4}, {outstanding: '1'}])
     assert.equal((await w.as(ALICE, 'PATCH', `/api/v1/obligations/${o.id}`, body)).status, 400, JSON.stringify(body))
-  // Partly into escrow: 100 of 160 would be deducted once, never twice (§6).
+  // Partly into escrow: 100 of 160 would be deducted once, never twice.
   r = await w.as(ALICE, 'PATCH', `/api/v1/obligations/${o.id}`, {expected_revision: 4, funding: 'partially_funded', escrow_funded_amount: usdg(20), outstanding: usdg(40)})
   assert.equal(r.status, 200, JSON.stringify(r.body))
   r = await w.as(ALICE, 'PATCH', `/api/v1/obligations/${o.id}`, {expected_revision: 5, funding: 'escrow_funded', escrow_funded_amount: usdg(60), outstanding: '0'})
@@ -568,7 +568,7 @@ test('P4. a reorg after the assessment is reported in changes_since; the replaye
   assert.equal((await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${s.wallet}&asset=USDG`)).body.reasons.includes('observation_orphaned'), true)
 })
 
-// ---- Concurrency (D18, D19) and deletion --------------------------------------------------------------
+// ---- Concurrency and deletion -----------------------------------------------------------------------
 
 for (const [name, act] of [
   ['K7. obligation creation racing workspace deletion never leaves a row', async (w, s) => w.as(ALICE, 'POST', '/api/v1/obligations', {wallet_id: s.wallet, asset_id: 'USDG',
@@ -620,7 +620,7 @@ test('E1. export carries the register, reserves and import history; deletion rem
   assert.equal(T0 > 0, true)
 })
 
-// ---- D20 follow-ups: import concurrency, semantic duplicates, negative available, receipt integrity -----
+// ---- Follow-ups: import concurrency, semantic duplicates, negative available, receipt integrity -----
 
 const revisionsContiguous = w => w.env.LEDGER.raw.prepare(`SELECT o.id, o.revision, count(r.revision) n, max(r.revision) m FROM obligations o
   LEFT JOIN obligation_revisions r ON r.workspace_id = o.workspace_id AND r.obligation_id = o.id GROUP BY o.id`).all()

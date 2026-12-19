@@ -1,4 +1,4 @@
-// P3 import validation and diff (MVP-PLAN §12). Pure functions, synthetic rows, no npm packages.
+// P3 import validation and diff. Pure functions, synthetic rows, no npm packages.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DomainError } from '../src/core.ts'
@@ -145,7 +145,7 @@ test('diff is deterministic and handles the 500-row cap', () => {
   assert.equal(JSON.stringify(a), JSON.stringify(diff(rows, [registered({sourceId: 'inv-0', outstanding: '1000000'})])))
 })
 
-// --- Review fixes and owner amendments (D15) ---------------------------------------------------------
+// --- Review fixes and owner amendments --------------------------------------------------------------
 test('a duplicate source_id is a conflict even when its other copy is invalid', () => {
   const unknown = '0x3333333333333333333333333333333333333333'
   for (const other of [row({outstanding: '1,0'}), row({wallet: unknown}), row({due_at: null})]) {
@@ -174,7 +174,7 @@ test('every undated row is counted, whatever its first failure', () => {
   assert.equal(d.rows[0].reason, 'ambiguous_separator')
 })
 
-test('labels and counterparties are limited to 120 characters, the same as the ledger (D18)', () => {
+test('labels and counterparties are limited to 120 characters, the same as the ledger', () => {
   assert.equal(validateImportRow(row({label: 'x'.repeat(120), counterparty: 'y'.repeat(120), source_id: 'z'.repeat(200)})).ok, true)
   assert.equal(MAX_LABEL, 120)
 })

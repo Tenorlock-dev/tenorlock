@@ -189,7 +189,7 @@ export function classify(res, text, origin, access) {
   return {layer: 'unknown', why: `no evidence of the app or of Access (${res.status}, ${mediaType || 'no content type'})`}
 }
 
-// What a successful agent REST answer must look like, per route (docs/CONTRACT.md, P7 agent interface).
+// What a successful agent REST answer must look like, per route (the P7 agent interface).
 const assessment = (b, walletId) => typeof b.as_of === 'string' && b.wallet_id === walletId && typeof b.asset_id === 'string' &&
   'available' in b && 'reliability' in b && b.execution_authorized === false
 export const SHAPES = {

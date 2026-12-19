@@ -1,4 +1,4 @@
-// MCP client behaviour probe (D30): what /mcp accepts and refuses, by client behaviour, against the local stack
+// MCP client behaviour probe: what /mcp accepts and refuses, by client behaviour, against the local stack
 // from scripts/p7-local.mjs (workerd, the fixture chain and the Access stand-in, all on 127.0.0.1). Synthetic
 // data only; nothing reaches another host. Run after scripts/p7-journey.mjs on the same state, which leaves a
 // watched wallet; this script registers its own agent and revokes it at the end.

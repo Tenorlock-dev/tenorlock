@@ -6,7 +6,7 @@
   "compatibility_flags": ["nodejs_als"],
   "workers_dev": false,
   "preview_urls": false,
-  // The public site is built by Astro into dist/ (decision D3). Wrangler runs the build before dev and deploy.
+  // The public site is built by Astro into dist/. Wrangler runs the build before dev and deploy.
   "build": {"command": "npm run build", "watch_dir": "site"},
   "assets": {
     "directory": "./dist",
@@ -22,11 +22,11 @@
     "database_id":"00000000-0000-0000-0000-000000000000",
     "migrations_dir":"migrations"
   }],
-  // Remote environments (owner decision D10). Never run a bare `wrangler deploy`: always pass --env.
+  // Remote environments: dev and main. Never run a bare `wrangler deploy`: always pass --env.
   // assets and build are inherited; d1_databases and vars are not, so each env declares its own.
   "env": {
     // Development site. The owner allows deploys here without asking each time.
-    // D11: no search engine or bot may read dev. A dev-only guard runs first on every request
+    // No search engine or bot may read dev. A dev-only guard runs first on every request
     // (robots.txt disallow, 403 for bots, X-Robots-Tag everywhere). main and local never use it.
     "dev": {
       "name": "tenorlock-public-dev",

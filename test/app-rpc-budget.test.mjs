@@ -1,4 +1,4 @@
-// The outbound RPC ceiling (D30, P8 procedure section 7): every attempt to the public testnet endpoint is reserved
+// The outbound RPC ceiling: every attempt to the public testnet endpoint is reserved
 // in rpc_budget before it is sent. Offline: the "public" endpoint is the configured URL, but every request goes
 // to an in-process fake fetch that counts what would have left. No socket is opened.
 import test from 'node:test'

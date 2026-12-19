@@ -1,7 +1,8 @@
-// Administrator procedures for the control database (D18 amendments A, B and C). No HTTP route reaches
+// Administrator procedures for the control database: recovery (A), explicit re-invitation (B) and hash
+// records (C). No HTTP route reaches
 // these: the owner runs them against the two D1 bindings. Each step refuses to run out of order.
 //
-// Recovery after restoring the control database (alone or together with the ledger), with the checkpoint (D33):
+// Recovery after restoring the control database (alone or together with the ledger), with the checkpoint:
 //   1. suspendCheckpoint(checkpoint, newEpoch, reason): the checkpoint K, outside every restore, goes to
 //      'recovering' at a new, higher epoch. Every private request is refused (503) from that moment, in every
 //      isolate, and no restore of LEDGER or CONTROL and no Worker rollback can undo it.
@@ -16,7 +17,7 @@
 //   6. Read the report. Release each held workspace with releaseHold once you have checked it was not deleted.
 //   7. confirmReopen(control, ledger, newEpoch, confirmedBy, checkpoint). K takes CONTROL's chain position and
 //      opens, then CONTROL opens. Every step can be run again after an interruption.
-// `checkpoint` in these steps is the RecoveryAdmin entrypoint of tenorlock-checkpoint (D35), bound only by the
+// `checkpoint` in these steps is the RecoveryAdmin entrypoint of tenorlock-checkpoint, bound only by the
 // temporary recovery Worker. The app's AppGate binding is refused by every step.
 import { allDeletions, hashAll, logPosition, subjectHash, type Hashed, type Subject } from './control.ts'
 import { chainCovers, chainTail, narrowingStatements, type CheckpointAdmin, type Narrowing } from './checkpoint.ts'
@@ -45,7 +46,7 @@ const epochNumber = (value: string | undefined) => {
 // ledger takes the new epoch during reconciliation, so a step repeated after that still runs.
 const rises = (next: string, control: string | undefined, ledger: string | undefined) =>
   epochNumber(next) > epochNumber(control) && epochNumber(next) >= epochNumber(ledger)
-// The recovery steps need the RecoveryAdmin entrypoint (D35). The app's AppGate binding has none of its
+// The recovery steps need the RecoveryAdmin entrypoint. The app's AppGate binding has none of its
 // administrative methods, so passing it here is refused before anything runs.
 const stubOf = (admin: CheckpointAdmin | undefined): CheckpointAdmin => {
   if (!admin || ADMIN_METHODS.some(m => typeof (admin as Record<string, unknown>)[m] !== 'function'))
@@ -230,7 +231,7 @@ export async function releaseHold(control: D1Database, workspaceId: string): Pro
   return r.meta.changes > 0
 }
 
-// Explicit re-invitation (D18 B). Lifts the block on one Access user ID (sub). Their next sign-in, if their
+// Explicit re-invitation (B). Lifts the block on one Access user ID (sub). Their next sign-in, if their
 // email is invited, gets a new and empty workspace. Old data stays deleted; old credentials stay revoked.
 export async function reinviteOperator(control: D1Database, accessSub: string, nowMs: number) {
   const hash = await subjectHash('operator', accessSub)

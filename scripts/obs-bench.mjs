@@ -1,4 +1,4 @@
-// Observation query bench (D30): local D1 rows read and written for each newest-observation query, before and
+// Observation query bench: local D1 rows read and written for each newest-observation query, before and
 // after migration 0006 and the rewritten SQL, with one and three authorized wallets and 0, 1 and 50 observations
 // per asset. Local and synthetic only: miniflare's D1 (getPlatformProxy, remote bindings off) in a scratch folder.
 //

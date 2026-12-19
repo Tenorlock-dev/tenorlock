@@ -1,4 +1,4 @@
-// Balance observations (F7, MVP-PLAN §8, §10). A refresh reads both assets of one wallet at one block and
+// Balance observations. A refresh reads both assets of one wallet at one block and
 // stores one observation per asset. Failure is stored as a failure (`unavailable`, `chain_mismatch`,
 // `asset_mismatch`), never as zero, and the arithmetic never falls back to an older reading.
 //
@@ -148,7 +148,7 @@ export async function observationHistory(db: D1Database, scope: WorkspaceScope, 
   return {wallet_id: walletId, observations: rows.map(observationView)}
 }
 
-// Asset verification (§10). Runs at the gated live check and then daily. A mismatch disables the asset at once
+// Asset verification. Runs at the gated live check and then daily. A mismatch disables the asset at once
 // (fail closed). Promotion from docs_listed to chain_verified happens only when the owner runs the check with
 // `promote` after reviewing it. Re-enabling a disabled asset is also an owner step, outside this function.
 export async function verifyAssets(db: D1Database, reader: ChainReader, nowMs: number, {promote = false}: {promote?: boolean} = {}) {

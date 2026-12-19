@@ -1,4 +1,4 @@
-// P6A in the app (D20): observation lifecycle, refresh before assessment, failures, reorgs, retention, cache,
+// P6A in the app: observation lifecycle, refresh before assessment, failures, reorgs, retention, cache,
 // asset verification, isolation, concurrency and privacy. Synthetic workspaces and handcrafted JSON-RPC
 // fixtures only: every chain request goes to an in-process fake fetch.
 import test from 'node:test'
@@ -316,7 +316,7 @@ test('O15. what the RPC provider receives: read methods and the watched address 
   assert.ok(rpc.requests.every(q => q.url === FIXTURE_URL))
 })
 
-test('O16. local promotion from the D25 evidence (D26): both assets become chain_verified at block 166415417, with no network', async () => {
+test('O16. local promotion from the run D25 record: both assets become chain_verified at block 166415417, with no network', async () => {
   const {loadFixture, replayReader, REPLAY_SOURCE} = await import('../scripts/p6b-replay.mjs')
   const w = world()
   w.deps.chainFetch = async () => { throw new Error('no network') }

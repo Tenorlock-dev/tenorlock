@@ -1,4 +1,4 @@
-// Handcrafted JSON-RPC fixtures for the chain reader (P6A, D20). Everything here is synthetic: invented
+// Handcrafted JSON-RPC fixtures for the chain reader (P6A). Everything here is synthetic: invented
 // addresses, block hashes, times and balances. No response was recorded from a real node, and nothing here
 // shows that the Robinhood Chain RPC supports the "safe" or "finalized" tags. Only the live check (P6B) can.
 //

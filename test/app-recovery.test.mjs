@@ -1,4 +1,4 @@
-// D18 amendments to P4: control-database recovery (A), explicit re-invitation (B), hash records and
+// Control-database procedures: recovery (A), explicit re-invitation (B), hash records and
 // retention (C), and the concurrent deletion and authorization tests. Synthetic data only, no network.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -36,8 +36,8 @@ test('A1. both databases rolled back (the review scenario): the procedure suspen
   // Thursday and Friday: control restored to Monday, ledger to Tuesday.
   w.env.CONTROL = d1(controlMonday)
   w.env.LEDGER = d1(ledgerTuesday)
-  // Formerly the documented residual (threat model §5): nothing inside the two databases shows this rollback.
-  // D33: the checkpoint, outside both, saw the revocation, so CONTROL is behind it and everything is refused.
+  // Formerly a documented residual risk: nothing inside the two databases shows this rollback.
+  // The checkpoint, outside both, saw the revocation, so CONTROL is behind it and everything is refused.
   assert.deepEqual(await statuses(w, a, token), [503, 503])
   await assert.rejects(reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin}),
     RecoveryError, 'reconciliation needs beginRecovery first')
@@ -158,7 +158,7 @@ test('A5. a control rollback that lost nothing does not trip the check; one that
   const before = backupTo(w.env.CONTROL, dir, 'control')
   await w.as(ALICE, 'PUT', `/api/v1/agents/${later.agent.id}/grants`, {grants: [{kind: 'tool', value: 'get_commitments'}]})
   w.env.CONTROL = d1(before)
-  // D33: the checkpoint confirmed that grant change, so CONTROL is behind it: every request is suspended, and a
+  // The checkpoint confirmed that grant change, so CONTROL is behind it: every request is suspended, and a
   // grant save cannot start either (it would build on the stale chain).
   assert.equal((await w.agent('svc-a.access', later.token, commitmentsPath(a.wallet))).status, 503)
   assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 503)
@@ -371,7 +371,7 @@ test('C2. pruning removes records past retention but keeps operator blocks and t
   assert.deepEqual(await listOperatorBlocks(w.env.CONTROL), [])
 })
 
-// ---- Concurrent deletion and authorization (D18) ----------------------------------------------------------
+// ---- Concurrent deletion and authorization ----------------------------------------------------------------
 
 const SEEDS = [1, 7, 42, 99, 1234, 31337, 65521, 271828]
 const ALLOWED = new Set([200, 401, 403, 404, 503])

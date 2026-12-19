@@ -59,11 +59,11 @@ const sql = command => execFileSync('npx', ['wrangler', 'd1', 'execute', 'tenorl
 
 const vars = {ACCESS_ISSUER: ISSUER, ACCESS_AUD: AUD, ACCESS_JWKS_URL: `http://127.0.0.1:${PORTS.jwks}/cdn-cgi/access/certs`, APP_ORIGIN: ORIGIN,
   CONTROL_EPOCH: '1', CHAIN_RPC_URL: `http://127.0.0.1:${PORTS.rpc}/`}
-// The three required secrets (D32, D33), synthetic, in an untracked file inside the scratch folder: never a command argument.
+// The three required secrets, synthetic, in an untracked file inside the scratch folder: never a command argument.
 mkdirSync(PERSIST, {recursive: true})
 const secrets = `${PERSIST}/synthetic-secrets.env`
 writeFileSync(secrets, `INVITED_OPERATORS=${OPERATOR.email}\nRECEIPT_KEYS=k1:${Buffer.alloc(32, 7).toString('base64url')}\nLOG_PSEUDONYM_KEY=${Buffer.alloc(32, 9).toString('base64url')}\n`, {mode: 0o600})
-// Both Workers in one session (D33): the app, and tenorlock-checkpoint whose Durable Object it binds to.
+// Both Workers in one session: the app, and tenorlock-checkpoint whose Durable Object it binds to.
 // P7_NO_CHECKPOINT=1 leaves the checkpoint Worker out, for the emulated check that the app then refuses (503).
 const workers = process.env.P7_NO_CHECKPOINT === '1' ? ['-c', 'wrangler.app.jsonc'] : ['-c', 'wrangler.app.jsonc', '-c', 'wrangler.checkpoint.jsonc']
 const dev = spawn('npx', ['wrangler', 'dev', ...workers, '--local', '--persist-to', PERSIST, '--port', String(PORTS.app), '--ip', '127.0.0.1',

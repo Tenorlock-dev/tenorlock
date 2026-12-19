@@ -1,4 +1,4 @@
-// Renders one P8 staging config (D32 item 1) from the tracked base config and deploy/staging.template.jsonc,
+// Renders one P8 staging config from the tracked base config and deploy/staging.template.jsonc,
 // fills the placeholders from TLK_* environment variables, writes it where Git never sees it, and lints it.
 // Local only: no network, no account. It prints the output path and the lint result, never a value.
 //

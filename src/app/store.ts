@@ -1,4 +1,4 @@
-// LedgerStore over D1 (MVP-PLAN §7, §8). Every scoped function takes a WorkspaceScope and puts
+// LedgerStore over D1. Every scoped function takes a WorkspaceScope and puts
 // workspace_id = ? in every query, so a row of another workspace is simply not found (404, not 403).
 // Lookups that run before a scope exists (sign-in, agent credentials) are grouped and marked auth-only.
 import type { WorkspaceScope } from './scope.ts'
@@ -6,16 +6,16 @@ import { HttpError, cleanText, isoSeconds, newId } from './util.ts'
 import { hashAll, mirrorStatements, allDeletions, logPosition, subjectHash, type DeletionKind } from './control.ts'
 import { narrow, type CheckpointGate } from './checkpoint.ts'
 
-// What a narrowing change needs besides CONTROL: the checkpoint binding and this deployment's epoch (D33).
+// What a narrowing change needs besides CONTROL: the checkpoint binding and this deployment's epoch.
 export type Guard = { checkpoint: CheckpointGate | undefined, epoch: string | undefined }
 // A narrowing change that reached CONTROL but could not be confirmed to the checkpoint is in force, and the next
 // request confirms it. The caller is told 503 so it does not take the result as fully recorded, and may retry.
 const confirmed = (committed: boolean) => { if (!committed) throw new HttpError(503, 'storage_unavailable') }
 
-// Raises the ledger's copy of the control log position (never lowers it). See control_sync (D18 A).
+// Raises the ledger's copy of the control log position (never lowers it). See control_sync.
 export const syncStatement = (db: D1Database, seq: number) =>
   db.prepare('UPDATE control_sync SET deletion_seq = max(deletion_seq, ?) WHERE id = 1').bind(seq)
-// CONTROL's narrowing-chain position after a change the ledger mirrors (D33), only ever forward. Recovery uses it to
+// CONTROL's narrowing-chain position after a change the ledger mirrors, only ever forward. Recovery uses it to
 // tell whether the ledger still holds every change the checkpoint confirmed.
 export const chainSyncStatement = (db: D1Database, chain: {seq: number, head: string}) =>
   db.prepare('UPDATE control_sync SET chain_seq = ?, chain_head = ? WHERE id = 1 AND chain_seq < ?').bind(chain.seq, chain.head, chain.seq)
@@ -37,7 +37,7 @@ export async function findOperator(db: D1Database, sub: string): Promise<Operato
   return db.prepare('SELECT o.id, o.email, w.id AS workspace_id, w.status FROM operators o JOIN workspaces w ON w.operator_id = o.id WHERE o.access_sub = ?')
     .bind(sub).first<OperatorRow>()
 }
-// First sign-in of an invited operator creates exactly one operator and one workspace (D Q1).
+// First sign-in of an invited operator creates exactly one operator and one workspace.
 export async function provisionOperator(db: D1Database, sub: string, email: string, nowMs: number): Promise<OperatorRow> {
   const operatorId = newId('opr'), workspaceId = newId('wsp'), at = isoSeconds(nowMs)
   try {
@@ -61,14 +61,14 @@ export type AgentRow = { workspace_id: string, id: string, token_hash: string, e
 export async function findAgent(db: D1Database, agentId: string): Promise<AgentRow | null> {
   return db.prepare('SELECT workspace_id, id, token_hash, expires_at, revoked_at, last_used_at, grant_version FROM agents WHERE id = ?').bind(agentId).first<AgentRow>()
 }
-// last_used_at is written at most once an hour, to save writes (§8).
+// last_used_at is written at most once an hour, to save writes.
 export async function touchAgent(db: D1Database, agent: AgentRow, nowMs: number) {
   if (agent.last_used_at && nowMs - Date.parse(agent.last_used_at) < 3_600_000) return
   await db.prepare('UPDATE agents SET last_used_at = ? WHERE workspace_id = ? AND id = ?').bind(isoSeconds(nowMs), agent.workspace_id, agent.id).run()
 }
 
 // Reads that span several queries run as one D1 batch, which is one transaction: they see a single
-// consistent state even when a deletion or revocation lands at the same moment (D18 concurrency tests).
+// consistent state even when a deletion or revocation lands at the same moment (see the concurrency tests).
 export async function snapshot(db: D1Database, statements: D1PreparedStatement[]): Promise<Record<string, unknown>[][]> {
   return (await db.batch(statements)).map(r => (r.results ?? []) as Record<string, unknown>[])
 }
@@ -134,7 +134,7 @@ export const bumpVersion = (db: D1Database, scope: WorkspaceScope) =>
   db.prepare('UPDATE workspaces SET ledger_version = ledger_version + 1 WHERE id = ?').bind(scope.workspaceId)
 
 export async function createWallet(db: D1Database, scope: WorkspaceScope, body: Record<string, unknown>, requestId: string, nowMs: number) {
-  // Syntax, then the EIP-55 checksum for mixed case (D15, P6). The address is kept exactly as written.
+  // Syntax, then the EIP-55 checksum for mixed case (P6). The address is kept exactly as written.
   let address: string
   try { address = checkAddress(body.address).address } catch (error) {
     throw new HttpError(400, 'invalid_request', 'address', error instanceof DomainError && error.code === 'bad_checksum' ? 'bad_checksum' : undefined)
@@ -257,14 +257,14 @@ export async function markReviewed(db: D1Database, scope: WorkspaceScope, reques
   return {register_reviewed_at: at}
 }
 
-// The owner binds an operator's Access service token at invitation (§9). There is no HTTP route for it.
+// The owner binds an operator's Access service token at invitation. There is no HTTP route for it.
 export async function bindServiceIdentity(db: D1Database, scope: WorkspaceScope, identity: string, nowMs: number) {
   if (!scope.operatorId) throw new HttpError(403, 'forbidden_scope')
   await db.prepare('INSERT INTO operator_service_tokens (workspace_id, operator_id, access_service_identity, created_at) VALUES (?, ?, ?, ?)')
     .bind(scope.workspaceId, scope.operatorId, identity, isoSeconds(nowMs)).run()
 }
 
-// ---- Export and deletion (§18) --------------------------------------------------------------------
+// ---- Export and deletion --------------------------------------------------------------------
 export async function exportWorkspace(db: D1Database, scope: WorkspaceScope, nowMs: number) {
   const [me, wallets, obligations, revisions, reserves, batches, importRows, observations, agents, grants] = await snapshot(db, [
     db.prepare(`SELECT o.id AS operator_id, o.email, w.id, w.name, w.status, w.ledger_version, w.register_reviewed_at, w.created_at

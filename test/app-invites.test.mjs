@@ -1,4 +1,4 @@
-// D32 item 4: INVITED_OPERATORS is a required Worker secret. A missing, empty or malformed value denies every
+// INVITED_OPERATORS is a required Worker secret. A missing, empty or malformed value denies every
 // request (503 auth_unavailable) without disclosing any address; removal from the list refuses the operator, and
 // a deleted operator comes back only through an explicit re-invitation. Synthetic fixtures only.
 import test from 'node:test'

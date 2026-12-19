@@ -1,4 +1,4 @@
-// The tenorlock-checkpoint Worker (D33, D35). One SQLite-backed Durable Object class, Checkpoint, holding the
+// The tenorlock-checkpoint Worker. One SQLite-backed Durable Object class, Checkpoint, holding the
 // recovery checkpoint K, and two named entrypoints that are the only ways in:
 //   - AppGate: what tenorlock-app's service binding reaches (src/checkpoint/surface.ts, APP_METHODS);
 //   - RecoveryAdmin: what the temporary recovery Worker's binding reaches (ADMIN_METHODS), never the app.
@@ -44,8 +44,8 @@ export class AppGate extends WorkerEntrypoint<CheckpointEnv> {
   fetch() { return new Response(null, {status: 404}) }
 }
 
-// The temporary recovery Worker's entrypoint (D35). Before the G2c rehearsal each administrative call will also
-// need an owner-signed, short-lived authorization checked here (docs: D35-RECOVERY-INTERFACE.md section 3).
+// The temporary recovery Worker's entrypoint. Before the G2c rehearsal each administrative call will also
+// need an owner-signed, short-lived authorization checked here.
 export class RecoveryAdmin extends WorkerEntrypoint<CheckpointEnv> {
   read() { return k(this.env).read() }
   transitions() { return k(this.env).transitions() }

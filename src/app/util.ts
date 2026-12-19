@@ -16,7 +16,7 @@ export class HttpError extends Error {
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
 export const randomHex = (bytes: number) => hex(crypto.getRandomValues(new Uint8Array(bytes)))
-// IDs are random 128-bit values with a prefix (MVP-PLAN §8), e.g. wsp_<32 hex>.
+// IDs are random 128-bit values with a prefix, e.g. wsp_<32 hex>.
 export const newId = (prefix: 'opr' | 'wsp' | 'wal' | 'obl' | 'agt' | 'imp' | 'obs' | 'aud' | 'asm' | 'res' | 'chk') => `${prefix}_${randomHex(16)}`
 
 export async function sha256Hex(text: string): Promise<string> {

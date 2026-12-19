@@ -1,4 +1,4 @@
-// The Robinhood Chain Testnet reader (MVP-PLAN §10). Read-only. Testnet only: chain ID 46630 is the one accepted
+// The Robinhood Chain Testnet reader. Read-only. Testnet only: chain ID 46630 is the one accepted
 // answer, and nothing falls back to another chain, another token or a substitute value.
 //
 // A balance read is two batched JSON-RPC requests:
@@ -150,7 +150,7 @@ export class RpcChainReader implements ChainReader {
     }
   }
 
-  // Runtime verification of the asset registry (§10): the chain ID, USDG's code, decimals() and symbol().
+  // Runtime verification of the asset registry: the chain ID, USDG's code, decimals() and symbol().
   // ETH is native: it is verified by the chain ID, and 18 decimals is the EVM unit.
   async verifyAssets(): Promise<Verification> {
     const usdg = ASSETS.find(a => a.kind === 'erc20')!
@@ -185,7 +185,7 @@ export class RpcChainReader implements ChainReader {
   }
 }
 
-// Which endpoints the app may call (D20, MVP-PLAN §10). There is no mainnet configuration: the public testnet RPC
+// Which endpoints the app may call. There is no mainnet configuration: the public testnet RPC
 // is the only remote endpoint, and loopback addresses exist for local fixture servers. An unset setting means
 // chain reads are off and no request is made. Anything else is refused (fails closed).
 export function rpcEndpoint(setting: string | undefined): {url: string, sourceId: string} | null {

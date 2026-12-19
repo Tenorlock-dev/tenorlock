@@ -1,4 +1,4 @@
-// C0, the restricted fallback (D32 item 1). The first artifact ever deployed as tenorlock-app, and the rollback
+// C0, the restricted fallback. The first artifact ever deployed as tenorlock-app, and the rollback
 // target that can never reach data: it has no bindings, variables, secrets, assets, schedules or routes of its own
 // (wrangler.c0.jsonc), imports nothing, and answers every request, on every path and method, with the same 503.
 // The first build that can reach data is version N (wrangler.app.jsonc), deployed only after C0.

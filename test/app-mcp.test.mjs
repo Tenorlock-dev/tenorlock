@@ -1,4 +1,4 @@
-// P7: MCP for agents on the private app, through the official SDK client in-process (MVP-PLAN §11, §16 P7).
+// P7: MCP for agents on the private app, through the official SDK client in-process.
 // Parity with the REST mirror, tools/list and annotations, error codes, authentication before the SDK, and the
 // local half of the client spike: the client sends the Access service-token headers and the bearer together.
 // Needs `npm ci`; without node_modules these tests are skipped, never failed.

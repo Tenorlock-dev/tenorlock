@@ -1,4 +1,4 @@
-// The control database (MVP-PLAN §18, D18). Kept apart from the ledger and never restored with it.
+// The control database. Kept apart from the ledger and never restored with it.
 // It records deletions and revocations as hashes, grant versions, the recovery epoch and state, workspace
 // holds and operator re-invitations. Hashes are pseudonymous, not anonymous: each stands for an internal ID,
 // an Access service token Client ID or an Access user ID (sub), never an email address. The ledger keeps a

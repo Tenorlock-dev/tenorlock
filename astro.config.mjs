@@ -1,4 +1,4 @@
-// TENORLOCK public website. Owner decision D3: Astro, static output only, no adapter, no SSR.
+// TENORLOCK public website. Astro, static output only, no adapter, no SSR.
 // The Worker in src/ keeps every dynamic route (/api/*, /health, later /mcp) and serves dist/ as Static Assets.
 import { defineConfig } from 'astro/config'
 

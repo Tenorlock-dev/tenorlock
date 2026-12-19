@@ -16,7 +16,7 @@
 //
 // Why a snapshot and not the insert's own result: `d1 execute --remote --file` runs through D1's import, which
 // reports only totals (rows written include index rows), so "exactly one row" is shown by comparing snapshots.
-// Removing a binding narrows access and would bypass the CONTROL chain (D33), so this tool never edits or deletes.
+// Removing a binding narrows access and would bypass the CONTROL narrowing chain and the recovery checkpoint, so this tool never edits or deletes.
 import { readFileSync, writeFileSync, mkdtempSync, openSync, closeSync, rmSync, lstatSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, isAbsolute } from 'node:path'

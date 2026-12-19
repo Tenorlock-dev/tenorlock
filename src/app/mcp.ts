@@ -1,4 +1,4 @@
-// MCP for agents on the private app (MVP-PLAN §11, P7): Streamable HTTP at POST /mcp, stateless, a fresh
+// MCP for agents on the private app (P7): Streamable HTTP at POST /mcp, stateless, a fresh
 // server per request and no Durable Object. app.ts authenticates the agent before this module runs, so an
 // unauthenticated request never reaches the SDK. Only the tools the agent is granted are registered, every
 // one read-only, and each calls the same function as the REST mirror (agent.ts).

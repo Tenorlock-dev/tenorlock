@@ -1,4 +1,4 @@
-// D32 RPC acceptance checks for the window (with app-rpc-budget.test.mjs, B1 to B8): independent callers on their
+// RPC acceptance checks for the window (with app-rpc-budget.test.mjs, B1 to B8): independent callers on their
 // own database connections, failures and reorg re-reads each taking exactly one unit in both stores, and restores
 // of either database, or a Worker rollback, never reopening a consumed or expired window. Offline: the endpoint
 // setting is the public one, but every request goes to the in-process fake, which counts what would have left.
@@ -78,7 +78,7 @@ test('W3. a restore of either database alone cannot reopen a consumed window', a
   assert.equal(ledgerUsed(oldLedger), 0, 'and nothing was taken from the restored ledger')
   // The control database restored instead: the ledger still says 4, so its window is not even found.
   await assert.rejects(reserveRpc({ledger: db, control: d1(before.control)}, 'public_rpc', A1, T0), e => e.reason === 'no_unit', 'control restored')
-  // Both restored to one older point is the dual-rollback case (D32 item 2, residual 10): the stores agree, so the
+  // Both restored to one older point is the dual-rollback case: the stores agree, so the
   // window reopens until its fixed expiry. Recorded here so it cannot be mistaken for covered; the checkpoint is to
   // close it. After the expiry, even this case refuses (W4).
   await reserveRpc({ledger: d1(before.ledger), control: d1(before.control)}, 'public_rpc', A1, T0)

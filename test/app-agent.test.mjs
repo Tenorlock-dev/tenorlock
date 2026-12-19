@@ -1,5 +1,5 @@
-// P7: the six agent tools over REST (MVP-PLAN §11, §16 P7). Scope, argument rules, the read-only inventory and
-// the agent's view of journey steps 8 and 9. Synthetic data only; chain reads go to the in-process fixture.
+// P7: the six agent tools over REST. Scope, argument rules, the read-only inventory and
+// the agent's part of the local journey (read a snapshot, check an amount). Synthetic data only; chain reads go to the in-process fixture.
 // The MCP side (parity, tools/list, errors) is in app-mcp.test.mjs, which needs the SDK.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -16,7 +16,7 @@ test('P7-1. six tools, six GET routes, one function each; the grantable tools ar
   assert.deepEqual(AGENT_TOOLS.map(t => t.path), ['balances', 'commitments', 'available', 'check', 'schedule', 'coverage'].map(p => '/api/v1/agent/' + p))
 })
 
-test('P7-2. journey steps 8 and 9 over REST: the agent reads its snapshot and checks an amount exactly', async () => {
+test('P7-2. the agent journey over REST: the agent reads its snapshot and checks an amount exactly', async () => {
   const {w, a, other, token} = await agentWorld()
   const balances = await call(w, token, P.get_balances)
   assert.equal(balances.status, 200, JSON.stringify(balances.body))
@@ -150,7 +150,7 @@ test('P7-8. the app entry module exports only functions and the default handler,
   assert.equal(typeof entry.default.fetch, 'function')
 })
 
-// ---- D29: read-only on every path, no refresh without authorization, and Origin on MCP ------------------------
+// ---- Read-only on every path, no refresh without authorization, and Origin on MCP ------------------------
 
 // The tables an agent call may write, all bookkeeping: the observation cache and its RPC counter (the refresh,
 // funds tools only), the refresh's transient guard row, and the hourly last-used stamp on the agent row.

@@ -1,4 +1,4 @@
-// D32 item 5, local half: synthetic canaries in the URL path, the query string, request headers, the body and an
+// Log canaries, local half: synthetic canaries in the URL path, the query string, request headers, the body and an
 // internal error message never reach the app's own log line, which is the only thing the app writes (Cloudflare's
 // invocation logs are off by configuration, checked by scripts/deploy-lint.mjs; the remote half is a G2 check).
 import test from 'node:test'

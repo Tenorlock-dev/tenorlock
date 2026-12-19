@@ -6,7 +6,7 @@ export type Db = { prepare(sql: string): { all<T>(): Promise<{results:T[]}> } }
 type Row = { id: string, label: string, amount: string }
 type DatedRow = Row & { due_at: string | null }
 
-// Fixed synthetic snapshot. The clock is fixed so the schedule is reproducible (ROADMAP milestone 1).
+// Fixed synthetic snapshot. The clock is fixed so the schedule is reproducible (milestone 1).
 export const DEMO = {
   mode: 'demo', asset: 'DEMO', decimals: 6,
   balance: '1000000000', reserve: '150000000', asOf: '2026-12-18T00:00:00Z', defaultProposal: '200000000'

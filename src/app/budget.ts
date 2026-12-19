@@ -1,4 +1,4 @@
-// The outbound RPC ceiling (D30, D32; ledger table rpc_budget, migration 0007, and control table rpc_spend,
+// The outbound RPC ceiling (ledger table rpc_budget, migration 0007, and control table rpc_spend,
 // control migration 0004). Every attempt to the public testnet endpoint takes one unit before it is sent:
 //   1. find the open window for this subject in the ledger (fixed start and expiry, the subject listed, not used up);
 //   2. take a unit in the control copy (insert or raise, only while below the cap), in one atomic statement;

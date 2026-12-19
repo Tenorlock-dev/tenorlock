@@ -1,4 +1,4 @@
-// P6A chain module (D20): Keccak-256, EIP-55, the JSON-RPC client and the testnet reader, on handcrafted
+// P6A chain module: Keccak-256, EIP-55, the JSON-RPC client and the testnet reader, on handcrafted
 // synthetic fixtures only. No request leaves the process.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -79,7 +79,7 @@ test('C3. ok: both assets at one pinned block, two requests, and nothing but pub
 
 // ---- Failures: never zero, never a substitute ---------------------------------------------------------------
 test('C4. timeout: retried twice with jitter, then rpc_unavailable', async () => {
-  assert.deepEqual([DEFAULT_TIMEOUT_MS, DEFAULT_RETRIES], [3000, 2], 'MVP-PLAN §10; the emulated check measures the real 3 s')
+  assert.deepEqual([DEFAULT_TIMEOUT_MS, DEFAULT_RETRIES], [3000, 2], 'the emulated check measures the real 3 s')
   const rpc = chain({hang: 3}), r = reader(rpc)
   assert.deepEqual(await r.readBalances(ADDR, ASSETS), {status: 'unavailable', errorCode: 'rpc_unavailable'})
   assert.deepEqual([r.count(), r.delays], [3, [200, 300]])
@@ -227,7 +227,7 @@ test('C14. config lint: no mainnet chain ID, mainnet USDG address or RPC setting
   assert.doesNotMatch(readFileSync('wrangler.app.jsonc', 'utf8'), /CHAIN_RPC_URL/, 'chain reads stay off in the checked-in config')
 })
 
-// ---- The P6B script (D21) ---------------------------------------------------------------------------------
+// ---- The P6B script (run labels such as D21 are opaque approval names) ---------------------------------------------------------------------------------
 const P6B_ADDR = '0x2222222222222222222222222222222222222222'
 async function p6b(argv, env, deps = {}) {
   const realLog = console.log
@@ -255,18 +255,18 @@ test('C15. the P6B script is a dry run by default: it lists every call and sends
   await assert.rejects(p6b(['--address', '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAeD'], {}), /bad_checksum|checksum/i)
 })
 
-test('C16. live mode is closed by default (D26); with an open authorization it refuses the wrong decision, another address and a rerun', async () => {
+test('C16. live mode is closed by default; with an open authorization it refuses the wrong decision, another address and a rerun', async () => {
   const rpc = chain()
   const deps = {...live(rpc), outDir: tmpOut()}
   await assert.rejects(p6b(['--execute', '--address', '0xe86477122e38e4f9d6F15faabFB0F2e9fB7962de'], AUTH, {...deps, authorization: undefined, authorizedAddress: undefined}),
-    /P6B is closed \(D26\)/)
+    /P6B is closed/)
   const {AUTHORIZATION, OUT_DIR} = await import('../scripts/p6b-live-check.mjs')
   assert.deepEqual([AUTHORIZATION, OUT_DIR], [null, 'docs/evidence/p6b-records'])
   await assert.rejects(p6b(['--execute', '--address', P6B_ADDR], {}, deps), /Refused: set TENORLOCK_P6B_AUTHORIZATION=D25/)
   for (const d of ['D20', 'D21', 'D22', 'D23', 'D24', 'd25', 'D26']) await assert.rejects(p6b(['--execute', '--address', P6B_ADDR], {TENORLOCK_P6B_AUTHORIZATION: d}, deps), /Refused/, d)
   await assert.rejects(p6b(['--execute', '--address', ADDR], AUTH, deps), /not the fixture address/)
   await assert.rejects(p6b(['--execute', '--address', P6B_ADDR], AUTH, {...deps, authorizedAddress: undefined}), /not the fixture address/,
-    'by default only the address pinned in the script (D21) is accepted')
+    'by default only the address pinned in the script is accepted')
   await assert.rejects(p6b(['--execute', '--address', P6B_ADDR], AUTH, {...deps, authorizedAddress: '0x' + '0'.repeat(40)}), /not the fixture address/,
     'a zero placeholder never authorizes a run')
   const {AUTHORIZED_ADDRESS} = await import('../scripts/p6b-live-check.mjs')
@@ -301,7 +301,7 @@ test('C17. the absolute cap: never more than 36 HTTP requests, whatever retries 
   assert.deepEqual([record.http_requests_sent, record.max_http_requests, record.exchanges.length], [36, 36, 36])
 })
 
-test('C17b. the budget is shared with earlier runs (D22): after the D21 record\'s 3 requests, at most 33 more', async () => {
+test('C17b. the budget is shared with earlier runs: after run D21\'s 3 requests, at most 33 more', async () => {
   const rpc = chain()
   const realFetch = rpc.fetch
   let n = 0
@@ -369,7 +369,7 @@ test('C19. the kept record holds minimal public data: block headers trimmed, byt
   assert.deepEqual(record.results.reads[0].read.assets.map(a => a.amount), ['5', '7'])
 })
 
-test('C20. the D24 diagnostic: dry run sends nothing; live mode needs D24 and budget, sends exactly two requests, no retry', async () => {
+test('C20. the diagnostic (run D24): dry run sends nothing; live mode needs its label and budget, sends exactly two requests, no retry', async () => {
   const {main} = await import('../scripts/p6b-diagnose.mjs')
   const quiet = async f => { const l = console.log; console.log = () => {}; try { return await f() } finally { console.log = l } }
   let calls = 0
@@ -400,7 +400,7 @@ test('C20. the D24 diagnostic: dry run sends nothing; live mode needs D24 and bu
   await assert.rejects(main(['--execute'], {TENORLOCK_P6B_AUTHORIZATION: 'D24'}, {fetch, outDir, authorization: 'D24'}), /already exists/)
 })
 
-test('C21. live mode connects over IPv4 only (D24 finding), restores the settings, and records why a request failed', async () => {
+test('C21. live mode connects over IPv4 only, restores the settings, and records why a request failed', async () => {
   const net = await import('node:net'), dns = await import('node:dns')
   const {connectViaIpv4, failureOf} = await import('../scripts/p6b-live-check.mjs')
   const before = [net.getDefaultAutoSelectFamily(), dns.getDefaultResultOrder()]
@@ -427,7 +427,7 @@ test('C21. live mode connects over IPv4 only (D24 finding), restores the setting
   assert.ok(JSON.parse(readFileSync(r.path, 'utf8')).exchanges.every(e => e.failed === 'network: UND_ERR_CONNECT_TIMEOUT'))
 })
 
-test('C22. the D25 budget: after runs D21 and D22 and diagnostics D23 and D24, at most 27 requests', async () => {
+test('C22. run D25\'s budget: after runs D21 and D22 and diagnostics D23 and D24, at most 27 requests', async () => {
   const outDir = tmpOut()
   writeRecord(outDir, 'p6b-2026-12-18.json', {authorization: 'D21', http_requests_sent: 3})
   writeRecord(outDir, 'p6b-2026-12-18-D22.json', {authorization: 'D22', http_requests_sent: 3})
@@ -445,8 +445,8 @@ test('C22. the D25 budget: after runs D21 and D22 and diagnostics D23 and D24, a
   assert.deepEqual([n, result.requests, result.stopped], [27, 27, 'request_cap'])
 })
 
-test('C23. clock skew comes from the successful attempt: a timeout before it adds nothing (D26)', async () => {
-  // A fake clock that the slow attempt moves forward by 3 s, as a real timeout would. Before D26 the figure was
+test('C23. clock skew comes from the successful attempt: a timeout before it adds nothing', async () => {
+  // A fake clock that the slow attempt moves forward by 3 s, as a real timeout would. Before the fix the figure was
   // taken before the read and came out 3 s too high.
   let clock = NOW_S * 1000
   let heads = 0
@@ -471,8 +471,8 @@ test('C23. clock skew comes from the successful attempt: a timeout before it add
   assert.equal(record.results.reads[0].head_request_sent, record.exchanges[3].local_sent_at, 'the successful attempt, not the timed-out one')
 })
 
-// ---- The minimized D25 fixture (D26) --------------------------------------------------------------------------
-test('C24. the D25 fixture replays offline to exactly the recorded verification and five readings', async () => {
+// ---- The minimized run D25 fixture --------------------------------------------------------------------------------
+test('C24. the run D25 fixture replays offline to exactly the recorded verification and five readings', async () => {
   const {loadFixture, replayReader} = await import('../scripts/p6b-replay.mjs')
   const fixture = loadFixture()
   assert.equal(fixture.exchanges.length, 12)

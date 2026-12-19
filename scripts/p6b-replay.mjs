@@ -1,4 +1,4 @@
-// Replays the minimized P6B fixture (test/fixtures/p6b-d25.json, D26) as a fetch, with no network. Every request
+// Replays the minimized P6B fixture (test/fixtures/p6b-d25.json, from run D25) as a fetch, with no network. Every request
 // must match the next recorded request exactly, in order; anything else is refused. The recorded USDG bytecode
 // was replaced by its size and hash, so the replay answers eth_getCode with a stand-in of the same size: the
 // reader only checks that code is present.

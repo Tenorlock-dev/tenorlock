@@ -1,4 +1,4 @@
-// The private dashboard build (D7, D27). Output goes to app/dist, which the app Worker serves as static assets
+// The private dashboard build (Vue). Output goes to app/dist, which the app Worker serves as static assets
 // (wrangler.app.jsonc). The bundle holds no data: everything comes from the authenticated /api/v1 routes.
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
