@@ -17,20 +17,24 @@ import { findAsset } from '../core.ts'
 import { TOOLS, restArgs, type AgentCtx } from './agent.ts'
 import { MAX_IMPORT_BYTES } from '../import.ts'
 
-type Ctx = { request: Request, env: AppEnv, deps: Deps, scope: WorkspaceScope, params: string[], url: URL, requestId: string, entry: LogEntry,
+type Ctx = { request: Request, env: AppEnv, deps: Deps, scope: WorkspaceScope, url: URL, requestId: string, entry: LogEntry,
   grants: {wallets: Set<string>, tools: Set<string>} | null }
 type Handler = (c: Ctx) => Promise<unknown>
-type Route = { method: string, pattern: RegExp, template: string, kind: 'operator' | 'agent', write: boolean, tool?: string, created: boolean, handler: Handler }
+type Route = { method: string, template: string, kind: 'operator' | 'agent', write: boolean, tool?: string, created: boolean, handler: Handler }
 
-const ID = '([a-z]{3}_[0-9a-f]{32})'
-// An asset segment is a symbol or a URL-encoded CAIP-19 ID (eip155%3A46630%2Ferc20%3A0x…).
-const ASSET = '([A-Za-z0-9%._-]{1,120})'
+// Every path is fixed: an ID travels in the query string, never in the path. The platform attaches each
+// request's URL path to the app's log lines and only redacts query values, so an ID in a path would be logged.
 const route = (method: string, template: string, kind: Route['kind'], handler: Handler, tool?: string, created = false): Route => ({
-  method, template, kind, handler, tool, created, write: method !== 'GET',
-  pattern: new RegExp('^' + template.replace(/\{asset\}/g, ASSET).replace(/\{[a-z_]+\}/g, ID) + '$')
+  method, template, kind, handler, tool, created, write: method !== 'GET'
 })
 const created = (method: string, template: string, handler: Handler) => route(method, template, 'operator', handler, undefined, true)
-const decoded = (segment: string) => { try { return decodeURIComponent(segment) } catch { throw new HttpError(400, 'invalid_request', 'asset') } }
+// The one ID a request names (?id=, or ?wallet= for a reserve). Missing or repeated is 400. A value that is not
+// an ID of the expected kind cannot name a row of this workspace, so it is 404, like an unknown or foreign ID.
+function idParam(c: Ctx, kind: 'wal' | 'obl' | 'imp' | 'agt', name = 'id'): string {
+  const id = oneParam(c.url, name, true)!
+  if (!new RegExp(`^${kind}_[0-9a-f]{32}$`).test(id)) throw new HttpError(404, 'not_found')
+  return id
+}
 // The chain reader for one request, or null when chain reads are off. A setting outside the allowlist is 503.
 function chainFor(c: Ctx): observe.Chain | null {
   let endpoint
@@ -60,30 +64,31 @@ const ROUTES: Route[] = [
   route('GET', '/api/v1/me', 'operator', c => store.getMe(c.env.LEDGER, c.scope)),
   route('GET', '/api/v1/wallets', 'operator', async c => ({wallets: await store.listWallets(c.env.LEDGER, c.scope)})),
   route('POST', '/api/v1/wallets', 'operator', async c => store.createWallet(c.env.LEDGER, c.scope, await readJson(c.request), c.requestId, c.deps.now())),
-  route('GET', '/api/v1/wallets/{id}', 'operator', c => store.getWallet(c.env.LEDGER, c.scope, c.params[0])),
-  route('POST', '/api/v1/wallets/{id}/observe', 'operator', async c => {
+  route('GET', '/api/v1/wallets/item', 'operator', c => store.getWallet(c.env.LEDGER, c.scope, idParam(c, 'wal'))),
+  route('POST', '/api/v1/wallets/item/observe', 'operator', async c => {
+    const id = idParam(c, 'wal')
     await readJson(c.request)
-    return observe.observeWallet(c.env.LEDGER, c.scope, c.params[0], await refreshFor(c, c.params[0]))
+    return observe.observeWallet(c.env.LEDGER, c.scope, id, await refreshFor(c, id))
   }),
-  route('GET', '/api/v1/wallets/{id}/observations', 'operator', c => {
-    const asset = oneParam(c.url, 'asset', false)
-    return observe.observationHistory(c.env.LEDGER, c.scope, c.params[0], asset === null ? null : findAsset(asset).assetId)
+  route('GET', '/api/v1/wallets/item/observations', 'operator', c => {
+    const id = idParam(c, 'wal'), asset = oneParam(c.url, 'asset', false)
+    return observe.observationHistory(c.env.LEDGER, c.scope, id, asset === null ? null : findAsset(asset).assetId)
   }),
-  route('PATCH', '/api/v1/wallets/{id}', 'operator', async c => store.updateWallet(c.env.LEDGER, c.scope, c.params[0], await readJson(c.request), c.requestId, c.deps.now())),
+  route('PATCH', '/api/v1/wallets/item', 'operator', async c => store.updateWallet(c.env.LEDGER, c.scope, idParam(c, 'wal'), await readJson(c.request), c.requestId, c.deps.now())),
   route('GET', '/api/v1/obligations', 'operator', async c => ({obligations: await store.listObligations(c.env.LEDGER, c.scope, oneParam(c.url, 'wallet_id', false))})),
-  route('GET', '/api/v1/obligations/{id}', 'operator', c => register.readObligation(c.env.LEDGER, c.scope, c.params[0])),
+  route('GET', '/api/v1/obligations/item', 'operator', c => register.readObligation(c.env.LEDGER, c.scope, idParam(c, 'obl'))),
   created('POST', '/api/v1/obligations', async c => register.createObligation(c.env.LEDGER, c.scope, await readJson(c.request), c.requestId, c.deps.now())),
-  route('PATCH', '/api/v1/obligations/{id}', 'operator', async c => register.amendObligation(c.env.LEDGER, c.scope, c.params[0], await readJson(c.request), c.requestId, c.deps.now())),
-  ...(['settle', 'cancel', 'reopen'] as const).map(t => route('POST', `/api/v1/obligations/{id}/${t}`, 'operator',
-    async c => register.transitionObligation(c.env.LEDGER, c.scope, c.params[0], t, await readJson(c.request), c.requestId, c.deps.now()))),
+  route('PATCH', '/api/v1/obligations/item', 'operator', async c => register.amendObligation(c.env.LEDGER, c.scope, idParam(c, 'obl'), await readJson(c.request), c.requestId, c.deps.now())),
+  ...(['settle', 'cancel', 'reopen'] as const).map(t => route('POST', `/api/v1/obligations/item/${t}`, 'operator',
+    async c => register.transitionObligation(c.env.LEDGER, c.scope, idParam(c, 'obl'), t, await readJson(c.request), c.requestId, c.deps.now()))),
   route('GET', '/api/v1/reserves', 'operator', c => register.listReserves(c.env.LEDGER, c.scope)),
-  route('PUT', '/api/v1/reserves/{id}/{asset}', 'operator', async c =>
-    register.setReserve(c.env.LEDGER, c.scope, c.params[0], decoded(c.params[1]), await readJson(c.request), c.requestId, c.deps.now())),
+  route('PUT', '/api/v1/reserves/item', 'operator', async c =>
+    register.setReserve(c.env.LEDGER, c.scope, idParam(c, 'wal', 'wallet'), oneParam(c.url, 'asset', true)!, await readJson(c.request), c.requestId, c.deps.now())),
   route('GET', '/api/v1/imports', 'operator', c => register.listImports(c.env.LEDGER, c.scope, c.deps.now())),
-  route('GET', '/api/v1/imports/{id}', 'operator', c => register.getImport(c.env.LEDGER, c.scope, c.params[0], c.deps.now())),
-  route('POST', '/api/v1/imports/{id}/apply', 'operator', async c =>
-    register.applyImport(c.env.LEDGER, c.scope, c.params[0], await readJson(c.request, MAX_LARGE_JSON), c.requestId, c.deps.now())),
-  route('POST', '/api/v1/imports/{id}/discard', 'operator', async c => { await readJson(c.request); return register.discardImport(c.env.LEDGER, c.scope, c.params[0], c.requestId, c.deps.now()) }),
+  route('GET', '/api/v1/imports/item', 'operator', c => register.getImport(c.env.LEDGER, c.scope, idParam(c, 'imp'), c.deps.now())),
+  route('POST', '/api/v1/imports/item/apply', 'operator', async c =>
+    register.applyImport(c.env.LEDGER, c.scope, idParam(c, 'imp'), await readJson(c.request, MAX_LARGE_JSON), c.requestId, c.deps.now())),
+  route('POST', '/api/v1/imports/item/discard', 'operator', async c => { const id = idParam(c, 'imp'); await readJson(c.request); return register.discardImport(c.env.LEDGER, c.scope, id, c.requestId, c.deps.now()) }),
   route('GET', '/api/v1/assess', 'operator', async c => {
     const wallet = oneParam(c.url, 'wallet', true)!, asset = oneParam(c.url, 'asset', true)!, proposal = oneParam(c.url, 'proposal', false)
     findAsset(asset)   // a bad asset or proposal is 400 before any chain read
@@ -98,8 +103,8 @@ const ROUTES: Route[] = [
   route('PUT', '/api/v1/workspace/reviewed', 'operator', async c => { await readJson(c.request); return store.markReviewed(c.env.LEDGER, c.scope, c.requestId, c.deps.now()) }),
   route('GET', '/api/v1/agents', 'operator', async c => ({agents: await store.listAgents(c.env.LEDGER, c.scope)})),
   route('POST', '/api/v1/agents', 'operator', async c => store.createAgent(c.env.LEDGER, c.scope, await readJson(c.request), c.requestId, c.deps.now())),
-  route('PUT', '/api/v1/agents/{id}/grants', 'operator', async c => store.setGrants(c.env.LEDGER, c.env.CONTROL, guard(c.env), c.scope, c.params[0], await readJson(c.request), c.requestId, c.deps.now())),
-  route('POST', '/api/v1/agents/{id}/revoke', 'operator', async c => { await readJson(c.request); return store.revokeAgent(c.env.LEDGER, c.env.CONTROL, guard(c.env), c.scope, c.params[0], c.requestId, c.deps.now()) }),
+  route('PUT', '/api/v1/agents/item/grants', 'operator', async c => store.setGrants(c.env.LEDGER, c.env.CONTROL, guard(c.env), c.scope, idParam(c, 'agt'), await readJson(c.request), c.requestId, c.deps.now())),
+  route('POST', '/api/v1/agents/item/revoke', 'operator', async c => { const id = idParam(c, 'agt'); await readJson(c.request); return store.revokeAgent(c.env.LEDGER, c.env.CONTROL, guard(c.env), c.scope, id, c.requestId, c.deps.now()) }),
   route('GET', '/api/v1/export', 'operator', c => store.exportWorkspace(c.env.LEDGER, c.scope, c.deps.now())),
   route('POST', '/api/v1/workspace/delete', 'operator', async c => store.deleteWorkspace(c.env.LEDGER, c.env.CONTROL, guard(c.env), c.scope, await readJson(c.request), c.deps.now())),
   // The size limit applies while reading, before any parsing. The preview is stored; apply is separate.
@@ -167,17 +172,22 @@ export async function handle(request: Request, env: AppEnv, deps: Deps, log: Log
   const requestId = crypto.randomUUID()
   const url = new URL(request.url)
   const entry: LogEntry = {request_id: requestId, route: 'unmatched'}
+  // A path that is not one of the fixed routes writes no log line: the platform would attach that path, and
+  // whatever a caller put in it, to the line. Such requests still show in the request counts by status.
+  let known = false
   let response: Response
   try {
     if (url.pathname === '/mcp') {
+      known = true
       response = await mcpRequest(request, env, deps, entry)
       entry.status = response.status
       entry.duration_ms = deps.now() - started
       log(await pseudonymLine(entry, env.LOG_PSEUDONYM_KEY))
       return response
     }
-    const candidates = ROUTES.filter(r => r.pattern.test(url.pathname))
-    if (!candidates.length) throw new HttpError(404, 'not_found')
+    const candidates = ROUTES.filter(r => r.template === url.pathname)
+    known = candidates.length > 0
+    if (!known) throw new HttpError(404, 'not_found')
     const found = candidates.find(r => r.method === request.method)
     if (!found) throw new HttpError(405, 'method_not_allowed')
     entry.route = `${found.method} ${found.template}`
@@ -192,8 +202,7 @@ export async function handle(request: Request, env: AppEnv, deps: Deps, log: Log
     await rateLimit(env, scope.agentId ? 'agt:' + scope.agentId : 'op:' + scope.workspaceId)
     const grants = found.kind === 'agent' ? await store.agentGrants(env.LEDGER, scope, scope.agentId!) : null
     if (grants && (!found.tool || !grants.tools.has(found.tool))) throw new HttpError(403, 'forbidden_scope')
-    const params = found.pattern.exec(url.pathname)!.slice(1)
-    const body = await found.handler({request, env, deps, scope, params, url, requestId, entry, grants})
+    const body = await found.handler({request, env, deps, scope, url, requestId, entry, grants})
     if (body === undefined) throw new HttpError(500, 'internal_error')   // never an empty success
     response = json(found.created || (found.write && found.template === '/api/v1/agents') ? 201 : 200, body)
   } catch (error) {
@@ -205,7 +214,7 @@ export async function handle(request: Request, env: AppEnv, deps: Deps, log: Log
   }
   entry.status = response.status
   entry.duration_ms = deps.now() - started
-  log(await pseudonymLine(entry, env.LOG_PSEUDONYM_KEY))
+  if (known) log(await pseudonymLine(entry, env.LOG_PSEUDONYM_KEY))
   return response
 }
 

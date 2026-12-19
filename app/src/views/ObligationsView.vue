@@ -39,14 +39,14 @@ async function move(r: Row, to: 'settle' | 'cancel' | 'reopen') {
     reason = given.trim()
   }
   const done = {settle: 'Marked as settled.', cancel: 'Cancelled.', reopen: 'Reopened.'}[to]
-  if (await run(() => api.post(`/api/v1/obligations/${r.id}/${to}`, {expected_revision: r.revision, ...(reason ? {reason} : {})}), done)) await load()
+  if (await run(() => api.post(`/api/v1/obligations/item/${to}?id=${r.id}`, {expected_revision: r.revision, ...(reason ? {reason} : {})}), done)) await load()
 }
 async function pay(r: Row) {
   const given = window.prompt(`New outstanding amount in ${r.asset_id.endsWith('slip44:60') ? 'ETH' : 'USDG'} (lower than now for a partial payment)`)
   if (given === null) return
   const parsed = toBaseUnits(given, r.asset_id)
   if (!parsed.ok) { state.error = parsed.message; return }
-  if (await run(() => api.patch(`/api/v1/obligations/${r.id}`, {expected_revision: r.revision, outstanding: parsed.value}), 'Outstanding amount updated.')) await load()
+  if (await run(() => api.patch(`/api/v1/obligations/item?id=${r.id}`, {expected_revision: r.revision, outstanding: parsed.value}), 'Outstanding amount updated.')) await load()
 }
 onMounted(load)
 </script>

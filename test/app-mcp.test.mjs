@@ -116,7 +116,7 @@ test('M4. authentication and limits run before the SDK: every refusal is the app
   assert.equal(ok.status, 200)
   assert.equal(ok.headers.get('cache-control'), 'no-store')
   assert.equal(ok.headers.get('access-control-allow-origin'), null, 'no CORS: an MCP client is not a browser')
-  await w.as(ALICE, 'POST', `/api/v1/agents/${agentId}/revoke`, {})
+  await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${agentId}`, {})
   assert.deepEqual(await status(await raw(w, {'cf-access-jwt-assertion': jwt, authorization: 'Bearer ' + token}, init)), [401, 'unauthenticated'], 'revoked')
   assert.ok(w.logs.every(l => !l.includes(token)), 'the bearer is never logged')
 })

@@ -13,13 +13,13 @@ async function add() {
 async function rename(w: Record<string, any>) {
   const next = window.prompt('New label', w.label)
   if (next === null || next.trim() === w.label) return
-  if (await run(() => api.patch(`/api/v1/wallets/${w.id}`, {label: next.trim()}), 'Label saved.')) await loadWallets()
+  if (await run(() => api.patch(`/api/v1/wallets/item?id=${w.id}`, {label: next.trim()}), 'Label saved.')) await loadWallets()
 }
 async function archive(w: Record<string, any>, archived: boolean) {
-  if (await run(() => api.patch(`/api/v1/wallets/${w.id}`, {archived}), archived ? 'Wallet archived. Its history is kept.' : 'Wallet restored.')) await loadWallets()
+  if (await run(() => api.patch(`/api/v1/wallets/item?id=${w.id}`, {archived}), archived ? 'Wallet archived. Its history is kept.' : 'Wallet restored.')) await loadWallets()
 }
 async function refresh(w: Record<string, any>) {
-  const r = await run(() => api.post<Record<string, any>>(`/api/v1/wallets/${w.id}/observe`, {}))
+  const r = await run(() => api.post<Record<string, any>>(`/api/v1/wallets/item/observe?id=${w.id}`, {}))
   if (r) {
     observed.value[w.id] = r
     state.status = r.refreshed ? 'Balances read from the chain.' : r.skipped_reason === 'min_age' ? 'Balances were read under 60 s ago; showing those.' :

@@ -33,9 +33,9 @@ async function signIn(w, who = ALICE, address = A1) {
 }
 const count = (w, sql, ...a) => w.env.LEDGER.raw.prepare(sql).get(...a).n
 const assess = (w, s, asset = 'USDG', who = ALICE) => w.as(who, 'GET', `/api/v1/assess?wallet=${s.wallet}&asset=${asset}`)
-const observeNow = (w, s, who = ALICE) => w.as(who, 'POST', `/api/v1/wallets/${s.wallet}/observe`, {})
+const observeNow = (w, s, who = ALICE) => w.as(who, 'POST', `/api/v1/wallets/item/observe?id=${s.wallet}`, {})
 async function ready(w, s, {reserve = usdg(100), obligation = usdg(300)} = {}) {
-  await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/USDG`, {amount: reserve})
+  await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=USDG`, {amount: reserve})
   if (obligation) await w.as(ALICE, 'POST', '/api/v1/obligations', {wallet_id: s.wallet, asset_id: 'USDG', category: 'debt', funding: 'unfunded',
     outstanding: obligation, due_at: '2026-12-24', label: 'Synthetic invoice'})
 }
@@ -82,9 +82,9 @@ test('O3. observe stores both assets at one block; within 60 s nothing is read a
   tick(2_000)
   assert.equal((await observeNow(w, s)).body.refreshed, true)
   assert.equal(rpc.requests.length, 4)
-  const h = (await w.as(ALICE, 'GET', `/api/v1/wallets/${s.wallet}/observations?asset=USDG`)).body.observations
+  const h = (await w.as(ALICE, 'GET', `/api/v1/wallets/item/observations?id=${s.wallet}&asset=USDG`)).body.observations
   assert.deepEqual(h.map(x => x.block_number), ['1000244', '1000000'])
-  assert.equal((await w.as(ALICE, 'GET', `/api/v1/wallets/${s.wallet}/observations?asset=DOGE`)).status, 400)
+  assert.equal((await w.as(ALICE, 'GET', `/api/v1/wallets/item/observations?id=${s.wallet}&asset=DOGE`)).status, 400)
 })
 
 test('O4. assessment refreshes an observation older than 60 s, cites its block, and logs no address or amount', async () => {
@@ -155,7 +155,7 @@ test('O7. missing USDG code: USDG is asset_mismatch and unavailable, ETH still r
   const {w} = chainWorld({state: {code: false}})
   const s = await signIn(w)
   await ready(w, s)
-  await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/ETH`, {amount: '0'})
+  await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=ETH`, {amount: '0'})
   const u = (await assess(w, s)).body
   assert.deepEqual([u.reliability, u.reasons, u.balance], ['unavailable', ['asset_mismatch'], null])
   const e = (await assess(w, s, 'ETH')).body
@@ -212,7 +212,7 @@ test('O11. the 30 s shared cache serves the same address to a second workspace w
   const o = (await observeNow(w, b, BOB)).body
   assert.deepEqual([o.refreshed, rpc.requests.length, o.observations[1].observed_at], [true, 2, '2026-12-18T12:00:00Z'])
   tick(11_000)
-  await w.as(BOB, 'POST', '/api/v1/wallets/' + b.wallet + '/observe', {})
+  await w.as(BOB, 'POST', '/api/v1/wallets/item/observe?id=' + b.wallet, {})
   assert.equal(rpc.requests.length, 2, 'Bob\'s own minimum age still holds (the cached reading is 31 s old but was stored 11 s ago)')
   tick(50_000)
   await observeNow(w, b, BOB)
@@ -227,9 +227,9 @@ test('O12. another workspace\'s wallet is 404 before any chain request; a bad CH
   const {w, rpc} = chainWorld()
   const a = await signIn(w)
   await w.as(BOB, 'GET', '/api/v1/me')
-  assert.equal((await w.as(BOB, 'POST', `/api/v1/wallets/${a.wallet}/observe`, {})).status, 404)
+  assert.equal((await w.as(BOB, 'POST', `/api/v1/wallets/item/observe?id=${a.wallet}`, {})).status, 404)
   assert.equal((await w.as(BOB, 'GET', `/api/v1/assess?wallet=${a.wallet}&asset=USDG`)).status, 404)
-  assert.equal((await w.as(BOB, 'GET', `/api/v1/wallets/${a.wallet}/observations`)).status, 404)
+  assert.equal((await w.as(BOB, 'GET', `/api/v1/wallets/item/observations?id=${a.wallet}`)).status, 404)
   assert.equal(rpc.requests.length, 0)
   assert.equal((await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${a.wallet}&asset=DOGE`)).status, 400)
   assert.equal(rpc.requests.length, 0, 'a bad asset is refused before any chain request')

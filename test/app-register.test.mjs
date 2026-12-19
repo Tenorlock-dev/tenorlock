@@ -39,7 +39,7 @@ const row = (source_id, extra = {}) => ({source_id, wallet: A1, asset: 'USDG', c
   outstanding: '120.00', due_at: '2026-12-25', label: 'Synthetic GPU invoice ' + source_id, counterparty: 'Example Compute', ...extra})
 const file = (rows, namespace = 'acme-ap') => ({schema: 'tenorlock.obligations/v1', source: {namespace}, chain_id: 46630, obligations: rows})
 const preview = async (w, doc, who = ALICE) => w.as(who, 'POST', '/api/v1/imports', doc)
-const apply = async (w, batch, resolutions = [], who = ALICE, extra = {}) => w.as(who, 'POST', `/api/v1/imports/${batch.id}/apply`,
+const apply = async (w, batch, resolutions = [], who = ALICE, extra = {}) => w.as(who, 'POST', `/api/v1/imports/item/apply?id=${batch.id}`,
   {content_sha256: batch.content_sha256, base_ledger_version: batch.base_ledger_version, resolutions, ...extra})
 const toCsv = (rows) => {
   const cols = ['source_id', 'wallet', 'asset', 'category', 'funding', 'status', 'outstanding', 'escrow_funded_amount', 'due_at', 'label', 'counterparty']
@@ -71,19 +71,19 @@ test('R2. amendments: partial payment, category change keeps the identity, amend
   const s = await signIn(w)
   const o = await create(w, s.wallet, {category: 'promise'})
   const v0 = (await w.as(ALICE, 'GET', '/api/v1/me')).body.workspace.ledger_version
-  let r = await w.as(ALICE, 'PATCH', `/api/v1/obligations/${o.id}`, {expected_revision: 1, outstanding: usdg(60)})
+  let r = await w.as(ALICE, 'PATCH', `/api/v1/obligations/item?id=${o.id}`, {expected_revision: 1, outstanding: usdg(60)})
   assert.equal(r.status, 200, JSON.stringify(r.body))
-  r = await w.as(ALICE, 'PATCH', `/api/v1/obligations/${o.id}`, {expected_revision: 2, category: 'debt'})
-  r = await w.as(ALICE, 'PATCH', `/api/v1/obligations/${o.id}`, {expected_revision: 3, due_at: '2026-12-31', label: 'Renamed'})
+  r = await w.as(ALICE, 'PATCH', `/api/v1/obligations/item?id=${o.id}`, {expected_revision: 2, category: 'debt'})
+  r = await w.as(ALICE, 'PATCH', `/api/v1/obligations/item?id=${o.id}`, {expected_revision: 3, due_at: '2026-12-31', label: 'Renamed'})
   assert.deepEqual(r.body.revisions.map(x => x.kind), ['create', 'partial_payment', 'category_change', 'amend'])
   assert.deepEqual([r.body.id, r.body.category, r.body.outstanding, r.body.edited_since_import], [o.id, 'debt', usdg(60), true])
   assert.equal((await w.as(ALICE, 'GET', '/api/v1/me')).body.workspace.ledger_version, v0 + 3)
   for (const body of [{expected_revision: 4, wallet_id: s.wallet}, {expected_revision: 4, asset_id: 'ETH'}, {expected_revision: 4}, {outstanding: '1'}])
-    assert.equal((await w.as(ALICE, 'PATCH', `/api/v1/obligations/${o.id}`, body)).status, 400, JSON.stringify(body))
+    assert.equal((await w.as(ALICE, 'PATCH', `/api/v1/obligations/item?id=${o.id}`, body)).status, 400, JSON.stringify(body))
   // Partly into escrow: 100 of 160 would be deducted once, never twice.
-  r = await w.as(ALICE, 'PATCH', `/api/v1/obligations/${o.id}`, {expected_revision: 4, funding: 'partially_funded', escrow_funded_amount: usdg(20), outstanding: usdg(40)})
+  r = await w.as(ALICE, 'PATCH', `/api/v1/obligations/item?id=${o.id}`, {expected_revision: 4, funding: 'partially_funded', escrow_funded_amount: usdg(20), outstanding: usdg(40)})
   assert.equal(r.status, 200, JSON.stringify(r.body))
-  r = await w.as(ALICE, 'PATCH', `/api/v1/obligations/${o.id}`, {expected_revision: 5, funding: 'escrow_funded', escrow_funded_amount: usdg(60), outstanding: '0'})
+  r = await w.as(ALICE, 'PATCH', `/api/v1/obligations/item?id=${o.id}`, {expected_revision: 5, funding: 'escrow_funded', escrow_funded_amount: usdg(60), outstanding: '0'})
   assert.deepEqual([r.status, r.body.funding, r.body.outstanding], [200, 'escrow_funded', '0'])
 })
 
@@ -91,9 +91,9 @@ test('R3. a stale expected_revision is 409 stale_revision for amendments and tra
   const w = world()
   const s = await signIn(w)
   const o = await create(w, s.wallet)
-  await w.as(ALICE, 'PATCH', `/api/v1/obligations/${o.id}`, {expected_revision: 1, label: 'Changed'})
+  await w.as(ALICE, 'PATCH', `/api/v1/obligations/item?id=${o.id}`, {expected_revision: 1, label: 'Changed'})
   for (const [method, path, body] of [['PATCH', '', {expected_revision: 1, label: 'Again'}], ['POST', '/settle', {expected_revision: 1}], ['POST', '/cancel', {expected_revision: 1}]]) {
-    const r = await w.as(ALICE, method, `/api/v1/obligations/${o.id}${path}`, body)
+    const r = await w.as(ALICE, method, `/api/v1/obligations/item${path}?id=${o.id}`, body)
     assert.deepEqual([r.status, r.body.error, r.body.reason], [409, 'conflict', 'stale_revision'], path)
   }
 })
@@ -102,22 +102,22 @@ test('R4. every invalid transition is rejected with 409 invalid_transition; reop
   const w = world()
   const s = await signIn(w)
   const settled = await create(w, s.wallet), cancelled = await create(w, s.wallet), open = await create(w, s.wallet)
-  assert.equal((await w.as(ALICE, 'POST', `/api/v1/obligations/${settled.id}/settle`, {expected_revision: 1})).body.status, 'settled')
-  assert.equal((await w.as(ALICE, 'POST', `/api/v1/obligations/${cancelled.id}/cancel`, {expected_revision: 1})).body.status, 'cancelled')
+  assert.equal((await w.as(ALICE, 'POST', `/api/v1/obligations/item/settle?id=${settled.id}`, {expected_revision: 1})).body.status, 'settled')
+  assert.equal((await w.as(ALICE, 'POST', `/api/v1/obligations/item/cancel?id=${cancelled.id}`, {expected_revision: 1})).body.status, 'cancelled')
   const invalid = [
     [settled.id, 'POST', '/settle', {expected_revision: 2}], [settled.id, 'POST', '/cancel', {expected_revision: 2}],
     [cancelled.id, 'POST', '/settle', {expected_revision: 2}], [cancelled.id, 'POST', '/cancel', {expected_revision: 2}],
     [open.id, 'POST', '/reopen', {expected_revision: 1, reason: 'not closed'}],
     [settled.id, 'PATCH', '', {expected_revision: 2, label: 'Edit after settle'}], [cancelled.id, 'PATCH', '', {expected_revision: 2, label: 'Edit after cancel'}]]
   for (const [id, method, path, body] of invalid) {
-    const r = await w.as(ALICE, method, `/api/v1/obligations/${id}${path}`, body)
+    const r = await w.as(ALICE, method, `/api/v1/obligations/item${path}?id=${id}`, body)
     assert.deepEqual([r.status, r.body.reason], [409, 'invalid_transition'], `${method} ${path} on ${id === open.id ? 'open' : id === settled.id ? 'settled' : 'cancelled'}`)
   }
   for (const reason of [undefined, '', '   '])
-    assert.equal((await w.as(ALICE, 'POST', `/api/v1/obligations/${settled.id}/reopen`, {expected_revision: 2, reason})).status, 400)
-  const reopened = await w.as(ALICE, 'POST', `/api/v1/obligations/${settled.id}/reopen`, {expected_revision: 2, reason: 'Payment bounced'})
+    assert.equal((await w.as(ALICE, 'POST', `/api/v1/obligations/item/reopen?id=${settled.id}`, {expected_revision: 2, reason})).status, 400)
+  const reopened = await w.as(ALICE, 'POST', `/api/v1/obligations/item/reopen?id=${settled.id}`, {expected_revision: 2, reason: 'Payment bounced'})
   assert.deepEqual([reopened.body.status, reopened.body.revisions.at(-1).kind, reopened.body.revisions.at(-1).reason], ['open', 'reopen', 'Payment bounced'])
-  assert.equal((await w.as(ALICE, 'POST', `/api/v1/obligations/${cancelled.id}/reopen`, {expected_revision: 2, reason: 'Cancelled by mistake'})).status, 200)
+  assert.equal((await w.as(ALICE, 'POST', `/api/v1/obligations/item/reopen?id=${cancelled.id}`, {expected_revision: 2, reason: 'Cancelled by mistake'})).status, 200)
 })
 
 test('R5. another workspace\'s obligation, wallet or reserve is 404', async () => {
@@ -125,11 +125,11 @@ test('R5. another workspace\'s obligation, wallet or reserve is 404', async () =
   const a = await signIn(w, ALICE, [A1])
   const b = await signIn(w, BOB, [A2])
   const o = await create(w, a.wallet)
-  assert.equal((await w.as(BOB, 'GET', `/api/v1/obligations/${o.id}`)).status, 404)
-  assert.equal((await w.as(BOB, 'PATCH', `/api/v1/obligations/${o.id}`, {expected_revision: 1, label: 'Mine now'})).status, 404)
-  assert.equal((await w.as(BOB, 'POST', `/api/v1/obligations/${o.id}/settle`, {expected_revision: 1})).status, 404)
+  assert.equal((await w.as(BOB, 'GET', `/api/v1/obligations/item?id=${o.id}`)).status, 404)
+  assert.equal((await w.as(BOB, 'PATCH', `/api/v1/obligations/item?id=${o.id}`, {expected_revision: 1, label: 'Mine now'})).status, 404)
+  assert.equal((await w.as(BOB, 'POST', `/api/v1/obligations/item/settle?id=${o.id}`, {expected_revision: 1})).status, 404)
   assert.equal((await w.as(BOB, 'POST', '/api/v1/obligations', {wallet_id: a.wallet, asset_id: 'USDG', category: 'debt', funding: 'unfunded', outstanding: '1', due_at: '2026-12-20', label: 'x'})).status, 404)
-  assert.equal((await w.as(BOB, 'PUT', `/api/v1/reserves/${a.wallet}/USDG`, {amount: '0'})).status, 404)
+  assert.equal((await w.as(BOB, 'PUT', `/api/v1/reserves/item?wallet=${a.wallet}&asset=USDG`, {amount: '0'})).status, 404)
   assert.equal((await w.as(BOB, 'GET', `/api/v1/assess?wallet=${a.wallet}&asset=USDG`)).status, 404)
   assert.equal((await w.as(BOB, 'GET', '/api/v1/obligations')).body.obligations.length, 0)
   assert.ok(b.wallet)
@@ -142,14 +142,14 @@ test('R6. reserves: unset is not_configured (never zero), 0 is valid, each chang
   const s = await signIn(w)
   let list = (await w.as(ALICE, 'GET', '/api/v1/reserves')).body.reserves
   assert.deepEqual(list.map(r => [r.asset_id, r.status, r.amount]), [[ETH, 'not_configured', null], [USDG, 'not_configured', null]])
-  let r = await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/USDG`, {amount: '0'})
+  let r = await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=USDG`, {amount: '0'})
   assert.deepEqual([r.status, r.body.amount, r.body.revision, r.body.asset_id], [200, '0', 1, USDG])
-  r = await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/${encodeURIComponent(USDG)}`, {amount: usdg(150), expected_revision: 1})
+  r = await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=${encodeURIComponent(USDG)}`, {amount: usdg(150), expected_revision: 1})
   assert.deepEqual([r.status, r.body.revision], [200, 2])
-  r = await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/USDG`, {amount: usdg(1), expected_revision: 1})
+  r = await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=USDG`, {amount: usdg(1), expected_revision: 1})
   assert.deepEqual([r.status, r.body.reason], [409, 'stale_revision'])
-  for (const amount of ['-1', '1.5', '', '01', 1]) assert.equal((await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/USDG`, {amount})).status, 400, String(amount))
-  assert.equal((await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/DOGE`, {amount: '1'})).status, 400)
+  for (const amount of ['-1', '1.5', '', '01', 1]) assert.equal((await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=USDG`, {amount})).status, 400, String(amount))
+  assert.equal((await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=DOGE`, {amount: '1'})).status, 400)
   list = (await w.as(ALICE, 'GET', '/api/v1/reserves')).body.reserves
   assert.deepEqual(list.find(x => x.asset_id === USDG), {wallet_id: s.wallet, asset_id: USDG, status: 'set', amount: usdg(150), revision: 2, set_at: '2026-12-18T12:00:00Z'})
   assert.equal(count(w, 'SELECT count(*) n FROM reserves WHERE superseded_at IS NOT NULL'), 1)
@@ -225,9 +225,9 @@ test('I4. each conflict type with each resolution', async () => {
   const base = await preview(w, file([row('edited'), row('identity'), row('closed'), row('closed-2')]))
   assert.equal((await apply(w, base.body)).status, 200)
   const ids = Object.fromEntries((await w.as(ALICE, 'GET', '/api/v1/obligations')).body.obligations.map(o => [o.source_id, o.id]))
-  await w.as(ALICE, 'PATCH', `/api/v1/obligations/${ids.edited}`, {expected_revision: 1, label: 'Edited by hand'})
-  await w.as(ALICE, 'POST', `/api/v1/obligations/${ids.closed}/settle`, {expected_revision: 1})
-  await w.as(ALICE, 'POST', `/api/v1/obligations/${ids['closed-2']}/settle`, {expected_revision: 1})
+  await w.as(ALICE, 'PATCH', `/api/v1/obligations/item?id=${ids.edited}`, {expected_revision: 1, label: 'Edited by hand'})
+  await w.as(ALICE, 'POST', `/api/v1/obligations/item/settle?id=${ids.closed}`, {expected_revision: 1})
+  await w.as(ALICE, 'POST', `/api/v1/obligations/item/settle?id=${ids['closed-2']}`, {expected_revision: 1})
   const next = [row('edited', {outstanding: '130'}), row('identity', {wallet: A2}), row('closed'), row('closed-2', {status: 'cancelled'}), row('dup'), row('dup', {outstanding: '1'})]
   let p = await preview(w, file(next))
   const reasons = Object.fromEntries(p.body.rows.map(r => [r.row_no, [r.action, r.reason]]))
@@ -251,7 +251,7 @@ test('I4. each conflict type with each resolution', async () => {
   // keep_register everywhere: nothing changes, the edited flag stays.
   const kept = await apply(w, p.body, keepAll)
   assert.deepEqual([kept.status, kept.body.summary.applied.resolved_keep_register], [200, 6])
-  const after = (await w.as(ALICE, 'GET', `/api/v1/obligations/${ids.edited}`)).body
+  const after = (await w.as(ALICE, 'GET', `/api/v1/obligations/item?id=${ids.edited}`)).body
   assert.deepEqual([after.label, after.edited_since_import, after.revision], ['Edited by hand', true, 2])
   assert.equal(count(w, "SELECT count(*) n FROM obligations WHERE source_id = 'dup'"), 0)
   // take_import where allowed: the edited row takes the file value and clears the flag; the settled row reopens with a reason.
@@ -259,13 +259,13 @@ test('I4. each conflict type with each resolution', async () => {
   const take = await apply(w, p.body, [{row_no: 1, decision: 'take_import', reason: 'Accounting is the source of truth'}, {row_no: 2, decision: 'keep_register'},
     {row_no: 3, decision: 'take_import', reason: 'Payment bounced'}, {row_no: 4, decision: 'keep_register'}, {row_no: 5, decision: 'keep_register'}, {row_no: 6, decision: 'keep_register'}])
   assert.equal(take.status, 200, JSON.stringify(take.body))
-  const edited = (await w.as(ALICE, 'GET', `/api/v1/obligations/${ids.edited}`)).body
+  const edited = (await w.as(ALICE, 'GET', `/api/v1/obligations/item?id=${ids.edited}`)).body
   assert.deepEqual([edited.outstanding, edited.edited_since_import, edited.revisions.at(-1).kind, edited.revisions.at(-1).reason],
     ['130000000', false, 'conflict_resolution', 'Accounting is the source of truth'])
-  const closed = (await w.as(ALICE, 'GET', `/api/v1/obligations/${ids.closed}`)).body
+  const closed = (await w.as(ALICE, 'GET', `/api/v1/obligations/item?id=${ids.closed}`)).body
   assert.deepEqual([closed.status, closed.revisions.at(-1).kind], ['open', 'conflict_resolution'])
-  assert.equal((await w.as(ALICE, 'GET', `/api/v1/obligations/${ids.identity}`)).body.wallet_id, s.wallets[0])
-  assert.deepEqual((await w.as(ALICE, 'GET', `/api/v1/imports/${p.body.id}`)).body.rows.map(r => r.resolution),
+  assert.equal((await w.as(ALICE, 'GET', `/api/v1/obligations/item?id=${ids.identity}`)).body.wallet_id, s.wallets[0])
+  assert.deepEqual((await w.as(ALICE, 'GET', `/api/v1/imports/item?id=${p.body.id}`)).body.rows.map(r => r.resolution),
     ['take_import', 'keep_register', 'take_import', 'keep_register', 'keep_register', 'keep_register'])
   // An update of a row that was not edited by hand is a plain import_update.
   p = await preview(w, file([row('identity', {wallet: A1, label: 'Relabelled'})]))
@@ -287,7 +287,7 @@ test('I6. the apply is atomic: an injected failure on the last statement leaves 
   const w = world()
   await signIn(w)
   await apply(w, (await preview(w, file([row('a')]))).body)
-  await w.as(ALICE, 'PATCH', `/api/v1/obligations/${(await w.as(ALICE, 'GET', '/api/v1/obligations')).body.obligations[0].id}`, {expected_revision: 1, label: 'Hand edit'})
+  await w.as(ALICE, 'PATCH', `/api/v1/obligations/item?id=${(await w.as(ALICE, 'GET', '/api/v1/obligations')).body.obligations[0].id}`, {expected_revision: 1, label: 'Hand edit'})
   const p = await preview(w, file([row('a', {outstanding: '7'}), row('b'), row('c')]))
   const tables = ['obligations', 'obligation_revisions', 'import_rows', 'import_batches', 'audit_events', 'write_guard']
   const snap = () => [...tables.map(t => count(w, `SELECT count(*) n FROM ${t}`)), w.env.LEDGER.raw.prepare('SELECT ledger_version v FROM workspaces').get().v,
@@ -325,15 +325,15 @@ test('I8. previews expire after 24 hours; a discarded preview cannot be applied'
   const p = await preview(w, file([row('a')]))
   assert.equal(p.body.expires_at, '2026-12-19T12:00:00Z')
   const d = await preview(w, file([row('b')]))
-  assert.equal((await w.as(ALICE, 'POST', `/api/v1/imports/${d.body.id}/discard`, {})).body.status, 'discarded')
+  assert.equal((await w.as(ALICE, 'POST', `/api/v1/imports/item/discard?id=${d.body.id}`, {})).body.status, 'discarded')
   assert.deepEqual((await apply(w, d.body)).body.reason, 'preview_closed')
-  assert.deepEqual((await w.as(ALICE, 'POST', `/api/v1/imports/${d.body.id}/discard`, {})).body.reason, 'preview_closed')
+  assert.deepEqual((await w.as(ALICE, 'POST', `/api/v1/imports/item/discard?id=${d.body.id}`, {})).body.reason, 'preview_closed')
   w.advance(24 * 3600 * 1000)
   const r = await apply(w, p.body)
   assert.deepEqual([r.status, r.body.reason], [409, 'preview_expired'])
   const statuses = Object.fromEntries((await w.as(ALICE, 'GET', '/api/v1/imports')).body.imports.map(b => [b.id, b.status]))
   assert.deepEqual([statuses[p.body.id], statuses[d.body.id]], ['expired', 'discarded'])
-  assert.equal((await w.as(BOB, 'GET', `/api/v1/imports/${p.body.id}`)).status, 404)
+  assert.equal((await w.as(BOB, 'GET', `/api/v1/imports/item?id=${p.body.id}`)).status, 404)
 })
 
 test('I9. a 500-row apply is one batch with a fixed number of statements', async () => {
@@ -378,10 +378,10 @@ test('A1. assessment: balance - obligations - reserve, with provenance, exclusio
   const a = await create(w, s.wallet, {outstanding: usdg(300)})
   const b = await create(w, s.wallet, {outstanding: usdg(400)})
   const c = await create(w, s.wallet, {outstanding: usdg(50)})
-  await w.as(ALICE, 'POST', `/api/v1/obligations/${c.id}/settle`, {expected_revision: 1})
+  await w.as(ALICE, 'POST', `/api/v1/obligations/item/settle?id=${c.id}`, {expected_revision: 1})
   await create(w, s.wallet, {funding: 'escrow_funded', outstanding: '0', escrow_funded_amount: usdg(10)})
   await create(w, s.wallet, {asset_id: 'ETH', outstanding: '1000000000000000000'})   // another asset never mixes in
-  await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/USDG`, {amount: usdg(150)})
+  await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=USDG`, {amount: usdg(150)})
   const obs = observe(w, s, s.wallet)
   const r = await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${s.wallet}&asset=USDG&proposal=${usdg(100)}`)
   assert.equal(r.status, 200, JSON.stringify(r.body))
@@ -406,7 +406,7 @@ test('A2. unknown stays unknown: no reserve, no observation, an unavailable read
   let x = (await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${s.wallet}&asset=USDG`)).body
   assert.deepEqual([x.reliability, x.reasons, x.balance, x.reserve, x.available, x.arithmetic_result, x.freshness],
     ['unavailable', ['balance_unavailable', 'reserve_not_configured'], null, null, null, null, null])
-  await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/USDG`, {amount: '0'})
+  await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=USDG`, {amount: '0'})
   observe(w, s, s.wallet, {status: 'unavailable'})
   w.advance(1000)
   x = (await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${s.wallet}&asset=USDG`)).body
@@ -417,7 +417,7 @@ test('A2. unknown stays unknown: no reserve, no observation, an unavailable read
   assert.deepEqual([x.reliability, x.reasons, x.freshness], ['indeterminate', ['balance_stale'], 'stale'])
   observe(w, s, s.wallet)
   await apply(w, (await preview(w, file([row('a')]))).body)
-  await w.as(ALICE, 'PATCH', `/api/v1/obligations/${(await w.as(ALICE, 'GET', '/api/v1/obligations')).body.obligations.find(o => o.source_id === 'a').id}`, {expected_revision: 1, label: 'Hand'})
+  await w.as(ALICE, 'PATCH', `/api/v1/obligations/item?id=${(await w.as(ALICE, 'GET', '/api/v1/obligations')).body.obligations.find(o => o.source_id === 'a').id}`, {expected_revision: 1, label: 'Hand'})
   await preview(w, file([row('a', {outstanding: '9'})]))
   x = (await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${s.wallet}&asset=USDG`)).body
   assert.deepEqual([x.reliability, x.reasons, x.coverage_detail.pending_conflicts], ['indeterminate', ['pending_conflicts'], 1])
@@ -443,9 +443,9 @@ test('C1. coverage: sources, pending previews and conflicts, exclusions, unknown
   const w = world()
   const s = await signIn(w)
   const m = await create(w, s.wallet)
-  await w.as(ALICE, 'POST', `/api/v1/obligations/${m.id}/cancel`, {expected_revision: 1})
+  await w.as(ALICE, 'POST', `/api/v1/obligations/item/cancel?id=${m.id}`, {expected_revision: 1})
   await apply(w, (await preview(w, file([row('a')]))).body)
-  await w.as(ALICE, 'PATCH', `/api/v1/obligations/${(await w.as(ALICE, 'GET', '/api/v1/obligations')).body.obligations.find(o => o.source_id === 'a').id}`, {expected_revision: 1, label: 'Hand'})
+  await w.as(ALICE, 'PATCH', `/api/v1/obligations/item?id=${(await w.as(ALICE, 'GET', '/api/v1/obligations')).body.obligations.find(o => o.source_id === 'a').id}`, {expected_revision: 1, label: 'Hand'})
   await preview(w, file([row('a', {outstanding: '9'})]))
   observe(w, s, s.wallet)
   const c = (await w.as(ALICE, 'GET', '/api/v1/coverage')).body
@@ -462,16 +462,16 @@ test('P1. replay after a register edit, a reserve change and a conflict resoluti
   const s = await signIn(w)
   await apply(w, (await preview(w, file([row('imp-1', {outstanding: '200'})]))).body)
   const manual = await create(w, s.wallet, {outstanding: usdg(300)})
-  await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/USDG`, {amount: usdg(100)})
+  await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=USDG`, {amount: usdg(100)})
   observe(w, s, s.wallet)
   const original = (await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${s.wallet}&asset=USDG&proposal=${usdg(50)}`)).body
   assert.equal(original.reliability, 'determinate')
   // Later: a hand edit, a new reserve, an import conflict resolved by taking the import, a new obligation, a new observation.
   w.advance(60_000)
-  await w.as(ALICE, 'PATCH', `/api/v1/obligations/${manual.id}`, {expected_revision: 1, outstanding: usdg(250)})
-  await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/USDG`, {amount: usdg(10)})
+  await w.as(ALICE, 'PATCH', `/api/v1/obligations/item?id=${manual.id}`, {expected_revision: 1, outstanding: usdg(250)})
+  await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=USDG`, {amount: usdg(10)})
   const imp = (await w.as(ALICE, 'GET', '/api/v1/obligations')).body.obligations.find(o => o.source_id === 'imp-1')
-  await w.as(ALICE, 'PATCH', `/api/v1/obligations/${imp.id}`, {expected_revision: 1, label: 'Hand'})
+  await w.as(ALICE, 'PATCH', `/api/v1/obligations/item?id=${imp.id}`, {expected_revision: 1, label: 'Hand'})
   const p = await preview(w, file([row('imp-1', {outstanding: '500'})]))
   assert.equal((await apply(w, p.body, [{row_no: 1, decision: 'take_import'}])).status, 200)
   await create(w, s.wallet, {outstanding: usdg(1)})
@@ -492,7 +492,7 @@ test('P2. a tampered receipt, an unknown key, another workspace\'s receipt and a
   const w = world()
   const s = await signIn(w)
   const b = await signIn(w, BOB, [A2])
-  await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/USDG`, {amount: '0'})
+  await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=USDG`, {amount: '0'})
   observe(w, s, s.wallet)
   const receipt = (await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${s.wallet}&asset=USDG`)).body.replay_receipt
   const [v, kid, payload, mac] = receipt.split('.')
@@ -516,7 +516,7 @@ test('P5. a receipt for 500 obligations replays; one over the size limit is inva
   const w = world()
   const s = await signIn(w)
   await apply(w, (await preview(w, file(Array.from({length: 500}, (_, i) => row(`r-${i}`))))).body)
-  await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/USDG`, {amount: '0'})
+  await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=USDG`, {amount: '0'})
   observe(w, s, s.wallet, {amount: usdg(100000)})
   const original = (await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${s.wallet}&asset=USDG`)).body
   assert.ok(original.replay_receipt.length > 16_384, String(original.replay_receipt.length))
@@ -530,14 +530,14 @@ test('P6. an agent credential, live or revoked, cannot replay in P5 (the agent r
   const s = await signIn(w)
   w.env.LEDGER.raw.prepare('INSERT INTO operator_service_tokens (workspace_id, operator_id, access_service_identity, created_at) VALUES (?, (SELECT operator_id FROM workspaces WHERE id = ?), ?, ?)')
     .run(s.workspace, s.workspace, 'svc-a.access', '2026-12-18T12:00:00Z')
-  await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/USDG`, {amount: '0'})
+  await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=USDG`, {amount: '0'})
   observe(w, s, s.wallet)
   const receipt = (await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${s.wallet}&asset=USDG`)).body.replay_receipt
   const {agent, token} = await newAgent(w, ALICE, [{kind: 'wallet', value: s.wallet}, {kind: 'tool', value: 'get_commitments'}])
   const asAgent = async () => w.call('POST', '/api/v1/assess/replay', {token: await w.serviceJwt('svc-a.access'), bearer: token, body: {receipt}})
   const live = await asAgent()
   assert.ok([401, 403].includes(live.status), JSON.stringify(live))
-  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/${agent.id}/revoke`, {})).status, 200)
+  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${agent.id}`, {})).status, 200)
   const revoked = await asAgent()
   assert.ok([401, 403].includes(revoked.status), JSON.stringify(revoked))
   assert.equal(revoked.body.replayed, undefined)
@@ -547,7 +547,7 @@ test('P3. replay never substitutes current values for pruned history: 410 replay
   const w = world()
   const s = await signIn(w)
   await create(w, s.wallet)
-  await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/USDG`, {amount: '0'})
+  await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=USDG`, {amount: '0'})
   const obs = observe(w, s, s.wallet)
   const receipt = (await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${s.wallet}&asset=USDG`)).body.replay_receipt
   observe(w, s, s.wallet)
@@ -559,7 +559,7 @@ test('P3. replay never substitutes current values for pruned history: 410 replay
 test('P4. a reorg after the assessment is reported in changes_since; the replayed reasons stay the original ones', async () => {
   const w = world()
   const s = await signIn(w)
-  await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/USDG`, {amount: '0'})
+  await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=USDG`, {amount: '0'})
   const obs = observe(w, s, s.wallet)
   const original = (await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${s.wallet}&asset=USDG`)).body
   w.env.LEDGER.raw.prepare("UPDATE observations SET status = 'superseded' WHERE id = ?").run(obs)
@@ -611,7 +611,7 @@ test('E1. export carries the register, reserves and import history; deletion rem
   const w = world()
   const s = await signIn(w)
   await create(w, s.wallet)
-  await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/USDG`, {amount: '7'})
+  await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=USDG`, {amount: '7'})
   await apply(w, (await preview(w, file([row('a')]))).body)
   const e = (await w.as(ALICE, 'GET', '/api/v1/export')).body
   assert.deepEqual([e.obligations.length, e.reserves.length, e.imports.length, e.imports[0].rows.length], [2, 1, 1, 1])
@@ -665,7 +665,7 @@ test('K11. an import update racing a manual edit of the same row: never both, no
     const p = (await preview(w, file([row('a', {outstanding: '7'})]))).body
     assert.equal(p.rows[0].action, 'update')
     w.env.LEDGER = jittered(w.env.LEDGER, seed)
-    const [imp, edit] = await Promise.all([apply(w, p), w.as(ALICE, 'PATCH', `/api/v1/obligations/${id}`, {expected_revision: 1, label: 'Hand edit'})])
+    const [imp, edit] = await Promise.all([apply(w, p), w.as(ALICE, 'PATCH', `/api/v1/obligations/item?id=${id}`, {expected_revision: 1, label: 'Hand edit'})])
     const pair = [imp.status, edit.status]
     assert.ok(JSON.stringify(pair) === '[200,409]' || JSON.stringify(pair) === '[409,200]', `seed ${seed}: ${JSON.stringify([imp.body, edit.body])}`)
     const o = w.env.LEDGER.raw.prepare('SELECT outstanding, label, revision FROM obligations').get()
@@ -705,7 +705,7 @@ test('D2. possible duplicates are flagged, never blocking: same terms as an open
   const q = await preview(w, file([row('x-1', {outstanding: '5'}), row('x-2', {outstanding: '5'})], 'other'))
   assert.deepEqual(q.body.rows.map(r => r.possible_duplicate_of), [null, 'row:1'])
   // A settled obligation with the same terms is not flagged.
-  await w.as(ALICE, 'POST', `/api/v1/obligations/${manual.id}/settle`, {expected_revision: 1})
+  await w.as(ALICE, 'POST', `/api/v1/obligations/item/settle?id=${manual.id}`, {expected_revision: 1})
   const r = await preview(w, file([row('new-1')], 'third'))
   assert.equal(r.body.rows[0].possible_duplicate_of, null)
   assert.equal((await apply(w, p.body)).status, 409, 'the register moved (settle), so the older preview is ledger_changed')
@@ -717,7 +717,7 @@ test('A3. negative available is reported exactly, never clamped to zero', async 
   const w = world()
   const s = await signIn(w)
   await create(w, s.wallet, {outstanding: usdg(300)})
-  await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/USDG`, {amount: usdg(50)})
+  await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=USDG`, {amount: usdg(50)})
   observe(w, s, s.wallet, {amount: usdg(100)})
   let x = (await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${s.wallet}&asset=USDG`)).body
   assert.deepEqual([x.balance, x.obligations, x.reserve, x.available, x.remaining, x.shortfall, x.arithmetic_result, x.reliability],
@@ -736,7 +736,7 @@ test('A3. negative available is reported exactly, never clamped to zero', async 
 test('P7. receipt integrity: spliced parts, a retired key, padding, a re-labelled key and an unknown payload key are all invalid_receipt', async () => {
   const w = world()
   const s = await signIn(w)
-  await w.as(ALICE, 'PUT', `/api/v1/reserves/${s.wallet}/USDG`, {amount: '0'})
+  await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${s.wallet}&asset=USDG`, {amount: '0'})
   observe(w, s, s.wallet)
   const a = (await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${s.wallet}&asset=USDG`)).body.replay_receipt
   const b = (await w.as(ALICE, 'GET', `/api/v1/assess?wallet=${s.wallet}&asset=USDG&proposal=5`)).body.replay_receipt

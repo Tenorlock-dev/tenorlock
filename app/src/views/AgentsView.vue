@@ -32,11 +32,11 @@ function startEdit(a: Row) {
 }
 async function saveGrants() {
   const grants = [...wallets.value.map(value => ({kind: 'wallet', value})), ...tools.value.map(value => ({kind: 'tool', value}))]
-  if (await run(() => api.put(`/api/v1/agents/${editing.value}/grants`, {grants}), 'Grants saved. They apply from the agent\'s next request.')) { editing.value = null; await load() }
+  if (await run(() => api.put(`/api/v1/agents/item/grants?id=${editing.value}`, {grants}), 'Grants saved. They apply from the agent\'s next request.')) { editing.value = null; await load() }
 }
 async function revoke(a: Row) {
   if (!window.confirm(`Revoke ${a.name}? Its next request will be refused. This cannot be undone.`)) return
-  if (await run(() => api.post(`/api/v1/agents/${a.id}/revoke`, {}), 'Agent revoked.')) await load()
+  if (await run(() => api.post(`/api/v1/agents/item/revoke?id=${a.id}`, {}), 'Agent revoked.')) await load()
 }
 async function copy() { try { await navigator.clipboard.writeText(secret.value!.token); state.status = 'Token copied.' } catch { state.status = 'Select the token and copy it.' } }
 const walletLabel = (id: string) => state.wallets.find(w => w.id === id)?.label ?? id

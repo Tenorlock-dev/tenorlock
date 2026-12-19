@@ -14,7 +14,7 @@ async function save(r: Record<string, any>) {
   if (!parsed.ok) { errors.value[key(r)] = parsed.message; return }
   errors.value[key(r)] = ''
   const body = {amount: parsed.value, ...(r.revision !== null ? {expected_revision: r.revision} : {})}
-  if (await run(() => api.put(`/api/v1/reserves/${r.wallet_id}/${encodeURIComponent(r.asset_id)}`, body), 'Reserve saved.')) {
+  if (await run(() => api.put(`/api/v1/reserves/item?wallet=${r.wallet_id}&asset=${encodeURIComponent(r.asset_id)}`, body), 'Reserve saved.')) {
     drafts.value[key(r)] = ''
     await load()
   }

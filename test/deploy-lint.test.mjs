@@ -146,6 +146,7 @@ test('DL4. a tree without the RPC ceiling or the array refusal (such as 12435b7)
   assert.ok(problems.some(p => p.includes('built before the RPC ceiling')))
   assert.ok(problems.some(p => p.includes('built before the single-message rule')))
   assert.ok(problems.some(p => p.includes('built before the checkpoint')))
+  assert.ok(problems.some(p => p.includes('built before fixed paths')))
   // The tree at 26abd1c has no checkpoint: refused for n as well.
   const d32 = mkdtempSync(join(tmpdir(), 'tlk-lint-d32-'))
   for (const f of ['migrations-ledger/0007_rpc_budget.sql', 'src/app/app.ts', 'src/chain/rpc.ts', 'src/app/auth.ts', 'src/app/store.ts']) {
@@ -154,6 +155,21 @@ test('DL4. a tree without the RPC ceiling or the array refusal (such as 12435b7)
   }
   const before = L(rendered('n'), {kind: 'n', gate: 'g1', root: d32})
   assert.deepEqual(before, ['n: this tree does not check the recovery checkpoint (built before the checkpoint)'], 'only the missing control migration 0005')
+})
+
+test('DL18. a tree whose routes carry an ID in the URL path (such as 4946ee5) is refused for n', () => {
+  const tree = mkdtempSync(join(tmpdir(), 'tlk-lint-path-'))
+  for (const f of ['migrations-ledger/0007_rpc_budget.sql', 'migrations-control/0005_narrowing_chain.sql', 'src/app/app.ts', 'src/chain/rpc.ts', 'src/app/auth.ts', 'src/app/store.ts']) {
+    mkdirSync(join(tree, f, '..'), {recursive: true})
+    cpSync(join(ROOT, f), join(tree, f))
+  }
+  assert.deepEqual(L(rendered('n'), {kind: 'n', gate: 'g1', root: tree}), [], 'the current tree passes')
+  const app = readFileSync(join(ROOT, 'src/app/app.ts'), 'utf8')
+  const message = 'n: this tree puts IDs in logged URL paths (built before fixed paths)'
+  writeFileSync(join(tree, 'src/app/app.ts'), app.replace("'/api/v1/wallets/item'", "'/api/v1/wallets/{id}'"))
+  assert.deepEqual(L(rendered('n'), {kind: 'n', gate: 'g1', root: tree}), [message], 'a path parameter')
+  writeFileSync(join(tree, 'src/app/app.ts'), app.replace('if (known) log(', 'log('))
+  assert.deepEqual(L(rendered('n'), {kind: 'n', gate: 'g1', root: tree}), [message], 'a line for an unknown path')
 })
 
 test('DL7. the checkpoint class may not restore itself, read bindings or reach the network', () => {

@@ -95,7 +95,7 @@ export async function setup(w, who, service, {address = SHARED_ADDRESS, label = 
 export async function newAgent(w, who, grants, extra = {}) {
   const made = await w.as(who, 'POST', '/api/v1/agents', {name: 'Payroll bot', ...extra})
   assert.equal(made.status, 201, JSON.stringify(made.body))
-  if (grants) assert.equal((await w.as(who, 'PUT', `/api/v1/agents/${made.body.agent.id}/grants`, {grants})).status, 200)
+  if (grants) assert.equal((await w.as(who, 'PUT', `/api/v1/agents/item/grants?id=${made.body.agent.id}`, {grants})).status, 200)
   return made.body
 }
 export const commitmentsPath = wallet => `/api/v1/agent/commitments?wallet_id=${wallet}&asset_id=${encodeURIComponent(USDG)}`

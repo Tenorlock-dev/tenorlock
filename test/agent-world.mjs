@@ -25,7 +25,7 @@ export async function agentWorld() {
     outstanding: '125000000', due_at: '2026-12-20', label: 'Synthetic payroll run'})
   assert.equal(made.status, 201, JSON.stringify(made.body))
   const other = (await w.as(ALICE, 'POST', '/api/v1/wallets', {address: A2, label: 'Synthetic payroll'})).body.id
-  assert.equal((await w.as(ALICE, 'PUT', `/api/v1/reserves/${a.wallet}/USDG`, {amount: usdg(100)})).status, 200)
+  assert.equal((await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${a.wallet}&asset=USDG`, {amount: usdg(100)})).status, 200)
   const escrow = await w.as(ALICE, 'POST', '/api/v1/obligations', {wallet_id: a.wallet, asset_id: 'USDG', category: 'debt', funding: 'escrow_funded',
     escrow_funded_amount: usdg(40), outstanding: '0', due_at: '2026-12-22', label: 'Synthetic escrowed invoice'})
   assert.equal(escrow.status, 201, JSON.stringify(escrow.body))

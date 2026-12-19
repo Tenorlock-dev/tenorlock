@@ -132,13 +132,13 @@ export async function refresh(db: D1Database, chain: Chain | null, scope: Worksp
   return {refreshed: true, reason: null, outcome}
 }
 
-// POST /api/v1/wallets/{id}/observe: after the refresh (minimum age applies), the newest observation per asset.
+// POST /api/v1/wallets/item/observe?id=: after the refresh (minimum age applies), the newest observation per asset.
 export async function observeWallet(db: D1Database, scope: WorkspaceScope, walletId: string, result: RefreshResult) {
   const rows = (await db.prepare(OBSERVE_LATEST_SQL).bind(scope.workspaceId, scope.workspaceId, walletId).all<Row>()).results
   return {wallet_id: walletId, refreshed: result.refreshed, skipped_reason: result.reason, observations: rows.map(observationView)}
 }
 
-// GET /api/v1/wallets/{id}/observations[?asset=]: the retained history, newest first.
+// GET /api/v1/wallets/item/observations?id=[&asset=]: the retained history, newest first.
 export async function observationHistory(db: D1Database, scope: WorkspaceScope, walletId: string, assetId: string | null) {
   const [wallet, rows] = await snapshot(db, [
     db.prepare('SELECT id FROM wallets WHERE workspace_id = ? AND id = ?').bind(scope.workspaceId, walletId),

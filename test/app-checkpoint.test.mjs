@@ -38,8 +38,8 @@ async function scenario() {
 async function narrowAll(s) {
   const {w, a, b, g, r} = s
   assert.equal((await w.as(BOB, 'POST', '/api/v1/workspace/delete', {workspace_id: b.workspace})).status, 200)
-  assert.equal((await w.as(ALICE, 'PUT', `/api/v1/agents/${g.agent.id}/grants`, {grants: [{kind: 'tool', value: 'get_commitments'}]})).status, 200)
-  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/${r.agent.id}/revoke`, {})).status, 200)
+  assert.equal((await w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${g.agent.id}`, {grants: [{kind: 'tool', value: 'get_commitments'}]})).status, 200)
+  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${r.agent.id}`, {})).status, 200)
   void a
 }
 const path = s => commitmentsPath(s.a.wallet)
@@ -129,7 +129,7 @@ test('CK4. both stores restored to one consistent old state: detected, refused, 
   assert.deepEqual((await w.as(ALICE, 'GET', '/api/v1/me')).body, {error: 'auth_unavailable'}, 'the case is logged, not disclosed')
   assert.equal((await w.agent('svc-a.access', s.u.token, path(s))).status, 503, 'unaffected credentials too')
   await neverOpen(s, 'before recovery')
-  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/${s.u.agent.id}/revoke`, {})).status, 503, 'no narrowing write builds on the old chain')
+  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${s.u.agent.id}`, {})).status, 503, 'no narrowing write builds on the old chain')
   w.env.CONTROL_EPOCH = '2'
   await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
   await assert.rejects(reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin}), /cannot be rebuilt/)
@@ -155,7 +155,7 @@ test('CK4. both stores restored to one consistent old state: detected, refused, 
 test('CK5. both stores restored and then advanced to the checkpoint\'s count: the chain diverges and is refused', async () => {
   const s = await scenario(), {w} = s, dir = tmp()
   const ledgerOld = backupTo(w.env.LEDGER, dir, 'ledger'), controlOld = backupTo(w.env.CONTROL, dir, 'control')
-  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/${s.r.agent.id}/revoke`, {})).status, 200)
+  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${s.r.agent.id}`, {})).status, 200)
   const k = w.k.core.read()
   w.env.LEDGER = d1(ledgerOld)
   w.env.CONTROL = d1(controlOld)
@@ -200,7 +200,7 @@ test('CK6. a single store restored: CONTROL alone reconciles from the ledger; th
 test('CK7. a confirmation lost after CONTROL was written: the change is in force, and the next request confirms it', async () => {
   const s = await scenario(), {w} = s
   w.k.faults.fail.add('commit')
-  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/${s.r.agent.id}/revoke`, {})).status, 503, 'the writer is told')
+  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${s.r.agent.id}`, {})).status, 503, 'the writer is told')
   w.k.faults.fail.delete('commit')
   assert.ok(w.k.core.read().pending, 'left in flight')
   assert.equal((await w.agent('svc-a.access', s.r.token, path(s))).status, 401, 'R is refused at once')
@@ -210,7 +210,7 @@ test('CK7. a confirmation lost after CONTROL was written: the change is in force
   assert.ok(w.env.LEDGER.raw.prepare('SELECT revoked_at FROM agents WHERE id = ?').get(s.r.agent.id).revoked_at, 'the ledger was written too')
   // A confirmation applied whose reply was lost: the writer is told 503, and nothing is out of step.
   w.k.faults.after = 'commit'
-  assert.equal((await w.as(ALICE, 'PUT', `/api/v1/agents/${s.g.agent.id}/grants`, {grants: [{kind: 'tool', value: 'get_commitments'}]})).status, 503)
+  assert.equal((await w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${s.g.agent.id}`, {grants: [{kind: 'tool', value: 'get_commitments'}]})).status, 503)
   assert.equal((await w.agent('svc-a.access', s.g.token, path(s))).status, 403, 'G is in force')
   assert.equal((await w.agent('svc-a.access', s.u.token, path(s))).status, 200)
 })
@@ -219,11 +219,11 @@ test('CK8. a CONTROL write that failed is withdrawn; a writer that stopped refus
   const s = await scenario(), {w} = s
   const batch = w.env.CONTROL.batch.bind(w.env.CONTROL)
   w.env.CONTROL.batch = async () => { throw new Error('D1 unavailable') }
-  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/${s.r.agent.id}/revoke`, {})).status, 503)
+  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${s.r.agent.id}`, {})).status, 503)
   w.env.CONTROL.batch = batch
   assert.equal(w.k.core.read().pending, null, 'withdrawn: CONTROL was still at the base')
   assert.equal((await w.agent('svc-a.access', s.r.token, path(s))).status, 200, 'nothing was revoked')
-  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/${s.r.agent.id}/revoke`, {})).status, 200, 'and it can be repeated')
+  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${s.r.agent.id}`, {})).status, 200, 'and it can be repeated')
   // A writer that announced a change and stopped before CONTROL (an isolate lost mid-request).
   const tail = await chainTail(w.env.CONTROL)
   const stale = {id: crypto.randomUUID(), base_seq: tail.seq, base_head: tail.head, target_seq: tail.seq + 1, target_head: H('e')}
@@ -233,7 +233,7 @@ test('CK8. a CONTROL write that failed is withdrawn; a writer that stopped refus
   assert.equal((await w.agent('svc-a.access', s.u.token, path(s))).status, 503)
   assert.equal(lastLog(w).detail, 'checkpoint_pending')
   assert.equal(await me(w), 503)
-  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/${s.g.agent.id}/revoke`, {})).status, 503, 'and no other change starts')
+  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${s.g.agent.id}`, {})).status, 503, 'and no other change starts')
   await assert.rejects(resolvePending(w.env.CONTROL, w.k.admin, {noRestoreSince: false}), RecoveryError)
   assert.equal(await resolvePending(w.env.CONTROL, w.k.admin, {noRestoreSince: true}), 'withdrawn')
   assert.equal((await w.agent('svc-a.access', s.u.token, path(s))).status, 200)
@@ -256,8 +256,8 @@ test('CK10. concurrent narrowing changes: the checkpoint never skips or forks, a
   const s = await scenario(), {w} = s
   const extra = await Promise.all(Array.from({length: 4}, () => newAgent(w, ALICE, full(s.a.wallet))))
   const results = await Promise.all([
-    ...extra.map(x => w.as(ALICE, 'POST', `/api/v1/agents/${x.agent.id}/revoke`, {})),
-    w.as(ALICE, 'PUT', `/api/v1/agents/${s.g.agent.id}/grants`, {grants: []}),
+    ...extra.map(x => w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${x.agent.id}`, {})),
+    w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${s.g.agent.id}`, {grants: []}),
     w.as(BOB, 'POST', '/api/v1/workspace/delete', {workspace_id: s.b.workspace})
   ])
   assert.deepEqual(results.map(r => r.status), [200, 200, 200, 200, 200, 200])
@@ -303,14 +303,14 @@ test('CK12. checkpoint unavailable, missing or malformed: every private route is
     w.env.LEDGER.raw.prepare('SELECT (SELECT count(*) FROM agents WHERE revoked_at IS NOT NULL), (SELECT count(*) FROM audit_events)').get()])
   const before = counts()
   const all = async () => [await me(w), (await w.agent('svc-a.access', s.u.token, path(s))).status,
-    (await w.as(ALICE, 'POST', `/api/v1/agents/${s.r.agent.id}/revoke`, {})).status,
+    (await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${s.r.agent.id}`, {})).status,
     (await w.call('POST', '/mcp', {token: await w.serviceJwt('svc-a.access'), bearer: s.u.token, raw: '{}', headers: {'content-type': 'application/json'}})).status]
   w.k.faults.down = true
   assert.deepEqual(await all(), [503, 503, 503, 503], 'unreachable')
   assert.equal(lastLog(w).detail, 'checkpoint_unavailable')
   w.k.faults.down = false
   w.k.faults.fail.add('begin')
-  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/${s.r.agent.id}/revoke`, {})).status, 503, 'a narrowing write refused before CONTROL')
+  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${s.r.agent.id}`, {})).status, 503, 'a narrowing write refused before CONTROL')
   w.k.faults.fail.delete('begin')
   const binding = w.env.CHECKPOINT
   delete w.env.CHECKPOINT
@@ -460,7 +460,7 @@ test('CK16. the app cannot reach administrative checkpoint methods; recovery ref
   // are refused, and K stays recovering.
   await suspendCheckpoint(w.k.admin, '2', 'incident')
   assert.equal(await me(w), 503)
-  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/${s.u.agent.id}/revoke`, {})).status, 503)
+  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${s.u.agent.id}`, {})).status, 503)
   assert.equal(w.k.core.read().state, 'recovering')
   await neverOpen(s, 'suspended')
   // The calls the app made were to its own methods only.

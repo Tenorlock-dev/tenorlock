@@ -36,7 +36,7 @@ assert.equal(wallet.ownership ?? 'unverified', 'unverified')
 step(2, `watching ${ADDRESS}, ownership unverified`)
 
 // 3. Read balances from the fixture chain.
-const observed = await api('POST', `/api/v1/wallets/${wallet.id}/observe`, {})
+const observed = await api('POST', `/api/v1/wallets/item/observe?id=${wallet.id}`, {})
 const usdgRow = observed.observations.find(o => o.asset_id.endsWith('802F') || o.asset_id === 'USDG' || /erc20/.test(o.asset_id))
 assert.equal(usdgRow.amount, '2500000000')
 step(3, `balance read: 2,500 USDG (${observed.observations.length} assets observed)`)
@@ -49,12 +49,12 @@ const doc = {schema: 'tenorlock.obligations/v1', source: {namespace: 'acme-ap', 
   {source_id: 'inv-1043', wallet: ADDRESS, asset: 'USDG', category: 'debt', funding: 'escrow_funded', escrow_funded_amount: '200', status: 'open', outstanding: '0', due_at: '2026-12-30', label: 'Synthetic escrowed contractor fee'}]}
 const preview = await api('POST', '/api/v1/imports', JSON.stringify(doc))
 assert.deepEqual(preview.rows.map(r => r.action), ['create', 'create'])
-const applied = await api('POST', `/api/v1/imports/${preview.id}/apply`, {content_sha256: preview.content_sha256, base_ledger_version: preview.base_ledger_version, resolutions: []})
+const applied = await api('POST', `/api/v1/imports/item/apply?id=${preview.id}`, {content_sha256: preview.content_sha256, base_ledger_version: preview.base_ledger_version, resolutions: []})
 assert.equal(applied.status, 'applied')
 step(4, 'obligations: 700 by hand, 300 and an escrow-funded 200 by import (previewed, then applied)')
 
 // 5. Reserve.
-await api('PUT', `/api/v1/reserves/${wallet.id}/USDG`, {amount: '500000000'})
+await api('PUT', `/api/v1/reserves/item?wallet=${wallet.id}&asset=USDG`, {amount: '500000000'})
 step(5, 'reserve 500 USDG')
 
 // 6. Explain a 1,200 USDG proposal: 2,500 - (700 + 300) - 500 = 1,000 available, short by 200; the escrow row excluded.
@@ -72,7 +72,7 @@ step(6, 'explain: 1,000 available, 1,200 is short by 200, escrow excluded, execu
 const exp = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 19) + 'Z'
 const agent = await api('POST', '/api/v1/agents', {name: 'Synthetic payables agent', expires_at: exp})
 const tools = ['get_balances', 'get_commitments', 'get_available_funds', 'check_affordability', 'get_commitment_schedule', 'get_data_coverage']
-await api('PUT', `/api/v1/agents/${agent.agent.id}/grants`, {grants: [{kind: 'wallet', value: wallet.id}, ...tools.map(value => ({kind: 'tool', value}))]})
+await api('PUT', `/api/v1/agents/item/grants?id=${agent.agent.id}`, {grants: [{kind: 'wallet', value: wallet.id}, ...tools.map(value => ({kind: 'tool', value}))]})
 step(7, `agent ${agent.agent.id} registered, token shown once, six tools on one wallet`)
 
 // 8. The agent connects over MCP, through the stand-in, with the service-token headers and its bearer.
@@ -96,7 +96,7 @@ assert.deepEqual([replay.replayed.available, replay.replayed.shortfall, replay.r
 step(10, 'operator replayed the agent receipt: same figures (1,000 available, short by 200)')
 
 // Revocation takes effect on the next request; a browser Origin is refused on /mcp.
-await api('POST', `/api/v1/agents/${agent.agent.id}/revoke`, {})
+await api('POST', `/api/v1/agents/item/revoke?id=${agent.agent.id}`, {})
 const init = JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'x', version: '0'}}})
 const after = await fetch(O + '/mcp', {method: 'POST', headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream', ...agentHeaders(agent.token)}, body: init})
 assert.deepEqual([after.status, await after.json()], [401, {error: 'unauthenticated'}])

@@ -30,7 +30,7 @@ test('A1. both databases rolled back (the review scenario): the procedure suspen
   w.advance(DAY)
   const ledgerTuesday = backupTo(w.env.LEDGER, dir, 'ledger')                // Tuesday: credential compromised
   w.advance(DAY)
-  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/${agent.id}/revoke`, {})).status, 200)   // Wednesday
+  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${agent.id}`, {})).status, 200)   // Wednesday
   assert.deepEqual(await statuses(w, a, token), [200, 401])
   w.advance(DAY)
   // Thursday and Friday: control restored to Monday, ledger to Tuesday.
@@ -78,7 +78,7 @@ test('A2. an unplanned rollback of the control database alone is detected and su
   const keep = await newAgent(w, ALICE, full(a.wallet))
   const {agent, token} = await newAgent(w, ALICE, full(a.wallet))
   const before = backupTo(w.env.CONTROL, dir, 'control')
-  await w.as(ALICE, 'POST', `/api/v1/agents/${agent.id}/revoke`, {})
+  await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${agent.id}`, {})
   w.env.CONTROL = d1(before)                                                 // no epoch bump: a mistake
   // The ledger saw a later control log position: everything is suspended. (The revoked token itself gets 401,
   // because the ledger still records its revocation; an unaffected credential gets 503.)
@@ -147,22 +147,22 @@ test('A5. a control rollback that lost nothing does not trip the check; one that
   const w = world(), dir = tmp()
   const a = await setup(w, ALICE, 'svc-a.access')
   const {agent} = await newAgent(w, ALICE, null)
-  await w.as(ALICE, 'POST', `/api/v1/agents/${agent.id}/revoke`, {})
+  await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${agent.id}`, {})
   const {token} = await newAgent(w, ALICE, full(a.wallet))
   const snapshot = backupTo(w.env.CONTROL, dir, 'control')
   const later = await newAgent(w, ALICE, null)                                  // no control write
   w.env.CONTROL = d1(snapshot)
   assert.deepEqual(await statuses(w, a, token), [200, 200])
   // A grant change made after the snapshot is lost with the rollback: that agent alone is refused...
-  await w.as(ALICE, 'PUT', `/api/v1/agents/${later.agent.id}/grants`, {grants: full(a.wallet)})
+  await w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${later.agent.id}`, {grants: full(a.wallet)})
   const before = backupTo(w.env.CONTROL, dir, 'control')
-  await w.as(ALICE, 'PUT', `/api/v1/agents/${later.agent.id}/grants`, {grants: [{kind: 'tool', value: 'get_commitments'}]})
+  await w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${later.agent.id}`, {grants: [{kind: 'tool', value: 'get_commitments'}]})
   w.env.CONTROL = d1(before)
   // The checkpoint confirmed that grant change, so CONTROL is behind it: every request is suspended, and a
   // grant save cannot start either (it would build on the stale chain).
   assert.equal((await w.agent('svc-a.access', later.token, commitmentsPath(a.wallet))).status, 503)
   assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 503)
-  assert.equal((await w.as(ALICE, 'PUT', `/api/v1/agents/${later.agent.id}/grants`, {grants: full(a.wallet)})).status, 503)
+  assert.equal((await w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${later.agent.id}`, {grants: full(a.wallet)})).status, 503)
   // The ledger was not restored and holds the change, so a ledger-current recovery reopens with the latest grants.
   w.env.CONTROL_EPOCH = '2'
   await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
@@ -212,12 +212,12 @@ test('A9. review finding 3: a ledger restore cannot bring back a removed grant',
   const a = await setup(w, ALICE, 'svc-a.access')
   const {agent, token} = await newAgent(w, ALICE, full(a.wallet))
   const old = backupTo(w.env.LEDGER, dir, 'ledger')
-  await w.as(ALICE, 'PUT', `/api/v1/agents/${agent.id}/grants`, {grants: [{kind: 'tool', value: 'get_commitments'}]})
+  await w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${agent.id}`, {grants: [{kind: 'tool', value: 'get_commitments'}]})
   assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 403)
   w.env.LEDGER = d1(old)
   await reapplyDeletions(w.env.LEDGER, w.env.CONTROL, w.now)
   assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 401, 'restored grants are not trusted')
-  await w.as(ALICE, 'PUT', `/api/v1/agents/${agent.id}/grants`, {grants: [{kind: 'tool', value: 'get_commitments'}]})
+  await w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${agent.id}`, {grants: [{kind: 'tool', value: 'get_commitments'}]})
   assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 403, 'saved again: the narrow grant applies')
 })
 
@@ -335,7 +335,7 @@ test('C1. control records hold hashes of IDs only: no email, no raw ID, sub or C
   const w = world()
   const a = await setup(w, ALICE, 'svc-a.access')
   const {agent} = await newAgent(w, ALICE, full(a.wallet))
-  await w.as(ALICE, 'POST', `/api/v1/agents/${agent.id}/revoke`, {})
+  await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${agent.id}`, {})
   await w.as(ALICE, 'POST', '/api/v1/workspace/delete', {workspace_id: a.workspace})
   await reinviteOperator(w.env.CONTROL, ALICE.sub, w.now)
   const dump = JSON.stringify(['deletion_ledger', 'control_meta', 'holds', 'reinvitations'].map(t => w.env.CONTROL.raw.prepare(`SELECT * FROM ${t}`).all()))
@@ -350,7 +350,7 @@ test('C2. pruning removes records past retention but keeps operator blocks and t
   const a = await setup(w, ALICE, 'svc-a.access')
   const b = await setup(w, BOB, 'svc-b.access')
   const {agent} = await newAgent(w, BOB, null)
-  await w.as(BOB, 'POST', `/api/v1/agents/${agent.id}/revoke`, {})
+  await w.as(BOB, 'POST', `/api/v1/agents/item/revoke?id=${agent.id}`, {})
   await w.as(ALICE, 'POST', '/api/v1/workspace/delete', {workspace_id: a.workspace})
   const count = () => w.env.CONTROL.raw.prepare('SELECT count(*) n FROM deletion_ledger').get().n
   const before = count()
@@ -360,12 +360,12 @@ test('C2. pruning removes records past retention but keeps operator blocks and t
   assert.ok(pruned.deletions >= 2)
   assert.equal((await listOperatorBlocks(w.env.CONTROL)).length, 1, 'the operator block stays until re-invitation')
   assert.ok(count() < before && count() >= 1, 'the newest record is never pruned')
-  assert.equal((await w.as(BOB, 'GET', `/api/v1/obligations/${b.obligation}`)).status, 200, 'the log position did not move backwards')
+  assert.equal((await w.as(BOB, 'GET', `/api/v1/obligations/item?id=${b.obligation}`)).status, 200, 'the log position did not move backwards')
   assert.equal((await w.as(ALICE, 'GET', '/api/v1/me')).status, 401, 'still blocked')
   // After re-invitation and another retention period, the superseded block and its re-invitation go too.
   await reinviteOperator(w.env.CONTROL, ALICE.sub, w.now)
   w.advance((RETENTION_DAYS + 1) * DAY)
-  await newAgent(w, BOB, null).then(x => w.as(BOB, 'POST', `/api/v1/agents/${x.agent.id}/revoke`, {}))   // a newer record
+  await newAgent(w, BOB, null).then(x => w.as(BOB, 'POST', `/api/v1/agents/item/revoke?id=${x.agent.id}`, {}))   // a newer record
   const again = await pruneControl(w.env.CONTROL, w.now)
   assert.deepEqual(again, {deletions: 2, reinvitations: 1})
   assert.deepEqual(await listOperatorBlocks(w.env.CONTROL), [])
@@ -409,7 +409,7 @@ test('K2. revocation racing agent authentication: every request after the revoca
     const a = await setup(w, ALICE, 'svc-a.access')
     const {agent, token} = await newAgent(w, ALICE, full(a.wallet))
     const reads = Array.from({length: 12}, () => w.agent('svc-a.access', token, commitmentsPath(a.wallet)))
-    const [revoked, ...results] = await Promise.all([w.as(ALICE, 'POST', `/api/v1/agents/${agent.id}/revoke`, {}), ...reads])
+    const [revoked, ...results] = await Promise.all([w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${agent.id}`, {}), ...reads])
     assert.equal(revoked.status, 200)
     for (const r of results) assert.ok(r.status === 200 || r.status === 401, `seed ${seed}: ${r.status}`)
     for (let i = 0; i < 3; i++) assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 401, `seed ${seed}`)
@@ -422,13 +422,13 @@ test('K3. grant removal racing agent reads: every read after the change is denie
     const a = await setup(w, ALICE, 'svc-a.access')
     const {agent, token} = await newAgent(w, ALICE, full(a.wallet))
     const reads = Array.from({length: 12}, () => w.agent('svc-a.access', token, commitmentsPath(a.wallet)))
-    const [changed, ...results] = await Promise.all([w.as(ALICE, 'PUT', `/api/v1/agents/${agent.id}/grants`, {grants: []}), ...reads])
+    const [changed, ...results] = await Promise.all([w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${agent.id}`, {grants: []}), ...reads])
     assert.equal(changed.status, 200)
     // A read in flight while the grant version changes may get 401 (refused, the safe direction).
     for (const r of results) assert.ok([200, 401, 403].includes(r.status), `seed ${seed}: ${r.status}`)
     assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 403, `seed ${seed}`)
     // Removing only the wallet grant, with the tool kept, is denied too.
-    await w.as(ALICE, 'PUT', `/api/v1/agents/${agent.id}/grants`, {grants: [{kind: 'tool', value: 'get_commitments'}]})
+    await w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${agent.id}`, {grants: [{kind: 'tool', value: 'get_commitments'}]})
     assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 403)
   }
 })
@@ -441,8 +441,8 @@ test('K4. operator writes racing workspace deletion never recreate a row', async
     const writes = [
       ...Array.from({length: 4}, (_, i) => w.as(ALICE, 'POST', '/api/v1/wallets', {address: '0x' + String(i + 2).repeat(40), label: `W${i}`})),
       ...Array.from({length: 3}, (_, i) => w.as(ALICE, 'POST', '/api/v1/agents', {name: `Racer ${i}`})),
-      w.as(ALICE, 'PUT', `/api/v1/agents/${agent.id}/grants`, {grants: [{kind: 'tool', value: 'get_balances'}]}),
-      w.as(ALICE, 'PATCH', `/api/v1/wallets/${a.wallet}`, {label: 'Renamed'}),
+      w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${agent.id}`, {grants: [{kind: 'tool', value: 'get_balances'}]}),
+      w.as(ALICE, 'PATCH', `/api/v1/wallets/item?id=${a.wallet}`, {label: 'Renamed'}),
       w.as(ALICE, 'PUT', '/api/v1/workspace/reviewed', {})
     ]
     const [deleted, ...results] = await Promise.all([w.as(ALICE, 'POST', '/api/v1/workspace/delete', {workspace_id: a.workspace}), ...writes])
@@ -478,7 +478,7 @@ test('K6. a grant change whose workspace is deleted right after its write return
     if (armed && list.length > 2) { armed = false; real.raw.prepare('DELETE FROM agent_grants WHERE agent_id = ?').run(agent.id); real.raw.prepare('DELETE FROM agents WHERE id = ?').run(agent.id) }
     return out
   }})
-  const r = await w.as(ALICE, 'PUT', `/api/v1/agents/${agent.id}/grants`, {grants: full(a.wallet)})
+  const r = await w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${agent.id}`, {grants: full(a.wallet)})
   assert.equal(armed, false, 'the gap was hit')
   assert.equal(r.status, 404)
 })

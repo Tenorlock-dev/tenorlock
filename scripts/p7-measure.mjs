@@ -99,12 +99,12 @@ try {
     .bind(iso(w.now - 60_000), iso(w.now + 30 * 864e5), JSON.stringify(['0xabcdef0123456789abcdef0123456789abcdef01']), iso(w.now)).run()
   for (const [outstanding, funding, extra] of [['700000000', 'unfunded', {}], ['300000000', 'unfunded', {}], ['0', 'escrow_funded', {escrow_funded_amount: '200000000'}]])
     ok(await w.as(ALICE, 'POST', '/api/v1/obligations', {wallet_id: wallet, asset_id: 'USDG', category: 'debt', funding, outstanding, due_at: '2026-12-28', label: 'Synthetic', ...extra}), 'obligation')
-  ok(await w.as(ALICE, 'PUT', `/api/v1/reserves/${wallet}/USDG`, {amount: '500000000'}), 'reserve')
+  ok(await w.as(ALICE, 'PUT', `/api/v1/reserves/item?wallet=${wallet}&asset=USDG`, {amount: '500000000'}), 'reserve')
   await proxy.env.LEDGER.prepare('INSERT INTO operator_service_tokens (workspace_id, operator_id, access_service_identity, created_at) VALUES (?, ?, ?, ?)')
     .bind(me.workspace.id, me.operator.id, 'svc-a.access', '2026-12-18T12:00:00Z').run()
   const exp = new Date(w.now + 30 * 864e5).toISOString().slice(0, 19) + 'Z'
   const agent = ok(await w.as(ALICE, 'POST', '/api/v1/agents', {name: 'Measurement agent', expires_at: exp}), 'agent')
-  ok(await w.as(ALICE, 'PUT', `/api/v1/agents/${agent.agent.id}/grants`, {grants: [{kind: 'wallet', value: wallet}, ...AGENT_TOOLS.map(t => ({kind: 'tool', value: t.name}))]}), 'grants')
+  ok(await w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${agent.agent.id}`, {grants: [{kind: 'wallet', value: wallet}, ...AGENT_TOOLS.map(t => ({kind: 'tool', value: t.name}))]}), 'grants')
   const argsOf = t => Object.fromEntries(Object.entries({wallet_id: wallet, asset_id: 'USDG', proposal: '1200000000', days: '30'}).filter(([k]) => t.params.some(p => p.name === k)))
 
   // One measured request: D1 statements, rows, RPC, Node CPU and wall time.

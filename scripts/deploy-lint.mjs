@@ -243,6 +243,10 @@ export function lint(config, {kind, gate, root = ROOT, approved, publicBase = RO
   no(!existsSync(join(root, 'migrations-control/0005_narrowing_chain.sql')) || !/await gate\(/.test(src('src/app/auth.ts')) || !/narrow\(/.test(src('src/app/store.ts')),
     `${kind}: this tree does not check the recovery checkpoint (built before the checkpoint)`)
   no(!/pseudonymLine\(/.test(src('src/app/app.ts')), `${kind}: this tree logs raw workspace and agent IDs (built before log pseudonyms)`)
+  // Workers Logs attaches each request's URL path to the app's own log line and redacts only query values, so a
+  // route with an ID in its path (as in 4946ee5) logs that ID, and so would a line for a path that is not a route.
+  no(/route\(\s*'[A-Z]+',\s*[`']\/[^`']*(?<!\$)\{[a-z_]+\}/.test(src('src/app/app.ts')) || !/if \(known\) log\(/.test(src('src/app/app.ts')),
+    `${kind}: this tree puts IDs in logged URL paths (built before fixed paths)`)
   return problems
 }
 

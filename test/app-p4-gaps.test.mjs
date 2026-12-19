@@ -82,12 +82,12 @@ test('C04: PUT and PATCH operator writes need the app Origin and X-Tenorlock-Req
   const a = await setup(w, ALICE, 'svc-a.access')
   const {agent} = await newAgent(w, ALICE, null)
   const token = await w.operatorJwt(ALICE)
-  for (const [method, path, body] of [['PATCH', `/api/v1/wallets/${a.wallet}`, {label: 'Changed'}],
-    ['PUT', `/api/v1/agents/${agent.id}/grants`, {grants: full(a.wallet)}], ['PUT', '/api/v1/workspace/reviewed', {}]]) {
+  for (const [method, path, body] of [['PATCH', `/api/v1/wallets/item?id=${a.wallet}`, {label: 'Changed'}],
+    ['PUT', `/api/v1/agents/item/grants?id=${agent.id}`, {grants: full(a.wallet)}], ['PUT', '/api/v1/workspace/reviewed', {}]]) {
     const r = await w.call(method, path, {token, raw: JSON.stringify(body), headers: {'content-type': 'application/json'}})
     assert.deepEqual([r.status, r.body], [403, {error: 'csrf_rejected'}], `${method} ${path}`)
   }
-  assert.equal((await w.as(ALICE, 'GET', `/api/v1/wallets/${a.wallet}`)).body.label, 'Treasury')
+  assert.equal((await w.as(ALICE, 'GET', `/api/v1/wallets/item?id=${a.wallet}`)).body.label, 'Treasury')
 })
 
 test('E04: a deployment without CONTROL_EPOCH is 503 before any key fetch, even for a garbage token', async () => {
@@ -139,7 +139,7 @@ test('M18: a ledger-current recovery copies grant versions, so an agent whose gr
   const a = await setup(w, ALICE, 'svc-a.access')
   const {agent, token} = await newAgent(w, ALICE, full(a.wallet))
   const before = backupTo(w.env.CONTROL, dir, 'control')
-  assert.equal((await w.as(ALICE, 'PUT', `/api/v1/agents/${agent.id}/grants`, {grants: full(a.wallet)})).status, 200)
+  assert.equal((await w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${agent.id}`, {grants: full(a.wallet)})).status, 200)
   w.env.CONTROL = d1(before)
   // The checkpoint sees CONTROL behind it, so everything is suspended (503), not only this agent (401).
   assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 503, 'refused before recovery')
@@ -152,11 +152,11 @@ test('G05: a grant save after a ledger restore outnumbers the control version, s
   const a = await setup(w, ALICE, 'svc-a.access')
   const {agent, token} = await newAgent(w, ALICE, full(a.wallet))                       // version 1, wallet granted
   const v1 = backupTo(w.env.LEDGER, dir, 'ledger')
-  await w.as(ALICE, 'PUT', `/api/v1/agents/${agent.id}/grants`, {grants: full(a.wallet)})  // version 2, wallet granted
+  await w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${agent.id}`, {grants: full(a.wallet)})  // version 2, wallet granted
   const v2 = backupTo(w.env.LEDGER, dir, 'ledger')
   w.env.LEDGER = d1(v1)                                                                 // ledger restore: refused
   assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 401)
-  await w.as(ALICE, 'PUT', `/api/v1/agents/${agent.id}/grants`, {grants: [{kind: 'tool', value: 'get_commitments'}]})   // wallet removed
+  await w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${agent.id}`, {grants: [{kind: 'tool', value: 'get_commitments'}]})   // wallet removed
   assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 403)
   w.env.LEDGER = d1(v2)                                                                 // a second restore, to the backup with the wallet
   assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 401)
@@ -201,9 +201,9 @@ test('P01, P04: retention is 120 days; a record 119 days old is kept', async () 
   const w = world()
   await setup(w, BOB, 'svc-b.access')
   const first = await newAgent(w, BOB, null), second = await newAgent(w, BOB, null)
-  await w.as(BOB, 'POST', `/api/v1/agents/${first.agent.id}/revoke`, {})
+  await w.as(BOB, 'POST', `/api/v1/agents/item/revoke?id=${first.agent.id}`, {})
   w.advance(119 * DAY)
-  await w.as(BOB, 'POST', `/api/v1/agents/${second.agent.id}/revoke`, {})   // a newer record, so the first is not the newest
+  await w.as(BOB, 'POST', `/api/v1/agents/item/revoke?id=${second.agent.id}`, {})   // a newer record, so the first is not the newest
   assert.equal((await pruneControl(w.env.CONTROL, w.now)).deletions, 0)
 })
 
@@ -217,7 +217,7 @@ test('P05: pruning an old re-invitation never removes a later block of the same 
   const second = (await w.as(ALICE, 'GET', '/api/v1/me')).body.workspace.id
   await w.as(ALICE, 'POST', '/api/v1/workspace/delete', {workspace_id: second})
   const {agent} = await newAgent(w, BOB, null)
-  await w.as(BOB, 'POST', `/api/v1/agents/${agent.id}/revoke`, {})   // a newer record
+  await w.as(BOB, 'POST', `/api/v1/agents/item/revoke?id=${agent.id}`, {})   // a newer record
   await pruneControl(w.env.CONTROL, w.now)
   assert.equal((await w.as(ALICE, 'GET', '/api/v1/me')).status, 401, 'deleted again, still blocked')
   assert.equal((await listOperatorBlocks(w.env.CONTROL)).length, 1)

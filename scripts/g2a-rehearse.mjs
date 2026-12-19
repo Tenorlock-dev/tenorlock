@@ -59,7 +59,7 @@ try {
   const exp = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 19) + 'Z'
   const agent = async (x, name, walletId) => {
     const a = await api(x, 'POST', '/api/v1/agents', {name, expires_at: exp})
-    await api(x, 'PUT', `/api/v1/agents/${a.agent.id}/grants`, {grants: [{kind: 'wallet', value: walletId}, ...TOOLS.map(value => ({kind: 'tool', value}))]})
+    await api(x, 'PUT', `/api/v1/agents/item/grants?id=${a.agent.id}`, {grants: [{kind: 'wallet', value: walletId}, ...TOOLS.map(value => ({kind: 'tool', value}))]})
     return {id: a.agent.id, token: a.token}
   }
   const ag = {A: await agent('A', 'agent A', W_A), R: await agent('A', 'agent R', W_A), G: await agent('A', 'agent G', W_G), B: await agent('B', 'agent B', W_B)}
@@ -120,10 +120,10 @@ try {
   await probe('mcp')
 
   await probe('revoke-agent', ['--stage', 'before'])
-  await api('A', 'POST', `/api/v1/agents/${ag.R.id}/revoke`, {})
+  await api('A', 'POST', `/api/v1/agents/item/revoke?id=${ag.R.id}`, {})
   await probe('revoke-agent', ['--stage', 'after'])
   await probe('remove-grant', ['--stage', 'before'])
-  await api('A', 'PUT', `/api/v1/agents/${ag.G.id}/grants`, {grants: TOOLS.map(value => ({kind: 'tool', value}))})
+  await api('A', 'PUT', `/api/v1/agents/item/grants?id=${ag.G.id}`, {grants: TOOLS.map(value => ({kind: 'tool', value}))})
   await probe('remove-grant', ['--stage', 'after'])
   await probe('disable-token', ['--stage', 'before'])
   stack.setTokenEnabled('B', false)
@@ -152,7 +152,7 @@ try {
   const preview = await rawImport('POST', '/api/v1/imports', JSON.stringify(importDocument(addr(0xa1)), null, 1) + '\n')
   const actions = preview.rows.reduce((m, r) => ({...m, [r.action]: (m[r.action] ?? 0) + 1}), {})
   if (preview.rows.length !== 500 || actions.create !== 500) fail(`import preview: ${JSON.stringify(actions)}`)
-  const applied = await rawImport('POST', `/api/v1/imports/${preview.id}/apply`, JSON.stringify({content_sha256: preview.content_sha256, base_ledger_version: preview.base_ledger_version, resolutions: []}))
+  const applied = await rawImport('POST', `/api/v1/imports/item/apply?id=${preview.id}`, JSON.stringify({content_sha256: preview.content_sha256, base_ledger_version: preview.base_ledger_version, resolutions: []}))
   if (applied.status !== 'applied') fail(`import apply: ${applied.status}`)
   // The same file again: the app refuses it as already applied (409), so a double upload changes nothing.
   const r2 = await fetch(O + '/api/v1/imports', {method: 'POST', headers: {cookie: cookie.A, 'content-type': 'application/json', 'x-tenorlock-request': '1', origin: O}, body: JSON.stringify(importDocument(addr(0xa1)), null, 1) + '\n'})

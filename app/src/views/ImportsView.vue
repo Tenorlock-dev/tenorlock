@@ -34,11 +34,11 @@ async function apply() {
   const res = resolutions(preview.value!.rows, choices.value)
   if (!res.ok) { missing.value = res.missing; state.error = `Decide every conflict first: rows ${res.missing.join(', ')}.`; return }
   const body = {content_sha256: preview.value!.content_sha256, base_ledger_version: preview.value!.base_ledger_version, resolutions: res.value}
-  const r = await run(() => api.post<Row>(`/api/v1/imports/${preview.value!.id}/apply`, body), 'Import applied.')
+  const r = await run(() => api.post<Row>(`/api/v1/imports/item/apply?id=${preview.value!.id}`, body), 'Import applied.')
   if (r) { preview.value = r; await Promise.all([loadHistory(), loadMe()]) }
 }
 async function discard() {
-  if (await run(() => api.post(`/api/v1/imports/${preview.value!.id}/discard`, {}), 'Preview discarded.')) { preview.value = null; await loadHistory() }
+  if (await run(() => api.post(`/api/v1/imports/item/discard?id=${preview.value!.id}`, {}), 'Preview discarded.')) { preview.value = null; await loadHistory() }
 }
 onMounted(loadHistory)
 </script>

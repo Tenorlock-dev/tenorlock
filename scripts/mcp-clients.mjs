@@ -25,7 +25,7 @@ const wallets = (await api('GET', '/api/v1/wallets')).wallets
 if (!wallets?.length) throw new Error('no watched wallet: run scripts/p7-journey.mjs on this state first')
 const exp = new Date(Date.now() + 864e5).toISOString().slice(0, 19) + 'Z'
 const agent = await api('POST', '/api/v1/agents', {name: 'Synthetic client probe', expires_at: exp})
-await api('PUT', `/api/v1/agents/${agent.agent.id}/grants`, {grants: [{kind: 'wallet', value: wallets[0].id}, {kind: 'tool', value: 'get_balances'}]})
+await api('PUT', `/api/v1/agents/item/grants?id=${agent.agent.id}`, {grants: [{kind: 'wallet', value: wallets[0].id}, {kind: 'tool', value: 'get_balances'}]})
 const perimeter = {'CF-Access-Client-Id': SERVICE.id, 'CF-Access-Client-Secret': SERVICE.secret}
 const bearer = {authorization: 'Bearer ' + agent.token}
 const both = {...perimeter, ...bearer}
@@ -95,6 +95,6 @@ const curl = extra => {
 results.push({label: 'POST initialize', client: 'curl', method: 'POST', ...curl({}), acao: null, detail: ''})
 results.push({label: 'POST initialize with Origin https://evil.example', client: 'curl', method: 'POST', ...curl({origin: 'https://evil.example'}), acao: null, detail: ''})
 
-await api('POST', `/api/v1/agents/${agent.agent.id}/revoke`, {})
+await api('POST', `/api/v1/agents/item/revoke?id=${agent.agent.id}`, {})
 for (const r of results) console.log(`${String(r.status).padEnd(10)} ${r.client.padEnd(36)} ${r.label}${r.detail ? '  [' + r.detail.slice(0, 200) + ']' : ''}`)
 if (jsonOut) writeFileSync(jsonOut, JSON.stringify(results, null, 2) + '\n')

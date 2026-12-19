@@ -21,13 +21,13 @@ test('1. operator A cannot read operator B obligations or wallets', async () => 
   const w = world()
   const a = await setup(w, ALICE, 'svc-a.access')
   const b = await setup(w, BOB, 'svc-b.access')
-  for (const path of [`/api/v1/obligations/${b.obligation}`, `/api/v1/wallets/${b.wallet}`, `/api/v1/obligations?wallet_id=${b.wallet}`])
+  for (const path of [`/api/v1/obligations/item?id=${b.obligation}`, `/api/v1/wallets/item?id=${b.wallet}`, `/api/v1/obligations?wallet_id=${b.wallet}`])
     assert.deepEqual((await w.as(ALICE, 'GET', path)).body, {error: 'not_found'}, path)
-  assert.equal((await w.as(ALICE, 'PATCH', `/api/v1/wallets/${b.wallet}`, {label: 'mine now'})).status, 404)
+  assert.equal((await w.as(ALICE, 'PATCH', `/api/v1/wallets/item?id=${b.wallet}`, {label: 'mine now'})).status, 404)
   const list = await w.as(ALICE, 'GET', '/api/v1/obligations')
   assert.deepEqual(list.body.obligations.map(o => o.id), [a.obligation])
   // Same answer as an ID that never existed, so a probe learns nothing.
-  assert.deepEqual((await w.as(ALICE, 'GET', '/api/v1/obligations/obl_' + '0'.repeat(32))).body, {error: 'not_found'})
+  assert.deepEqual((await w.as(ALICE, 'GET', '/api/v1/obligations/item?id=obl_' + '0'.repeat(32))).body, {error: 'not_found'})
 })
 
 test('2. two operators watching the same wallet keep independent private records', async () => {
@@ -35,7 +35,7 @@ test('2. two operators watching the same wallet keep independent private records
   const a = await setup(w, ALICE, 'svc-a.access', {label: 'Alice ops'})
   const b = await setup(w, BOB, 'svc-b.access', {address: SHARED_ADDRESS.toLowerCase(), label: 'Bob vendor'})
   assert.notEqual(a.wallet, b.wallet)
-  assert.equal((await w.as(ALICE, 'PATCH', `/api/v1/wallets/${a.wallet}`, {label: 'Alice renamed', archived: true})).status, 200)
+  assert.equal((await w.as(ALICE, 'PATCH', `/api/v1/wallets/item?id=${a.wallet}`, {label: 'Alice renamed', archived: true})).status, 200)
   const bobs = (await w.as(BOB, 'GET', '/api/v1/wallets')).body.wallets
   assert.equal(bobs.length, 1)
   assert.equal(bobs[0].label, 'Bob vendor')
@@ -61,7 +61,7 @@ test('3. an agent is denied a wallet outside its grant, and another workspace wa
   assert.deepEqual((await w.agent('svc-a.access', token, commitmentsPath(b.wallet))).body, {error: 'not_found'})
   // An operator cannot grant another workspace's wallet either.
   const agentId = (await w.as(ALICE, 'GET', '/api/v1/agents')).body.agents[0].id
-  assert.equal((await w.as(ALICE, 'PUT', `/api/v1/agents/${agentId}/grants`, {grants: [{kind: 'wallet', value: b.wallet}]})).status, 404)
+  assert.equal((await w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${agentId}`, {grants: [{kind: 'wallet', value: b.wallet}]})).status, 404)
 })
 
 test('3b. agents are default-deny: no grants, or a wallet grant without the tool, is 403', async () => {
@@ -96,7 +96,7 @@ test('5. a revoked agent credential is refused on its next request', async () =>
   const a = await setup(w, ALICE, 'svc-a.access')
   const {agent, token} = await newAgent(w, ALICE, full(a.wallet))
   assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 200)
-  const revoked = await w.as(ALICE, 'POST', `/api/v1/agents/${agent.id}/revoke`, {})
+  const revoked = await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${agent.id}`, {})
   assert.equal(revoked.status, 200)
   assert.ok(revoked.body.revoked_at)
   assert.deepEqual((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).body, {error: 'unauthenticated'})
@@ -158,14 +158,14 @@ test('8. a deleted workspace restored from an old backup stays inaccessible, the
   w.env.LEDGER = d1(old)
   assert.equal(w.env.LEDGER.raw.prepare('SELECT count(*) n FROM wallets WHERE workspace_id = ?').get(a.workspace).n, 1, 'backup holds the old rows')
   assert.deepEqual((await w.as(ALICE, 'GET', '/api/v1/me')).body, {error: 'unauthenticated'})
-  assert.deepEqual((await w.as(ALICE, 'GET', `/api/v1/obligations/${a.obligation}`)).body, {error: 'unauthenticated'})
+  assert.deepEqual((await w.as(ALICE, 'GET', `/api/v1/obligations/item?id=${a.obligation}`)).body, {error: 'unauthenticated'})
   assert.equal((await w.agent('svc-a.access', agentA.token, commitmentsPath(a.wallet))).status, 401)
   const changed = await reapplyDeletions(w.env.LEDGER, w.env.CONTROL, w.now)
   assert.deepEqual(changed, {workspaces: 1, agents: 0, service_identities: 0})
   for (const table of WORKSPACE_TABLES)
     assert.equal(w.env.LEDGER.raw.prepare(`SELECT count(*) n FROM ${table} WHERE workspace_id = ?`).get(a.workspace).n, 0, table)
   // Bob is untouched. Alice stays blocked although still invited, until she is re-invited explicitly.
-  assert.equal((await w.as(BOB, 'GET', `/api/v1/obligations/${b.obligation}`)).status, 200)
+  assert.equal((await w.as(BOB, 'GET', `/api/v1/obligations/item?id=${b.obligation}`)).status, 200)
   assert.deepEqual((await w.as(ALICE, 'GET', '/api/v1/me')).body, {error: 'unauthenticated'})
   await reinviteOperator(w.env.CONTROL, ALICE.sub, w.now)
   const again = await w.as(ALICE, 'GET', '/api/v1/me')
@@ -180,7 +180,7 @@ test('9. a revoked credential restored from an old backup stays revoked', async 
   const a = await setup(w, ALICE, 'svc-a.access')
   const {agent, token} = await newAgent(w, ALICE, full(a.wallet))
   const old = await backup(w, dir)
-  await w.as(ALICE, 'POST', `/api/v1/agents/${agent.id}/revoke`, {})
+  await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${agent.id}`, {})
   w.env.LEDGER = d1(old)
   assert.equal(w.env.LEDGER.raw.prepare('SELECT revoked_at FROM agents WHERE id = ?').get(agent.id).revoked_at, null)
   assert.deepEqual((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).body, {error: 'unauthenticated'})
@@ -207,7 +207,7 @@ test('10. when authorization information is unavailable, every request is denied
     const {token} = await newAgent(w, ALICE, full(a.wallet))
     clearJwksCache()
     breakIt(w)
-    const operator = await w.as(ALICE, 'GET', `/api/v1/obligations/${a.obligation}`)
+    const operator = await w.as(ALICE, 'GET', `/api/v1/obligations/item?id=${a.obligation}`)
     const agent = await w.agent('svc-a.access', token, commitmentsPath(a.wallet))
     for (const r of [operator, agent]) {
       assert.ok(r.status === 503 || r.status === 401, `${name}: ${r.status}`)
@@ -225,7 +225,7 @@ test('11. logs carry only the allowed fields, never addresses, amounts, labels, 
   await w.as(ALICE, 'GET', '/api/v1/export')
   await w.as(ALICE, 'POST', '/api/v1/wallets', {address: 'not-an-address-0xdeadbeef', label: 'Another secret label'})
   await w.call('GET', '/api/v1/me', {token: 'garbage.' + ALICE.email})
-  await w.as(ALICE, 'POST', `/api/v1/agents/${agent.id}/revoke`, {})
+  await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${agent.id}`, {})
   // Distinctive values only: short ones like '125' or 'deadbeef' also occur by chance inside random IDs.
   const forbidden = [SHARED_ADDRESS, SHARED_ADDRESS.toLowerCase(), '125000000', 'Secret label', 'Another secret', ALICE.email, ALICE.sub,
     token, token.slice(0, 20), 'svc-a.access', 'not-an-address', 'payroll', 'Payroll bot']
