@@ -9,6 +9,11 @@ import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { run, initJournal, Journal, parseJournal, checkOrigin, transport, classify, liveObservation, redactor, unknownBearer, Stop, CAP, PER_MINUTE } from '../scripts/g2a-probe.mjs'
 
+// PR5 to PR7 reach the bound stage, which runs the MCP SDK flow; without the SDK they skip, like the other SDK
+// tests, so the dependency-free path stays green.
+let sdk
+try { sdk = await import('@modelcontextprotocol/client') } catch { sdk = null }
+const skip = sdk ? false : 'MCP SDK not installed (run npm ci)'
 const ROOT = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
 const APPROVED = {version: 1, account_id: '0'.repeat(31) + '1', staging_host: 'staging.synthetic.example', d1: {}}
 const hex = n => randomBytes(n).toString('hex')
@@ -169,7 +174,7 @@ test('PR4. the transport: other origins never sent, redirects never followed, 42
   } finally { await s.close() }
 })
 
-test('PR5. the whole G2a sequence passes against the stand-in, in order, with SDK traffic counted', async () => {
+test('PR5. the whole G2a sequence passes against the stand-in, in order, with SDK traffic counted', {skip}, async () => {
   const s = await setup()
   const {w, go} = s
   try {
@@ -219,7 +224,7 @@ test('PR5. the whole G2a sequence passes against the stand-in, in order, with SD
 })
 const readdirOut = (dir, group) => readdirSync(dir).find(f => f.endsWith(`-${group}.json`))
 
-test('PR6. fail closed: an accepted crossed pair stops the run, and nothing more runs until the owner has reviewed it', async () => {
+test('PR6. fail closed: an accepted crossed pair stops the run, and nothing more runs until the owner has reviewed it', {skip}, async () => {
   const s = await setup()
   try {
     for (const x of ['A', 'B']) { await s.go('unbound', {pair: x}); s.w.bind(x); await s.go('bound', {pair: x}) }
@@ -234,7 +239,7 @@ test('PR6. fail closed: an accepted crossed pair stops the run, and nothing more
   } finally { await s.close() }
 })
 
-test('PR7. order: bound needs the same token and bearer as unbound; a stage cannot skip its predecessor', async () => {
+test('PR7. order: bound needs the same token and bearer as unbound; a stage cannot skip its predecessor', {skip}, async () => {
   const s = await setup()
   try {
     await s.go('unbound', {pair: 'A'})
