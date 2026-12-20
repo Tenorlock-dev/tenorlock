@@ -33,6 +33,23 @@ export async function jwt(claims, {kid = 'kid-1', alg = 'RS256', key = signing.p
   return head + '.' + sig
 }
 
+export const WORKSPACE_HEADER = 'x-tenorlock-workspace'
+// The workspace of the operator an Access assertion names, if that operator exists yet: what the dashboard would
+// have learned from /me. Unreadable assertions and service tokens name none.
+const operatorClaims = assertion => {
+  let claims
+  try { claims = JSON.parse(Buffer.from(String(assertion).split('.')[1], 'base64url').toString('utf8')) } catch { return null }
+  return claims && typeof claims.sub === 'string' && claims.sub && typeof claims.email === 'string' ? claims : null
+}
+const isOperatorAssertion = assertion => operatorClaims(assertion) !== null
+function boundWorkspace(ledgerDb, assertion) {
+  const claims = operatorClaims(assertion)
+  if (!claims) return null
+  // A test that replaced the ledger with a failing stand-in gets no binding: the request then fails at sign-in.
+  try { return ledgerDb.raw.prepare('SELECT w.id AS id FROM operators o JOIN workspaces w ON w.operator_id = o.id WHERE o.access_sub = ?').get(claims.sub)?.id ?? null }
+  catch { return null }
+}
+
 export function world({limit = 1000} = {}) {
   clearJwksCache()
   let now = T0
@@ -61,10 +78,26 @@ export function world({limit = 1000} = {}) {
     get now() { return now },
     operatorJwt: (who, extra = {}) => jwt({iss: ISSUER, aud: [AUD], sub: who.sub, email: who.email, type: 'app', iat: Math.floor(now / 1000), nbf: Math.floor(now / 1000), exp: Math.floor(now / 1000) + 3600, ...extra}),
     serviceJwt: (commonName, extra = {}) => jwt({iss: ISSUER, aud: [AUD], sub: '', common_name: commonName, type: 'app', iat: Math.floor(now / 1000), exp: Math.floor(now / 1000) + 3600, ...extra}),
-    async call(method, path, {token, bearer, body, headers = {}, raw} = {}) {
+    async call(method, path, {token, bearer, body, headers = {}, raw, bind = true} = {}) {
       const h = {...headers}
       if (token !== undefined) h['cf-access-jwt-assertion'] = token
       if (bearer) h.authorization = 'Bearer ' + bearer
+      // Operator requests state their workspace, as the dashboard does once /me has named it. `bind: false`
+      // or an explicit header leaves the request as written, for the tests of the binding itself.
+      if (bind && !(WORKSPACE_HEADER in h) && path.startsWith('/api/v1/') && !path.startsWith('/api/v1/agent/')) {
+        let bound = boundWorkspace(env.LEDGER, h['cf-access-jwt-assertion'])
+        // A first request from an operator who has no workspace yet: the dashboard would have called /me first,
+        // which provisions it. Do that silently, leaving the counters, the key-set calls and the logs as they were.
+        if (bound === null && path !== '/api/v1/me' && isOperatorAssertion(h['cf-access-jwt-assertion'])) {
+          const saved = {counts: new Map(counts), jwks: jwksCalls.n, k: k.calls.length}
+          await handle(new Request('https://app.tenorlock.example/api/v1/me', {headers: {'cf-access-jwt-assertion': h['cf-access-jwt-assertion']}}), env, deps, () => {})
+          counts.clear(); for (const [key, n] of saved.counts) counts.set(key, n)
+          jwksCalls.n = saved.jwks
+          k.calls.length = saved.k
+          bound = boundWorkspace(env.LEDGER, h['cf-access-jwt-assertion'])
+        }
+        if (bound) h[WORKSPACE_HEADER] = bound
+      }
       if (body !== undefined && raw === undefined) Object.assign(h, {'content-type': 'application/json', origin: ORIGIN, 'x-tenorlock-request': '1'}, headers)
       const request = new Request('https://app.tenorlock.example' + path, {method, headers: h, body: raw ?? (body === undefined ? undefined : JSON.stringify(body))})
       const response = await handle(request, env, deps, line => logs.push(line))

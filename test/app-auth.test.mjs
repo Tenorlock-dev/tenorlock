@@ -324,7 +324,8 @@ test('import size limit is enforced before parsing; JSON bodies are capped at 16
   assert.deepEqual((await w.call('POST', '/api/v1/imports', {token, headers, raw: huge})).body, {error: 'payload_too_large'})
   // The same without a Content-Length header (a stream) is stopped while reading.
   const stream = new ReadableStream({start(c) { for (let i = 0; i < 40; i++) c.enqueue(new TextEncoder().encode('y'.repeat(8192))); c.close() }})
-  const r = await handle(new Request(ORIGIN + '/api/v1/imports', {method: 'POST', headers: {...headers, 'cf-access-jwt-assertion': token}, body: stream, duplex: 'half'}), w.env, w.deps, () => {})
+  const workspace = (await w.as(ALICE, 'GET', '/api/v1/me')).body.workspace.id
+  const r = await handle(new Request(ORIGIN + '/api/v1/imports', {method: 'POST', headers: {...headers, 'cf-access-jwt-assertion': token, 'x-tenorlock-workspace': workspace}, body: stream, duplex: 'half'}), w.env, w.deps, () => {})
   assert.equal(r.status, 413)
   const okFile = {schema: 'tenorlock.obligations/v1', source: {namespace: 'erp-test'}, chain_id: 46630, obligations: []}
   // P5: a valid file under the limit is stored as a preview (201).

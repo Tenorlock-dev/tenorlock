@@ -130,6 +130,24 @@ function oneParam(url: URL, name: string, required: boolean): string | null {
   return values[0] ?? null
 }
 
+// Workspace binding. Every tab of a browser shares one Access session, so a tab loaded for one workspace can
+// send a request after another tab signed the browser in to a different one. The dashboard states the workspace it
+// believes it acts on; a request whose workspace differs from the signed-in one is refused before anything is read,
+// written, refreshed or reserved. The header only narrows: the scope still comes from the Access identity alone, and
+// the header never selects or widens it. It is required on every operator route except GET /api/v1/me, which is how
+// the dashboard learns its workspace in the first place (428 workspace_required when missing).
+const WORKSPACE_HEADER = 'x-tenorlock-workspace'
+const WORKSPACE_ID = /^wsp_[0-9a-f]{32}$/
+const UNBOUND = 'GET /api/v1/me'
+function checkWorkspaceBinding(request: Request, scope: WorkspaceScope, route: string) {
+  const stated = request.headers.get(WORKSPACE_HEADER)
+  if (stated === null) {
+    if (route === UNBOUND) return
+    throw new HttpError(428, 'workspace_required')
+  }
+  if (!WORKSPACE_ID.test(stated) || stated !== scope.workspaceId) throw new HttpError(409, 'workspace_mismatch')
+}
+
 const HEADERS = {'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer'}
 const json = (status: number, body: unknown, extra: Record<string, string> = {}) => new Response(JSON.stringify(body), {status, headers: {...HEADERS, ...extra}})
 
@@ -172,6 +190,8 @@ export async function handle(request: Request, env: AppEnv, deps: Deps, log: Log
   const requestId = crypto.randomUUID()
   const url = new URL(request.url)
   const entry: LogEntry = {request_id: requestId, route: 'unmatched'}
+  // The workspace this operator request was answered for, sent back on every answer after sign-in.
+  let echoWorkspace: string | null = null
   // A path that is not one of the fixed routes writes no log line: the platform would attach that path, and
   // whatever a caller put in it, to the line. Such requests still show in the request counts by status.
   let known = false
@@ -198,6 +218,10 @@ export async function handle(request: Request, env: AppEnv, deps: Deps, log: Log
     const scope = found.kind === 'operator' ? await authenticateOperator(request, env, deps) : await authenticateAgent(request, env, deps)
     entry.workspace_id = scope.workspaceId
     entry.agent_id = scope.agentId
+    if (found.kind === 'operator') {
+      echoWorkspace = scope.workspaceId
+      checkWorkspaceBinding(request, scope, `${found.method} ${found.template}`)
+    }
     // Operators and each agent have their own key, so an agent cannot use up its operator's allowance.
     await rateLimit(env, scope.agentId ? 'agt:' + scope.agentId : 'op:' + scope.workspaceId)
     const grants = found.kind === 'agent' ? await store.agentGrants(env.LEDGER, scope, scope.agentId!) : null
@@ -212,6 +236,7 @@ export async function handle(request: Request, env: AppEnv, deps: Deps, log: Log
     const extra: Record<string, string> = e.status === 429 ? {'retry-after': '60'} : e.status === 405 ? {allow: url.pathname === '/mcp' ? 'POST' : 'GET, POST, PUT, PATCH'} : {}
     response = json(e.status, errorBody(e), extra)
   }
+  if (echoWorkspace) response.headers.set(WORKSPACE_HEADER, echoWorkspace)
   entry.status = response.status
   entry.duration_ms = deps.now() - started
   if (known) log(await pseudonymLine(entry, env.LOG_PSEUDONYM_KEY))
