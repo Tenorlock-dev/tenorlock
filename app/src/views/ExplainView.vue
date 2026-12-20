@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api, run, state, activeWallets } from '../store.ts'
 import { ASSET_CHOICES, toBaseUnits } from '../lib/amounts.ts'
 import { explain, compareReplay } from '../lib/explain.ts'
+import { formatInstant } from '../lib/display.ts'
+import { markAssessed, shared } from '../setup.ts'
 
 const walletId = ref(activeWallets()[0]?.id ?? '')
 const asset = ref('USDG')
@@ -10,7 +12,13 @@ const proposal = ref('')
 const proposalError = ref('')
 const result = ref<Record<string, any> | null>(null)
 const replay = ref<Record<string, any> | null>(null)
-const model = computed(() => result.value ? explain(result.value) : null)
+// Obligation labels, so deductions read by name. Presentation only: the figures come from the assessment.
+const labels = ref<Record<string, string>>({})
+onMounted(async () => {
+  const r = await shared<{obligations: Record<string, any>[]}>('/api/v1/obligations').catch(() => null)
+  if (r) labels.value = Object.fromEntries(r.obligations.map(o => [o.id, o.label]))
+})
+const model = computed(() => result.value ? explain(result.value, labels.value) : null)
 const comparison = computed(() => result.value && replay.value ? compareReplay(result.value, replay.value.replayed) : null)
 
 async function assess() {
@@ -25,7 +33,7 @@ async function assess() {
   fromPaste.value = false
   const q = new URLSearchParams({wallet: walletId.value, asset: asset.value, ...(atomic ? {proposal: atomic} : {})})
   const r = await run(() => api.get<Record<string, any>>('/api/v1/assess?' + q), 'Explanation ready.')
-  if (r) result.value = r
+  if (r) { result.value = r; if (r.reliability !== 'unavailable') markAssessed() }
 }
 // Journey step 10: a receipt an agent received (or any earlier one) is replayed here by the operator.
 const pasted = ref('')
@@ -57,7 +65,7 @@ const changes = computed(() => {
 <template>
   <section aria-labelledby="explain-h">
     <h1 id="explain-h" class="mb-4 text-2xl font-bold">Explain a balance</h1>
-    <p v-if="!activeWallets().length" class="text-sm">Add a wallet first, under Wallets.</p>
+    <p v-if="!activeWallets().length" class="text-sm">No wallet yet. <a href="#wallets" class="underline">Add a wallet</a> to explain its balance.</p>
     <form v-else class="card mb-6 grid gap-4 sm:grid-cols-4" @submit.prevent="assess">
       <div>
         <label class="label" for="ex-wallet">Wallet</label>
@@ -86,11 +94,17 @@ const changes = computed(() => {
       <button class="btn" :disabled="state.busy">Replay</button>
     </form>
 
-    <p v-if="fromPaste && result" class="mb-2 text-sm">Replayed from the receipt, as of {{ result.as_of }}: the figures below are recomputed from the inputs the receipt names.</p>
+    <p v-if="fromPaste && result" class="mb-2 text-sm">Replayed from the receipt, as of {{ formatInstant(result.as_of) }}: the figures below are recomputed from the inputs the receipt names.</p>
     <article v-if="model && result" class="space-y-6" aria-labelledby="ex-headline">
       <div class="card" :class="{'border-green-700': model.tone === 'ok', 'border-amber-700': model.tone === 'short', 'border-stone-500': model.tone === 'unknown'}">
         <h2 id="ex-headline" class="text-xl font-semibold">{{ model.headline }}</h2>
-        <p class="mt-1 text-sm">Ownership unverified · reliability {{ result.reliability }} · {{ result.asset }} on chain {{ result.chain_id }}</p>
+        <p class="mt-1 text-sm">Ownership unverified · {{ result.reliability === 'determinate' ? 'Determinate' : result.reliability === 'indeterminate' ? 'Indeterminate' : 'Unavailable' }} · {{ result.asset }} on Robinhood Chain Testnet ({{ result.chain_id }})</p>
+        <div v-if="model.fixes.length && !fromPaste" class="mt-3">
+          <h3 class="text-sm font-semibold">{{ model.tone === 'unknown' ? 'Why there is no result' : 'Why this result is uncertain' }}</h3>
+          <ul class="mt-1 space-y-1 text-sm">
+            <li v-for="f in model.fixes" :key="f.reason">{{ f.text }} <a v-if="f.href" :href="f.href" class="font-semibold text-blue-900 underline">{{ f.action }}</a></li>
+          </ul>
+        </div>
       </div>
 
       <div class="card">

@@ -1,0 +1,33 @@
+{
+  "schema": "tenorlock.obligations/v1",
+  "source": {
+    "namespace": "my-tracker"
+  },
+  "chain_id": 46630,
+  "obligations": [
+    {
+      "source_id": "inv-2027-001",
+      "asset": "USDG",
+      "category": "debt",
+      "funding": "unfunded",
+      "status": "open",
+      "outstanding": "125.50",
+      "due_at": "2027-01-31",
+      "label": "API invoice January",
+      "counterparty": "Example API Ltd",
+      "wallet": "0x0000000000000000000000000000000000000000"
+    },
+    {
+      "source_id": "promise-2027-002",
+      "asset": "USDG",
+      "category": "promise",
+      "funding": "partially_funded",
+      "status": "open",
+      "outstanding": "40",
+      "escrow_funded_amount": "60",
+      "due_at": "2027-02-15",
+      "label": "Contractor milestone",
+      "wallet": "0x0000000000000000000000000000000000000000"
+    }
+  ]
+}

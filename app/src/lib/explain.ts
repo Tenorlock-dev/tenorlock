@@ -2,6 +2,7 @@
 // what remains, with every assumption behind them. Built from the assessment exactly as the API returned it:
 // nothing is recomputed here, and a missing figure stays "Unknown", never zero.
 import { show } from './amounts.ts'
+import { formatDue, formatInstant, codeText, sourceText } from './display.ts'
 
 type Row = Record<string, any>
 export type Line = { label: string, amount: string, sign: '' | '−' | '=' , note?: string }
@@ -36,11 +37,46 @@ const FINALITY_TEXT: Record<string, string> = {
   unknown: 'Unknown: the RPC gave no safe or finalized block.'
 }
 
-export function explain(a: Row) {
+// What the operator can do about each reason, and where. Reasons with no action here are not the operator's to fix.
+export type Fix = { reason: string, text: string, href: string | null, action: string | null }
+const FIXES: Record<string, Omit<Fix, 'reason'>> = {
+  balance_unavailable: {text: 'No balance could be read, so no figure is shown. Wallets shows why.', href: '#wallets', action: 'Check the wallet'},
+  balance_stale: {text: 'Read the balance again for a current figure.', href: '#wallets', action: 'Read balances'},
+  reserve_not_configured: {text: 'Set a reserve for this wallet and asset. 0 is valid.', href: '#reserves', action: 'Set a reserve'},
+  pending_conflicts: {text: 'Apply or discard the import preview that has unresolved conflicts.', href: '#imports', action: 'Open Imports'},
+  observation_orphaned: {text: 'Read the balance again.', href: '#wallets', action: 'Read balances'},
+  rpc_rate_limited: {text: 'Wait a minute, then explain again.', href: null, action: null},
+  observation_in_future: {text: 'Wait a few seconds, then explain again.', href: null, action: null},
+  asset_mismatch: {text: 'Nothing to fix here: the asset stays disabled until the service owner checks it.', href: null, action: null},
+  chain_mismatch: {text: 'Nothing to fix here: the chain reader needs the service owner.', href: null, action: null}
+}
+export function fixesFor(reasons: string[]): Fix[] {
+  return reasons.map(reason => ({reason, ...(FIXES[reason] ?? {text: REASON_TEXT[reason] ?? reason, href: null, action: null})}))
+}
+
+// The headline names the cause when the assessment's own reasons identify it; otherwise it stays general.
+const UNAVAILABLE_HEADLINE: Record<string, string> = {
+  balance_unavailable: 'No result: the balance could not be read.',
+  reserve_not_configured: 'No result: no reserve is set for this wallet and asset.',
+  asset_mismatch: 'No result: the asset contract did not match the expected one.',
+  chain_mismatch: 'No result: the chain reader answered for another chain.',
+  observation_orphaned: 'No result: the observed block was replaced by a reorganization.'
+}
+const SOURCE_TEXT: Record<string, string> = {public_rpc: 'the public testnet RPC', local_fixture: 'a local test fixture'}
+export function unavailableHeadline(reasons: string[]): string {
+  if (reasons.includes('rpc_rate_limited')) return 'No result: the RPC provider limited requests, so the balance could not be read.'
+  const known = reasons.filter(r => UNAVAILABLE_HEADLINE[r])
+  if (known.length === 1) return UNAVAILABLE_HEADLINE[known[0]]
+  if (known.length > 1) return `No result: ${known.length} required inputs are missing or invalid.`
+  return 'No result: a required input is missing or invalid.'
+}
+
+// labels: obligation ID to its label, from the obligation list. Presentation only; an unknown ID keeps its source.
+export function explain(a: Row, labels: Record<string, string> = {}) {
   const asset = a.asset_id as string
   const amt = (v: string | null) => show(v, asset)
   const unavailable = a.reliability === 'unavailable'
-  const headline = unavailable ? 'No result: a required input is missing or invalid.'
+  const headline = unavailable ? unavailableHeadline(a.reasons as string[])
     : a.proposal === null
       ? (a.arithmetic_result === 'fits' ? `${amt(a.available)} available after obligations and the reserve.` : `Obligations and the reserve exceed the balance by ${amt(a.shortfall)}.`)
       : a.arithmetic_result === 'fits' ? `The proposal of ${amt(a.proposal)} fits. ${amt(a.remaining)} would remain.`
@@ -48,8 +84,8 @@ export function explain(a: Row) {
   const tone: 'ok' | 'short' | 'unknown' = unavailable ? 'unknown' : a.arithmetic_result === 'fits' ? 'ok' : 'short'
   const lines: Line[] = [
     {label: 'Observed balance', amount: amt(a.balance), sign: ''},
-    ...(a.included as Row[]).map(o => ({label: `Obligation ${o.source_ns}/${o.source_id}`, amount: amt(o.outstanding), sign: '−' as const,
-      note: `${o.category}, due ${o.due_at}, revision ${o.revision}`})),
+    ...(a.included as Row[]).map(o => ({label: labels[o.id] ?? `Obligation (${sourceText(o.source_ns, o.source_id)})`, amount: amt(o.outstanding), sign: '−' as const,
+      note: `${codeText('category', o.category)}, due ${formatDue(o.due_at)}`})),
     {label: 'Reserve', amount: amt(a.reserve), sign: '−'},
     {label: 'Available', amount: amt(a.available), sign: '='}
   ]
@@ -58,21 +94,21 @@ export function explain(a: Row) {
     lines.push(a.arithmetic_result === 'shortfall' ? {label: 'Shortfall', amount: amt(a.shortfall), sign: '='}
       : {label: 'Remaining', amount: amt(a.remaining), sign: '='})
   }
-  const excluded = (a.excluded as Row[]).map(e => `${e.id}: ${EXCLUDED_TEXT[e.reason] ?? e.reason}`)
+  const excluded = (a.excluded as Row[]).map(e => `${labels[e.id] ?? 'An obligation'}: ${EXCLUDED_TEXT[e.reason] ?? e.reason}`)
   const o = a.observation as Row | null
   const facts: Fact[] = [
     {term: 'Reliability', detail: `${String(a.reliability).charAt(0).toUpperCase()}${String(a.reliability).slice(1)}.` + ((a.reasons as string[]).length ? ' ' + (a.reasons as string[]).map(r => REASON_TEXT[r] ?? r).join(' ') : '')},
     {term: 'Ownership', detail: 'Unverified. TENORLOCK watches this address; it does not prove who controls it.'},
     {term: 'Freshness', detail: a.freshness === null ? 'Unknown: there is no valid observation.'
-      : `${FRESHNESS_TEXT[a.freshness] ?? a.freshness} Age ${a.observation_age_seconds} s at ${a.as_of}.`},
+      : `${FRESHNESS_TEXT[a.freshness] ?? a.freshness} Age ${a.observation_age_seconds} s at ${formatInstant(a.as_of)}.`},
     {term: 'Finality', detail: o ? FINALITY_TEXT[o.finality] ?? o.finality : 'Unknown: there is no valid observation.'},
-    {term: 'Observation', detail: o ? `Block ${o.block_number} at ${o.block_time}, read ${o.observed_at} from ${o.source}.` : 'None.'},
+    {term: 'Observation', detail: o ? `Block ${o.block_number} at ${formatInstant(o.block_time)}, read ${formatInstant(o.observed_at)} from ${SOURCE_TEXT[o.source] ?? o.source}.` : 'None.'},
     {term: 'Coverage', detail: `Operator-declared: only the obligations recorded here count. ${a.coverage_detail.included_count} included, ` +
-      `${excluded.length} excluded, ${a.coverage_detail.pending_conflicts} pending conflict(s). Register last reviewed: ${a.coverage_detail.register_reviewed_at ?? 'never'}.`},
+      `${excluded.length} excluded, ${a.coverage_detail.pending_conflicts} pending conflict(s). Register last reviewed: ${formatInstant(a.coverage_detail.register_reviewed_at, 'never')}.`},
     ...((a.warnings as string[]).includes('clock_skew') ? [{term: 'Clock', detail: "The block time is slightly ahead of this server's clock, within the 5 s tolerance."}] : []),
     ...(a.last_known ? [{term: 'Last good reading', detail: `${amt(a.last_known.balance)} at block ${a.last_known.block_number}, ${a.last_known.age_seconds} s old. Context only: it is not used in the figures.`}] : [])
   ]
-  return {headline, tone, lines, excluded, facts, notice: a.notice as string, executionAuthorized: a.execution_authorized === true}
+  return {headline, tone, lines, excluded, facts, fixes: fixesFor(a.reasons as string[]), notice: a.notice as string, executionAuthorized: a.execution_authorized === true}
 }
 
 // Replay: the replayed figures must equal the original, field by field.

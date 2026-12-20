@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { api, run, state, loadMe } from '../store.ts'
+import { api, run, state, loadMe, deleteWorkspace, checkDeletion } from '../store.ts'
+import { formatInstant } from '../lib/display.ts'
 
 const confirmId = ref('')
-const deleted = ref(false)
 onMounted(loadMe)
 async function reviewed() { if (await run(() => api.put('/api/v1/workspace/reviewed', {}), 'Register marked as reviewed now.')) await loadMe() }
 async function exportAll() {
@@ -18,7 +18,8 @@ async function exportAll() {
 }
 async function remove() {
   if (confirmId.value.trim() !== state.me!.workspace.id) { state.error = 'Type the workspace ID exactly to confirm.'; return }
-  if (await run(() => api.post('/api/v1/workspace/delete', {workspace_id: confirmId.value.trim()}), 'Workspace deleted.')) deleted.value = true
+  // A confirmed deletion replaces the whole dashboard with the "Workspace deleted" state (App.vue).
+  await deleteWorkspace(confirmId.value.trim())
 }
 </script>
 
@@ -28,7 +29,7 @@ async function remove() {
     <dl v-if="state.me" class="card mb-6 grid gap-2 sm:grid-cols-[12rem_1fr]">
       <dt class="font-semibold">Signed in as</dt><dd>{{ state.me.operator.email }}</dd>
       <dt class="font-semibold">Workspace</dt><dd class="mono">{{ state.me.workspace.id }}</dd>
-      <dt class="font-semibold">Register last reviewed</dt><dd>{{ state.me.workspace.register_reviewed_at ?? 'Never' }}</dd>
+      <dt class="font-semibold">Register last reviewed</dt><dd>{{ formatInstant(state.me.workspace.register_reviewed_at) }}</dd>
       <dt class="font-semibold">Ledger version</dt><dd>{{ state.me.workspace.ledger_version }}</dd>
     </dl>
     <div class="card mb-6 space-y-2">
@@ -43,10 +44,13 @@ async function remove() {
     </div>
     <form class="card space-y-2 border-red-300" @submit.prevent="remove">
       <h2 class="font-semibold text-red-900">Delete this workspace</h2>
-      <p class="text-sm">Deletes every record and revokes every agent at once. It cannot be undone here; deleted data stays in Cloudflare's 7-day database history before it is gone.</p>
+      <p class="text-sm">Deletes every record and revokes every agent at once. It cannot be undone here.</p>
       <label class="label" for="ws-confirm">Type the workspace ID to confirm</label>
       <input id="ws-confirm" v-model="confirmId" class="field mono max-w-md" autocomplete="off" spellcheck="false">
-      <button class="btn btn-danger" :disabled="state.busy || deleted">Delete workspace</button>
+      <div class="flex flex-wrap gap-2">
+        <button class="btn btn-danger" :disabled="state.busy || state.deletionUncertain">Delete workspace</button>
+        <button v-if="state.deletionUncertain" type="button" class="btn btn-primary" :disabled="state.busy" @click="checkDeletion">Check whether it was deleted</button>
+      </div>
     </form>
   </section>
 </template>

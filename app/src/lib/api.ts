@@ -1,6 +1,7 @@
 // The dashboard's API client (P7). Same-origin only: Access sets the session cookie and the Worker checks the
 // signed assertion on every request. Writes send JSON with X-Tenorlock-Request: 1; the browser adds Origin.
 // No Vue import, so the dependency-free tests can run it with a fake fetch.
+import { fileErrorText } from './imports.ts'
 export class ApiError extends Error {
   status: number
   code: string
@@ -16,15 +17,25 @@ export class ApiError extends Error {
 }
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>
-export function createApi(fetchFn: Fetch) {
+// Workspace binding. Once the session knows its workspace, every request states it, and the server refuses
+// one whose workspace differs from the browser's current sign-in (409 workspace_mismatch) before any side effect.
+// Every answer after sign-in names the workspace it was answered for; an answer for another workspace is never
+// returned to the page, whatever its status.
+export const WORKSPACE_HEADER = 'x-tenorlock-workspace'
+export const WORKSPACE_MISMATCH = 'workspace_mismatch'
+export function createApi(fetchFn: Fetch, workspace: () => string | null = () => null) {
   async function request<T>(method: string, path: string, body?: unknown, raw?: string): Promise<T> {
     const headers: Record<string, string> = {accept: 'application/json'}
     if (method !== 'GET') Object.assign(headers, {'content-type': 'application/json', 'x-tenorlock-request': '1'})
+    const bound = workspace()
+    if (bound) headers[WORKSPACE_HEADER] = bound
     let response: Response
     try {
       response = await fetchFn(path, {method, headers, credentials: 'same-origin', cache: 'no-store',
         body: method === 'GET' ? undefined : raw ?? JSON.stringify(body ?? {})})
     } catch { throw new ApiError(0, 'network') }
+    const answeredFor = response.headers.get(WORKSPACE_HEADER)
+    if (bound && answeredFor && answeredFor !== bound) throw new ApiError(409, WORKSPACE_MISMATCH)
     let data: unknown = null
     try { data = await response.json() } catch { /* an error page from outside the app, such as Access */ }
     if (!response.ok) {
@@ -61,7 +72,9 @@ const CODES: Record<string, string> = {
   storage_unavailable: 'Storage is unavailable right now. Nothing was changed.',
   chain_unavailable: 'The chain reader is unavailable.',
   internal_error: 'Something went wrong. Nothing was changed.',
-  unexpected_response: 'The app answered unexpectedly. Nothing is shown.'
+  unexpected_response: 'The app answered unexpectedly. Nothing is shown.',
+  workspace_mismatch: 'This page belongs to a different workspace from the one this browser is now signed in to. Nothing was changed. Reload the page.',
+  workspace_required: 'The request did not say which workspace it was for, so it was refused. Nothing was changed. Reload the page.'
 }
 const REASONS: Record<string, string> = {
   stale_revision: 'Someone changed this record since you loaded it. Reload and try again.',
@@ -71,9 +84,20 @@ const REASONS: Record<string, string> = {
   preview_expired: 'This preview is over 24 hours old. Preview the file again.',
   preview_closed: 'This preview was discarded.'
 }
+// The API names the field at fault, not the rule it broke, so the message names the field in plain words.
+const FIELDS: Record<string, string> = {
+  address: 'the address (0x and 40 hex digits)', label: 'the label (up to 120 characters)', name: 'the name',
+  outstanding: 'the outstanding amount', escrow_funded_amount: 'the amount in escrow', amount: 'the amount',
+  due_at: 'the due date', counterparty: 'the counterparty (up to 120 characters)', category: 'the category', funding: 'the funding',
+  reason: 'the reason', wallet_id: 'the wallet', asset_id: 'the asset', asset: 'the asset', expires_at: 'the expiry', proposal: 'the proposed amount'
+}
 export function messageFor(error: unknown): string {
   if (!(error instanceof ApiError)) return CODES.internal_error
   if (error.code === 'conflict') return (error.reason && REASONS[error.reason]) ?? (error.field === 'address' ? 'This address is already watched in this workspace.' : 'This conflicts with the current records.')
-  if (error.code === 'invalid_request') return error.field ? `Check the field "${error.field}".` : 'The request is not valid.'
+  if (error.code === 'invalid_request') {
+    if (error.field === 'address' && error.reason === 'bad_checksum') return 'The address mixes upper and lower case but is not a valid checksum. Paste it again, or write it all in lower case.'
+    return error.field && error.field !== 'body' ? `Check ${FIELDS[error.field] ?? `the field "${error.field}"`}.` : 'The request is not valid.'
+  }
+  if (error.code === 'import_invalid') return fileErrorText(error.field)
   return CODES[error.code] ?? CODES.internal_error
 }

@@ -1,0 +1,3 @@
+source_id,wallet,asset,category,funding,status,outstanding,escrow_funded_amount,due_at,label,counterparty
+inv-2027-001,0x0000000000000000000000000000000000000000,USDG,debt,unfunded,open,125.50,,2027-01-31,API invoice January,Example API Ltd
+promise-2027-002,0x0000000000000000000000000000000000000000,USDG,promise,partially_funded,open,40,60,2027-02-15,Contractor milestone,

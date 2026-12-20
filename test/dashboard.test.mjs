@@ -30,7 +30,8 @@ test('D1. the API client sends writes as JSON with the CSRF header, and maps err
   assert.match(messageFor(failure), /changed this record since you loaded it/)
   assert.equal((await api.get('/access').catch(e => e)).code, 'unexpected_response', 'a non-JSON page is never shown as data')
   assert.match(messageFor(await api.get('/down').catch(e => e)), /could not be reached. Nothing was changed/)
-  assert.equal(messageFor(new ApiError(400, 'invalid_request', null, 'label')), 'Check the field "label".')
+  assert.equal(messageFor(new ApiError(400, 'invalid_request', null, 'label')), 'Check the label (up to 120 characters).')
+  assert.equal(messageFor(new ApiError(400, 'invalid_request', null, 'something_new')), 'Check the field "something_new".')
 })
 
 test('D2. amounts are exact both ways, and bad input is explained, never rounded', () => {
@@ -113,7 +114,8 @@ test('D7 dashboard: every table scrolls in a named region, and the skip link kee
     const src = readFileSync(new URL(file, dir), 'utf8')
     for (const m of src.matchAll(/<table\b/g)) {
       const line = src.slice(src.lastIndexOf('\n', m.index) + 1, m.index)
-      assert.match(line, /class="scroll[^"]*" tabindex="0" role="region" aria-label="[^"]+ table">$/, `${file}: table outside a scroll region`)
+      // A fixed name, or one per item (a table repeated in a list) built from a fixed "… table for " and the item's name.
+      assert.match(line, /class="scroll[^"]*" tabindex="0" role="region" (aria-label="[^"]+ table"|:aria-label="'[^"']+ table for ' \+ [^"]+")>$/, `${file}: table outside a scroll region`)
       names.push(/aria-label="([^"]+)"/.exec(line)[1])
     }
   }

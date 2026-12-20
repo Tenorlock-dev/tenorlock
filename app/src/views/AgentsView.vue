@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { api, run, state, activeWallets } from '../store.ts'
+import { formatInstant } from '../lib/display.ts'
+import { AGENT_TOOLS, agentState } from '../lib/agentGuide.ts'
+import AppDialog from '../components/AppDialog.vue'
+import AgentGuide from '../components/AgentGuide.vue'
 
 type Row = Record<string, any>
-const TOOLS = [
-  {id: 'get_balances', label: 'Balances (and which wallets it may see)'},
-  {id: 'get_commitments', label: 'Commitments'},
-  {id: 'get_available_funds', label: 'Available funds'},
-  {id: 'check_affordability', label: 'Check affordability'},
-  {id: 'get_commitment_schedule', label: 'Schedule'},
-  {id: 'get_data_coverage', label: 'Coverage'}
-]
+const TOOLS = AGENT_TOOLS
+const loaded = ref(false)
 const agents = ref<Row[]>([])
 const name = ref('')
 const days = ref('30')
@@ -18,11 +16,14 @@ const secret = ref<{name: string, token: string} | null>(null)
 const editing = ref<string | null>(null)
 const wallets = ref<string[]>([])
 const tools = ref<string[]>([])
+const dialog = ref<InstanceType<typeof AppDialog> | null>(null)
 
-async function load() { const r = await run(() => api.get<{agents: Row[]}>('/api/v1/agents')); if (r) agents.value = r.agents }
+async function load() { const r = await run(() => api.get<{agents: Row[]}>('/api/v1/agents')); if (r) agents.value = r.agents; loaded.value = true }
+const status = (a: Row) => agentState(a, Date.now())
 async function create() {
   const expires = new Date(Date.now() + Number(days.value) * 86_400_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
-  const r = await run(() => api.post<Row>('/api/v1/agents', {name: name.value.trim(), expires_at: expires}), 'Agent created. Copy its token now: it is shown only once.')
+  const r = await run(() => api.post<Row>('/api/v1/agents', {name: name.value.trim(), expires_at: expires}), 'Agent created. Copy its token now: it is shown only once.',
+    'If the list then shows an agent you cannot use because its token was never shown, revoke it and create a new one.')
   if (r) { secret.value = {name: r.agent.name, token: r.token}; name.value = ''; await load(); startEdit(r.agent) }
 }
 function startEdit(a: Row) {
@@ -35,8 +36,8 @@ async function saveGrants() {
   if (await run(() => api.put(`/api/v1/agents/item/grants?id=${editing.value}`, {grants}), 'Grants saved. They apply from the agent\'s next request.')) { editing.value = null; await load() }
 }
 async function revoke(a: Row) {
-  if (!window.confirm(`Revoke ${a.name}? Its next request will be refused. This cannot be undone.`)) return
-  if (await run(() => api.post(`/api/v1/agents/item/revoke?id=${a.id}`, {}), 'Agent revoked.')) await load()
+  await dialog.value!.open({title: `Revoke ${a.name}?`, message: 'Its next request will be refused. This cannot be undone.', confirm: 'Revoke', danger: true,
+    action: () => api.post(`/api/v1/agents/item/revoke?id=${a.id}`, {}), done: 'Agent revoked.', after: load})
 }
 async function copy() { try { await navigator.clipboard.writeText(secret.value!.token); state.status = 'Token copied.' } catch { state.status = 'Select the token and copy it.' } }
 const walletLabel = (id: string) => state.wallets.find(w => w.id === id)?.label ?? id
@@ -47,6 +48,7 @@ onMounted(load)
   <section aria-labelledby="ag-h">
     <h1 id="ag-h" class="mb-4 text-2xl font-bold">Agents</h1>
     <p class="mb-4 text-sm">An agent can only read: balances, commitments and checks for the wallets and tools you grant. It needs your Access service token and its own token on every request.</p>
+    <AgentGuide v-if="loaded" :open="!agents.length" />
     <form class="card mb-6 flex flex-wrap items-end gap-4" @submit.prevent="create">
       <div><label class="label" for="ag-name">Agent name</label><input id="ag-name" v-model="name" class="field" required maxlength="60"></div>
       <div><label class="label" for="ag-days">Expires after</label>
@@ -56,7 +58,7 @@ onMounted(load)
 
     <div v-if="secret" class="card mb-6 border-amber-700" role="region" aria-labelledby="ag-secret-h">
       <h2 id="ag-secret-h" class="font-semibold">Token for {{ secret.name }}</h2>
-      <p class="text-sm">Shown only now. Store it where the agent runs; TENORLOCK keeps only its hash.</p>
+      <p class="text-sm">Shown only now. Store it in your agent's secret manager or environment; TENORLOCK keeps only its hash. Never paste it into a chat, a prompt or a repository. The agent also needs the Access service token from the TENORLOCK owner.</p>
       <label class="sr-only" for="ag-token">Agent token</label>
       <input id="ag-token" class="field mono my-2" readonly :value="secret.token" @focus="($event.target as HTMLInputElement).select()">
       <div class="flex gap-2"><button class="btn" @click="copy">Copy</button><button class="btn" @click="secret = null">I have stored it</button></div>
@@ -68,13 +70,14 @@ onMounted(load)
         <div class="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 class="font-semibold">{{ a.name }} <span class="text-sm font-normal text-stone-700">{{ a.revoked_at ? '(revoked)' : '' }}</span></h2>
-            <p class="text-sm text-stone-700">Token {{ a.token_prefix }}… · expires {{ a.expires_at }} · last used {{ a.last_used_at ?? 'never' }}</p>
+            <p class="text-sm" :class="status(a).state === 'accepted' ? 'text-stone-700' : 'text-amber-900'">{{ status(a).text }}</p>
+            <p class="text-sm text-stone-700">Token {{ a.token_prefix }}… · expires {{ formatInstant(a.expires_at) }} · last accepted request {{ formatInstant(a.last_used_at, 'never') }}</p>
             <p class="text-sm">Wallets: {{ a.grants.filter((g: any) => g.kind === 'wallet').map((g: any) => walletLabel(g.value)).join(', ') || 'none' }}.
               Tools: {{ a.grants.filter((g: any) => g.kind === 'tool').length }} of 6.</p>
           </div>
           <div v-if="!a.revoked_at" class="flex gap-2">
             <button class="btn" :disabled="state.busy" @click="startEdit(a)">Edit grants</button>
-            <button class="btn btn-danger" :disabled="state.busy" @click="revoke(a)">Revoke</button>
+            <button class="btn btn-danger" :disabled="state.busy" :aria-label="'Revoke ' + a.name" @click="revoke(a)">Revoke</button>
           </div>
         </div>
         <form v-if="editing === a.id" class="mt-4 grid gap-4 sm:grid-cols-2" @submit.prevent="saveGrants">
@@ -88,5 +91,6 @@ onMounted(load)
         </form>
       </li>
     </ul>
+    <AppDialog ref="dialog" />
   </section>
 </template>
