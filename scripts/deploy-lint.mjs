@@ -10,7 +10,8 @@
 // G2c only: checkpoint-signed is the staging checkpoint with the owner's public key (administrative calls need a
 // signed authorization); r-checkpoint, r-app and r-recovery are the isolated rehearsal stack (its own checkpoint,
 // app, recovery Workflow, the rehearsal ledger and control databases, hostname and Access application), checked against the approved
-// rehearsal mapping (TLK_REHEARSAL). Nothing may cross between staging and the rehearsal.
+// rehearsal mapping (TLK_REHEARSAL). Nothing may cross between staging and the rehearsal. r-app-unbound is r-app
+// with no services binding at all, for the rehearsal's missing-checkpoint scenario only; every other r-app check applies.
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { PUBLIC_TESTNET_RPC } from '../src/chain/reader.ts'
@@ -32,7 +33,9 @@ export function parseJsonc(text) {
 }
 
 export const KINDS = ['c0', 'c0-routed', 'checkpoint', 'n', 'n-rpc']
-export const G2C_KINDS = ['checkpoint-signed', 'r-checkpoint', 'r-app', 'r-recovery']
+export const G2C_KINDS = ['checkpoint-signed', 'r-checkpoint', 'r-app', 'r-app-unbound', 'r-recovery']
+// The one rehearsal scenario that deploys the rehearsal app without its checkpoint binding (missing checkpoint).
+export const UNBOUND_SCENARIO = 'missing-checkpoint'
 export const ALL_KINDS = [...KINDS, ...G2C_KINDS]
 export const GATES = ['g1', 'g2a', 'g2b', 'g2c']
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -382,8 +385,11 @@ function lintG2c(config, {kind, gate, root, approved, rehearsal, publicBase}) {
   }
 
   // r-app: every check N passes, with the rehearsal names in place of the staging ones, plus the rehearsal's own.
+  // r-app-unbound: the same, except that it binds no service at all (no checkpoint, staging's or the rehearsal's).
   no(config.name !== REHEARSAL.app, `r-app: name must be ${REHEARSAL.app}`)
-  no(JSON.stringify(config.services) !== JSON.stringify([{binding: 'CHECKPOINT', service: REHEARSAL.checkpoint, entrypoint: 'AppGate'}]),
+  if (kind === 'r-app-unbound') no(config.services !== undefined && !(Array.isArray(config.services) && config.services.length === 0),
+    'r-app-unbound: services must be empty (the missing-checkpoint scenario binds no checkpoint at all)')
+  else no(JSON.stringify(config.services) !== JSON.stringify([{binding: 'CHECKPOINT', service: REHEARSAL.checkpoint, entrypoint: 'AppGate'}]),
     `r-app: services must be exactly CHECKPOINT, bound to ${REHEARSAL.checkpoint}'s AppGate entrypoint (never the staging checkpoint)`)
   const routes = Array.isArray(config.routes) ? config.routes : []
   no(routes.length !== 1 || JSON.stringify(routes[0]) !== JSON.stringify({pattern: rehearsal?.rehearsal_host, custom_domain: true}), 'r-app: exactly one custom domain, the approved rehearsal hostname')

@@ -10,7 +10,7 @@
 //
 // Inputs by kind: c0 and checkpoint none; c0-routed TLK_STAGING_HOST; n and n-rpc all five, plus TLK_CONTROL_EPOCH (default 1).
 // G2c: checkpoint-signed and r-checkpoint TLK_RECOVERY_PUBLIC_KEY; r-app TLK_REHEARSAL_HOST, TLK_TEAM, TLK_ACCESS_AUD (the
-// rehearsal Access application's), TLK_REHEARSAL_LEDGER_DB_ID, TLK_REHEARSAL_CONTROL_DB_ID; r-recovery the two IDs. Rehearsal kinds also need
+// rehearsal Access application's), TLK_REHEARSAL_LEDGER_DB_ID, TLK_REHEARSAL_CONTROL_DB_ID; r-app-unbound the same as r-app; r-recovery the two IDs. Rehearsal kinds also need
 // TLK_REHEARSAL, the approved rehearsal mapping, next to TLK_APPROVED.
 // The output defaults to .wrangler/staging/<kind>.jsonc (ignored by Git). A path inside the repository anywhere
 // else is refused, so a rendered config with real IDs cannot land in a tracked file.

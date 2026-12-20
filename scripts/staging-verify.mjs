@@ -10,30 +10,31 @@
 //
 // G2c: --set rehearsal on create, capture and d1 targets the rehearsal ledger and control databases in the
 // approved rehearsal mapping (TLK_REHEARSAL), and d1 then checks a rendered r-app config. deploy also takes
-// --kind checkpoint-signed|r-checkpoint|r-app|r-recovery, for --gate g2c only.
+// --kind checkpoint-signed|r-checkpoint|r-app|r-app-unbound|r-recovery, for --gate g2c only. r-app-unbound also needs
+// --scenario missing-checkpoint, and nothing else accepts --scenario.
 //
 // The mapping's path comes from TLK_APPROVED. CLOUDFLARE_ACCOUNT_ID must be set and equal the approved account
 // for every check except capture, so Wrangler cannot fall back to another account.
 import { readFileSync, lstatSync } from 'node:fs'
 import { dirname, resolve, join } from 'node:path'
-import { parseJsonc, lint, APPROVED_D1, REHEARSAL_D1, REHEARSAL, G2C_KINDS } from './deploy-lint.mjs'
+import { parseJsonc, lint, APPROVED_D1, REHEARSAL_D1, REHEARSAL, G2C_KINDS, UNBOUND_SCENARIO } from './deploy-lint.mjs'
 import { loadApproved, saveApproved, loadRehearsal, saveRehearsal } from './staging-approved.mjs'
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname)
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const WORKER = {c0: 'tenorlock-app', 'c0-routed': 'tenorlock-app', n: 'tenorlock-app', 'n-rpc': 'tenorlock-app', checkpoint: 'tenorlock-checkpoint',
-  'checkpoint-signed': 'tenorlock-checkpoint', 'r-checkpoint': REHEARSAL.checkpoint, 'r-app': REHEARSAL.app, 'r-recovery': REHEARSAL.recovery}
+  'checkpoint-signed': 'tenorlock-checkpoint', 'r-checkpoint': REHEARSAL.checkpoint, 'r-app': REHEARSAL.app, 'r-app-unbound': REHEARSAL.app, 'r-recovery': REHEARSAL.recovery}
 const BINDINGS = Object.keys(APPROVED_D1)
 
-class Refused extends Error {}
+export class Refused extends Error {}
 const refuse = message => { throw new Refused(message) }
 
-function account(approved, env) {
+export function account(approved, env) {
   if (!env.CLOUDFLARE_ACCOUNT_ID) refuse('CLOUDFLARE_ACCOUNT_ID is not set (Wrangler would choose the account itself)')
   if (env.CLOUDFLARE_ACCOUNT_ID !== approved.account_id) refuse('CLOUDFLARE_ACCOUNT_ID is not the approved account')
 }
 // The rendered config named explicitly on the command: a regular, owner-only file under .wrangler/staging/.
-function renderedConfig(path) {
+export function renderedConfig(path) {
   if (!path) refuse('--config is required (never rely on Wrangler finding a config)')
   const abs = resolve(path)
   if (!abs.startsWith(join(ROOT, '.wrangler/staging') + '/')) refuse('--config must be a rendered config under .wrangler/staging/')
@@ -45,7 +46,7 @@ function renderedConfig(path) {
   try { config = parseJsonc(readFileSync(abs, 'utf8')) } catch { refuse('the rendered config is malformed') }
   return {abs, config}
 }
-const lintOrRefuse = (config, kind, gate, approved, publicBase, rehearsal) => {
+export const lintOrRefuse = (config, kind, gate, approved, publicBase, rehearsal) => {
   const problems = lint(config, {kind, gate, approved, publicBase, rehearsal})
   if (problems.length) refuse(`the config does not lint as ${kind} for ${gate}: ${problems.join('; ')}`)
 }
@@ -105,9 +106,13 @@ export function checkD1({approved, binding, configPath, op, env, gate = 'g1', pu
 // Before `wrangler deploy`: the explicit config lints as the stated kind against the approved mapping, and names
 // the Worker that kind deploys to. n-rpc, the chain-read variant of n, is accepted only for the G2b window, and it
 // takes no secrets file: it replaces an n version whose secrets are already set, and secrets carry over.
-export function checkDeploy({approved, kind, configPath, env, gate = 'g1', publicBase, rehearsal}) {
+// r-app-unbound replaces an r-app version whose secrets are set, so it too takes no secrets file.
+export function checkDeploy({approved, kind, configPath, env, gate = 'g1', publicBase, rehearsal, scenario}) {
   account(approved, env)
   if (!(kind in WORKER)) refuse(`--kind must be one of ${Object.keys(WORKER).join(', ')}`)
+  if (kind === 'r-app-unbound' && scenario !== UNBOUND_SCENARIO) refuse(`--kind r-app-unbound needs --scenario ${UNBOUND_SCENARIO} (the rehearsal's missing-checkpoint scenario, and nothing else)`)
+  if (kind !== 'r-app-unbound' && scenario !== undefined) refuse('--scenario is accepted for --kind r-app-unbound only')
+  if (kind === 'r-app-unbound' && !rehearsal) refuse('--kind r-app-unbound needs the rehearsal mapping')
   if (kind === 'n-rpc' && gate !== 'g2b') refuse('--kind n-rpc is allowed for --gate g2b only')
   if (G2C_KINDS.includes(kind) && gate !== 'g2c') refuse(`--kind ${kind} is allowed for --gate g2c only`)
   const {config} = renderedConfig(configPath)
@@ -125,7 +130,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const env = process.env
     const set = opt('set')
     if (set !== undefined && set !== 'rehearsal') refuse('--set must be rehearsal (or left out for staging)')
-    const needsRehearsal = set === 'rehearsal' || ['r-app', 'r-recovery'].includes(opt('kind'))
+    const needsRehearsal = set === 'rehearsal' || ['r-app', 'r-app-unbound', 'r-recovery'].includes(opt('kind'))
     if (needsRehearsal && !process.env.TLK_REHEARSAL) refuse('TLK_REHEARSAL is not set')
     const rehearsal = needsRehearsal ? loadRehearsal(process.env.TLK_REHEARSAL, approved) : undefined
     const target = set === 'rehearsal' ? rehearsal : undefined
@@ -137,7 +142,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     } else {
       const result = cmd === 'create' ? checkCreate({approved, binding: opt('binding'), env, rehearsal: target})
         : cmd === 'd1' ? checkD1({approved, binding: opt('binding'), configPath: opt('config'), op: opt('op'), env, gate: opt('gate') ?? 'g1', rehearsal: target})
-        : cmd === 'deploy' ? checkDeploy({approved, kind: opt('kind'), configPath: opt('config'), env, gate: opt('gate') ?? 'g1', rehearsal})
+        : cmd === 'deploy' ? checkDeploy({approved, kind: opt('kind'), configPath: opt('config'), env, gate: opt('gate') ?? 'g1', rehearsal, scenario: opt('scenario')})
         : refuse('usage: staging-verify.mjs create|capture|d1|deploy ...')
       console.log(`verify: pass (${cmd})\n  approved command: ${result.command}` + (result.note ? `\n  ${result.note}` : ''))
     }

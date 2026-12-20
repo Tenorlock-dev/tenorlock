@@ -60,6 +60,10 @@
       "CONTROL_EPOCH": "{{CONTROL_EPOCH}}"
     }
   },
+  "r-app-unbound": {
+    "extends": "r-app",
+    "services": []
+  },
   "r-recovery": {
     "name": "tenorlock-recovery-rehearsal",
     "workflows": [{"name": "tenorlock-recovery-rehearsal", "binding": "RECOVERY", "class_name": "RecoveryWorkflow"}],
