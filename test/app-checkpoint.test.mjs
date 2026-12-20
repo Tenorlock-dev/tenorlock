@@ -13,12 +13,20 @@ import { assess, chainTail, narrowingStatements, PENDING_GRACE_MS } from '../src
 import { beginRecovery, reconcileControl, confirmReopen, releaseHold, resolvePending, suspendCheckpoint, RecoveryError } from '../src/app/recovery.ts'
 import { hashAll } from '../src/app/control.ts'
 import { APP_METHODS, ADMIN_METHODS, ADMIN_ONLY } from '../src/checkpoint/surface.ts'
+import { claimsFor, expectOf } from '../src/checkpoint/authz.ts'
+import { TEST_SCOPE } from './checkpoint-fake.mjs'
 import { parseJsonc } from '../scripts/deploy-lint.mjs'
 import { ALICE, BOB, world, setup, newAgent, commitmentsPath, full, backupTo } from './app-world.mjs'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'tlk-d33-'))
 const H = c => c.repeat(64)
 const core = () => { const db = new DatabaseSync(':memory:'); return new CheckpointCore((q, ...p) => /^\s*SELECT/i.test(q) ? db.prepare(q).all(...p) : (db.prepare(q).run(...p), [])) }
+// An authorization the core accepts for exactly this call (the signature is checked before the core, in admit).
+const SC = TEST_SCOPE
+let digestN = 0
+const ok = (k, action, args, now) => ({claims: claimsFor(SC, {action, args, expect: expectOf(k.read())}, now), digest: String(++digestN).padStart(64, '0')})
+const sus = (k, epoch, reason, now) => k.suspend(epoch, reason, now, ok(k, 'suspend', {epoch, reason}, now), SC)
+const reo = (k, epoch, seq, head, reason, now) => k.reopen(epoch, seq, head, reason, now, ok(k, 'reopen', {epoch, seq, head, reason}, now), SC)
 const intent = (base_seq, base_head, target_seq, target_head) => ({id: crypto.randomUUID(), base_seq, base_head, target_seq, target_head})
 const lastLog = w => JSON.parse(w.logs.at(-1))
 const me = async (w, who = ALICE) => (await w.as(who, 'GET', '/api/v1/me')).status
@@ -70,15 +78,15 @@ test('CK1. the core: init once at the start, forward-only commits, one change in
   k.begin(i2, 1, 7)
   assert.equal(k.abort(i2.id, 8).seq, 2, 'abort leaves the position')
   // Suspension: higher epochs only; repeating it is a no-op; nothing narrows while recovering.
-  assert.throws(() => k.suspend(1, 'restore', 9), /checkpoint_epoch/)
-  assert.equal(k.suspend(2, 'restore', 9).state, 'recovering')
-  assert.equal(k.suspend(2, 'restore', 10).epoch, 2)
+  assert.throws(() => sus(k, 1, 'restore', 9), /checkpoint_epoch/)
+  assert.equal(sus(k, 2, 'restore', 9).state, 'recovering')
+  assert.equal(sus(k, 2, 'restore', 10).epoch, 2)
   assert.throws(() => k.begin(intent(2, H('a'), 3, H('c')), 2, 11), /checkpoint_recovering/)
-  assert.throws(() => k.reopen(3, 5, H('d'), 'covered', 12), /checkpoint_not_recovering/)
-  assert.throws(() => k.reopen(2, 5, H('d'), 'because', 12), /checkpoint_invalid/, 'reasons are codes, never free text')
-  assert.deepEqual(k.reopen(2, 5, H('d'), 'covered', 12), {epoch: 2, state: 'open', seq: 5, head: H('d'), pending: null})
-  assert.deepEqual(k.reopen(2, 5, H('d'), 'covered', 13).seq, 5, 'repeating a completed reopen is a no-op')
-  assert.throws(() => k.reopen(2, 6, H('e'), 'covered', 13), /checkpoint_not_recovering/, 'but it cannot move an open checkpoint')
+  assert.throws(() => reo(k, 3, 5, H('d'), 'covered', 12), /checkpoint_not_recovering/)
+  assert.throws(() => reo(k, 2, 5, H('d'), 'because', 12), /checkpoint_invalid/, 'reasons are codes, never free text')
+  assert.deepEqual(reo(k, 2, 5, H('d'), 'covered', 12), {epoch: 2, state: 'open', seq: 5, head: H('d'), pending: null})
+  assert.deepEqual(reo(k, 2, 5, H('d'), 'covered', 13).seq, 5, 'repeating a completed reopen is a no-op')
+  assert.throws(() => reo(k, 2, 6, H('e'), 'covered', 13), /checkpoint_not_recovering/, 'but it cannot move an open checkpoint')
   assert.deepEqual(k.transitions().map(t => [t.kind, t.epoch, t.reason]), [['init', 1, 'genesis'], ['suspend', 2, 'restore'], ['reopen', 2, 'covered']])
 })
 
@@ -131,17 +139,17 @@ test('CK4. both stores restored to one consistent old state: detected, refused, 
   await neverOpen(s, 'before recovery')
   assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${s.u.agent.id}`, {})).status, 503, 'no narrowing write builds on the old chain')
   w.env.CONTROL_EPOCH = '2'
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
-  await assert.rejects(reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin}), /cannot be rebuilt/)
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access)
+  await assert.rejects(reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access}), /cannot be rebuilt/)
   const tailBefore = await chainTail(w.env.CONTROL)
-  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', nowMs: w.now, checkpoint: w.k.admin})
+  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', nowMs: w.now, checkpoint: w.k.access})
   assert.equal(report.checkpoint, 'lost')
   assert.equal(report.mode, 'invalidate')
   // Recovery's own revocations and grant versions extend CONTROL's chain, so a later restore that loses them is
   // detected too; the checkpoint reopens at that extended position.
   const tailAfter = await chainTail(w.env.CONTROL)
   assert.ok(tailAfter.seq >= tailBefore.seq + report.revocations_recorded, `${tailAfter.seq} >= ${tailBefore.seq} + ${report.revocations_recorded}`)
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin)
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access)
   assert.deepEqual(w.k.core.transitions().at(-1).reason, 'reenrolled')
   assert.deepEqual({seq: w.k.core.read().seq, head: w.k.core.read().head}, tailAfter)
   await neverOpen(s, 'after reopening')
@@ -179,10 +187,10 @@ test('CK6. a single store restored: CONTROL alone reconciles from the ledger; th
   assert.equal(await me(w), 503)
   await neverOpen(s, 'control restored')
   w.env.CONTROL_EPOCH = '2'
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
-  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin})
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access)
+  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access})
   assert.equal(report.checkpoint, 'covered', 'the ledger recorded the checkpoint\'s position')
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin)
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access)
   assert.equal(await me(w), 200)
   assert.equal((await w.agent('svc-a.access', s.u.token, path(s))).status, 200, 'unaffected credentials keep working')
   await neverOpen(s, 'after a ledger-current recovery')
@@ -234,8 +242,8 @@ test('CK8. a CONTROL write that failed is withdrawn; a writer that stopped refus
   assert.equal(lastLog(w).detail, 'checkpoint_pending')
   assert.equal(await me(w), 503)
   assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${s.g.agent.id}`, {})).status, 503, 'and no other change starts')
-  await assert.rejects(resolvePending(w.env.CONTROL, w.k.admin, {noRestoreSince: false}), RecoveryError)
-  assert.equal(await resolvePending(w.env.CONTROL, w.k.admin, {noRestoreSince: true}), 'withdrawn')
+  await assert.rejects(resolvePending(w.env.CONTROL, w.k.access, {noRestoreSince: false}), RecoveryError)
+  assert.equal(await resolvePending(w.env.CONTROL, w.k.access, {noRestoreSince: true}), 'withdrawn')
   assert.equal((await w.agent('svc-a.access', s.u.token, path(s))).status, 200)
   assert.deepEqual(w.k.core.transitions().at(-1), {kind: 'resolve', epoch: 1, seq: tail.seq, reason: 'abort', at: w.now})
 })
@@ -275,9 +283,9 @@ test('CK11. stale configuration: a Worker version whose epoch differs from the c
   const ledgerOld = backupTo(w.env.LEDGER, dir, 'ledger'), controlOld = backupTo(w.env.CONTROL, dir, 'control')
   await narrowAll(s)
   w.env.CONTROL_EPOCH = '2'
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
-  await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin})
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin)
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access)
+  await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access})
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access)
   assert.equal(await me(w), 200)
   // The Worker is rolled back to its epoch-1 version and both stores to their epoch-1 state: all three agree.
   w.env.CONTROL_EPOCH = '1'
@@ -349,9 +357,9 @@ test('CK14. recovery repeated, and interrupted at every step: refused throughout
   const s = await scenario(), {w} = s
   await narrowAll(s)
   const steps = {
-    suspend: () => suspendCheckpoint(w.k.admin, '2', 'incident'),
-    begin: () => beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin),
-    reconcile: () => reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin})
+    suspend: () => suspendCheckpoint(w.k.access, '2', 'incident'),
+    begin: () => beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access),
+    reconcile: () => reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access})
   }
   for (const name of ['suspend', 'begin', 'reconcile']) {
     await steps[name]()
@@ -362,28 +370,28 @@ test('CK14. recovery repeated, and interrupted at every step: refused throughout
     }
     await steps[name]()   // repeating a step changes nothing
   }
-  await assert.rejects(suspendCheckpoint(w.k.admin, '1'), RecoveryError, 'never lowered')
+  await assert.rejects(suspendCheckpoint(w.k.access, '1'), RecoveryError, 'never lowered')
   // The confirmation stops after the checkpoint reopened but before CONTROL did.
   w.env.CONTROL_EPOCH = '2'
   const batch = w.env.CONTROL.batch.bind(w.env.CONTROL)
   w.env.CONTROL.batch = async () => { throw new Error('D1 unavailable') }
-  await assert.rejects(confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin))
+  await assert.rejects(confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access))
   w.env.CONTROL.batch = batch
   assert.equal(w.k.core.read().state, 'open')
   assert.equal(await me(w), 503, 'CONTROL still recovering')
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin)
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access)
   assert.equal(await me(w), 200)
   await neverOpen(s, 'after the first recovery')
   // A second recovery right after, to epoch 3, with the checkpoint lost meanwhile: recreated, and treated as lost.
   w.k.db.prepare('DELETE FROM k').run()
   assert.equal(await me(w), 503)
   w.env.CONTROL_EPOCH = '3'
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '3', w.k.admin)
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '3', w.k.access)
   assert.deepEqual(w.k.core.transitions().at(-1), {kind: 'recreate', epoch: 3, seq: 0, reason: 'missing', at: w.now})
-  await assert.rejects(reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '3', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin}), /cannot be rebuilt/)
-  assert.equal((await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '3', nowMs: w.now, checkpoint: w.k.admin})).checkpoint, 'lost')
-  assert.equal((await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '3', nowMs: w.now, checkpoint: w.k.admin})).checkpoint, 'lost', 'stays lost')
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '3', 'owner', w.k.admin)
+  await assert.rejects(reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '3', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access}), /cannot be rebuilt/)
+  assert.equal((await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '3', nowMs: w.now, checkpoint: w.k.access})).checkpoint, 'lost')
+  assert.equal((await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '3', nowMs: w.now, checkpoint: w.k.access})).checkpoint, 'lost', 'stays lost')
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '3', 'owner', w.k.access)
   await releaseHold(w.env.CONTROL, s.a.workspace)
   assert.equal(await me(w), 200)
   await neverOpen(s, 'after the second recovery')
@@ -398,15 +406,15 @@ test('CK15. a lost epoch cannot be reopened by skipping re-enrolment', async () 
   w.env.LEDGER = d1(ledgerOld)
   w.env.CONTROL = d1(controlOld)
   w.env.CONTROL_EPOCH = '2'
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access)
   // Even with recovery_runs edited to claim a ledger-current run, the epoch stays lost.
   w.env.CONTROL.raw.prepare("INSERT INTO recovery_runs (epoch, lost, mode) VALUES ('2', 0, 'ledger_current')").run()
   w.env.CONTROL.raw.prepare("INSERT INTO control_meta (key, value) VALUES ('reconciled_epoch', '2') ON CONFLICT (key) DO UPDATE SET value = '2'").run()
-  await assert.rejects(reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin}), /cannot be rebuilt/)
+  await assert.rejects(reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access}), /cannot be rebuilt/)
   // A complete re-enrolment run, then the recorded mode is edited afterwards: the reopen still refuses.
-  await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', nowMs: w.now, checkpoint: w.k.admin})
+  await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', nowMs: w.now, checkpoint: w.k.access})
   w.env.CONTROL.raw.prepare("UPDATE recovery_runs SET mode = 'ledger_current'").run()
-  await assert.rejects(confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin), /changes were lost/)
+  await assert.rejects(confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access), /changes were lost/)
   assert.equal(w.k.core.read().state, 'recovering')
   await neverOpen(s, 'refused reopen')
 })
@@ -443,22 +451,23 @@ test('CK16. the app cannot reach administrative checkpoint methods; recovery ref
   await narrowAll(s)
   // The app's binding has no administrative method at all.
   for (const m of ADMIN_ONLY) assert.equal(typeof w.env.CHECKPOINT[m], 'undefined', m)
-  // Every recovery step refuses it before doing anything, and K is unchanged.
+  // Every recovery step refuses it before doing anything, and K is unchanged, even with the owner's authorizer.
+  const appAccess = {admin: w.env.CHECKPOINT, authorize: w.k.authorize}
   const before = structuredClone(w.k.core.read())
   const transitions = w.k.core.transitions().length
   for (const [name, step] of [
-    ['suspend', () => suspendCheckpoint(w.env.CHECKPOINT, '2', 'incident')],
-    ['begin', () => beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.env.CHECKPOINT)],
-    ['reconcile', () => reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', nowMs: w.now, checkpoint: w.env.CHECKPOINT})],
-    ['reopen', () => confirmReopen(w.env.CONTROL, w.env.LEDGER, '1', 'owner', w.env.CHECKPOINT)],
-    ['resolve', () => resolvePending(w.env.CONTROL, w.env.CHECKPOINT, {noRestoreSince: true})]
+    ['suspend', () => suspendCheckpoint(appAccess, '2', 'incident')],
+    ['begin', () => beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', appAccess)],
+    ['reconcile', () => reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', nowMs: w.now, checkpoint: appAccess})],
+    ['reopen', () => confirmReopen(w.env.CONTROL, w.env.LEDGER, '1', 'owner', appAccess)],
+    ['resolve', () => resolvePending(w.env.CONTROL, appAccess, {noRestoreSince: true})]
   ]) await assert.rejects(step(), /not the recovery entrypoint/, name)
   assert.deepEqual(w.k.core.read(), before)
   assert.equal(w.k.core.transitions().length, transitions)
 
   // Once suspended through the admin entrypoint, nothing the app can do reopens K: requests and narrowing writes
   // are refused, and K stays recovering.
-  await suspendCheckpoint(w.k.admin, '2', 'incident')
+  await suspendCheckpoint(w.k.access, '2', 'incident')
   assert.equal(await me(w), 503)
   assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${s.u.agent.id}`, {})).status, 503)
   assert.equal(w.k.core.read().state, 'recovering')

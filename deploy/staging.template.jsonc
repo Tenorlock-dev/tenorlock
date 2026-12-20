@@ -8,6 +8,11 @@
 //   n-rpc      n plus the public testnet RPC, for the G2b window only (the lint refuses it in any other gate)
 //   checkpoint the tenorlock-checkpoint Worker, rendered from wrangler.checkpoint.jsonc unchanged: it has no
 //              hostname, binding or value of its own, and is deployed before n, whose binding names it
+// G2c only (the lint refuses them in any other gate):
+//   checkpoint-signed  the staging checkpoint with the owner's public key: administrative calls need a signed token
+//   r-checkpoint       the rehearsal's own checkpoint Worker, with its own public key and scope
+//   r-app              the rehearsal app: its own hostname, Access audience, its own ledger and control databases, and checkpoint
+//   r-recovery         the recovery Workflow for the rehearsal, bound to the rehearsal databases and checkpoint only
 {
   "c0": {},
   "checkpoint": {},
@@ -31,5 +36,37 @@
   "n-rpc": {
     "extends": "n",
     "vars": {"CHAIN_RPC_URL": "{{PUBLIC_TESTNET_RPC}}"}
+  },
+  "checkpoint-signed": {
+    "vars": {"RECOVERY_PUBLIC_KEY": "{{RECOVERY_PUBLIC_KEY}}", "RECOVERY_SCOPE": "staging", "CHECKPOINT_ID": "tenorlock-checkpoint"}
+  },
+  "r-checkpoint": {
+    "name": "tenorlock-checkpoint-rehearsal",
+    "vars": {"RECOVERY_PUBLIC_KEY": "{{RECOVERY_PUBLIC_KEY}}", "RECOVERY_SCOPE": "rehearsal", "CHECKPOINT_ID": "tenorlock-checkpoint-rehearsal"}
+  },
+  "r-app": {
+    "name": "tenorlock-app-rehearsal",
+    "routes": [{"pattern": "{{REHEARSAL_HOST}}", "custom_domain": true}],
+    "services": [{"binding": "CHECKPOINT", "service": "tenorlock-checkpoint-rehearsal", "entrypoint": "AppGate"}],
+    "d1_databases": [
+      {"binding": "LEDGER", "database_name": "tenorlock-ledger-rehearsal", "database_id": "{{REHEARSAL_LEDGER_DB_ID}}", "migrations_dir": "migrations-ledger"},
+      {"binding": "CONTROL", "database_name": "tenorlock-control-rehearsal", "database_id": "{{REHEARSAL_CONTROL_DB_ID}}", "migrations_dir": "migrations-control"}
+    ],
+    "vars": {
+      "ACCESS_ISSUER": "https://{{TEAM}}.cloudflareaccess.com",
+      "ACCESS_AUD": "{{ACCESS_AUD}}",
+      "ACCESS_JWKS_URL": "https://{{TEAM}}.cloudflareaccess.com/cdn-cgi/access/certs",
+      "APP_ORIGIN": "https://{{REHEARSAL_HOST}}",
+      "CONTROL_EPOCH": "{{CONTROL_EPOCH}}"
+    }
+  },
+  "r-recovery": {
+    "name": "tenorlock-recovery-rehearsal",
+    "workflows": [{"name": "tenorlock-recovery-rehearsal", "binding": "RECOVERY", "class_name": "RecoveryWorkflow"}],
+    "d1_databases": [
+      {"binding": "LEDGER", "database_name": "tenorlock-ledger-rehearsal", "database_id": "{{REHEARSAL_LEDGER_DB_ID}}"},
+      {"binding": "CONTROL", "database_name": "tenorlock-control-rehearsal", "database_id": "{{REHEARSAL_CONTROL_DB_ID}}"}
+    ],
+    "services": [{"binding": "ADMIN", "service": "tenorlock-checkpoint-rehearsal", "entrypoint": "RecoveryAdmin"}]
   }
 }

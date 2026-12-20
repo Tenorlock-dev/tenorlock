@@ -17,12 +17,14 @@
 //   6. Read the report. Release each held workspace with releaseHold once you have checked it was not deleted.
 //   7. confirmReopen(control, ledger, newEpoch, confirmedBy, checkpoint). K takes CONTROL's chain position and
 //      opens, then CONTROL opens. Every step can be run again after an interruption.
-// `checkpoint` in these steps is the RecoveryAdmin entrypoint of tenorlock-checkpoint, bound only by the
-// temporary recovery Worker. The app's AppGate binding is refused by every step.
+// `access` in these steps is the RecoveryAdmin entrypoint of tenorlock-checkpoint (bound only by the recovery
+// Workflow) together with an authorizer: every change to K needs an owner-signed token bound to the state K is in,
+// which the step requests right after reading K. The app's AppGate binding is refused by every step.
 import { allDeletions, hashAll, logPosition, subjectHash, type Hashed, type Subject } from './control.ts'
 import { chainCovers, chainTail, narrowingStatements, type CheckpointAdmin, type Narrowing } from './checkpoint.ts'
 import { ADMIN_METHODS } from '../checkpoint/surface.ts'
-import type { SuspendReason } from '../checkpoint/core.ts'
+import type { KState, SuspendReason } from '../checkpoint/core.ts'
+import { expectOf, type Authorizer } from '../checkpoint/authz.ts'
 import { reapplyDeletions, syncStatement } from './store.ts'
 import { isoSeconds } from './util.ts'
 
@@ -46,28 +48,41 @@ const epochNumber = (value: string | undefined) => {
 // ledger takes the new epoch during reconciliation, so a step repeated after that still runs.
 const rises = (next: string, control: string | undefined, ledger: string | undefined) =>
   epochNumber(next) > epochNumber(control) && epochNumber(next) >= epochNumber(ledger)
-// The recovery steps need the RecoveryAdmin entrypoint. The app's AppGate binding has none of its
-// administrative methods, so passing it here is refused before anything runs.
-const stubOf = (admin: CheckpointAdmin | undefined): CheckpointAdmin => {
+// The recovery entrypoint and the owner's authorizer. The app's AppGate binding has none of the administrative
+// methods, so passing it here is refused before anything runs.
+export type AdminAccess = { admin: CheckpointAdmin, authorize: Authorizer }
+const stubOf = (access: AdminAccess | undefined): CheckpointAdmin => {
+  const admin = access?.admin
   if (!admin || ADMIN_METHODS.some(m => typeof (admin as Record<string, unknown>)[m] !== 'function'))
     throw new RecoveryError('the checkpoint is unavailable, or this is not the recovery entrypoint')
+  if (typeof access?.authorize !== 'function') throw new RecoveryError('no authorization: every change to the checkpoint needs the owner\'s token')
   return admin
 }
-// Step 1. Safe to repeat at the same epoch; a higher epoch raises it again during an unfinished recovery.
-// If K is missing it is recreated, already recovering: `recreated` tells beginRecovery to mark the epoch lost.
-export async function suspendCheckpoint(admin: CheckpointAdmin | undefined, newEpoch: string, reason: SuspendReason = 'restore') {
+const readK = async (stub: CheckpointAdmin): Promise<KState | null> => {
+  try { return await stub.read() } catch { throw new RecoveryError('the checkpoint is unavailable') }
+}
+// Step 1. Safe to repeat at the same epoch (nothing is sent to K then); a higher epoch raises it again during an
+// unfinished recovery. If K is missing it is recreated, already recovering: `recreated` tells beginRecovery to
+// mark the epoch lost.
+export async function suspendCheckpoint(access: AdminAccess | undefined, newEpoch: string, reason: SuspendReason = 'restore') {
   const n = epochNumber(newEpoch)
-  const stub = stubOf(admin)
+  const stub = stubOf(access)
+  const k = await readK(stub)
   try {
-    if (await stub.read() === null) return {k: await stub.recreate(n), recreated: true}
-    return {k: await stub.suspend(n, reason), recreated: false}
+    if (k === null) {
+      const token = await access!.authorize({action: 'recreate', args: {epoch: n}, expect: expectOf(null)})
+      return {k: await stub.recreate(n, token), recreated: true}
+    }
+    if (k.state === 'recovering' && k.epoch === n) return {k, recreated: false}
+    const token = await access!.authorize({action: 'suspend', args: {epoch: n, reason}, expect: expectOf(k)})
+    return {k: await stub.suspend(n, reason, token), recreated: false}
   } catch (e) {
     throw new RecoveryError(`the checkpoint refused to suspend (${(e as Error).message})`)
   }
 }
-async function recovering(admin: CheckpointAdmin | undefined, epoch: string) {
+async function recovering(access: AdminAccess | undefined, epoch: string) {
   let k
-  try { k = await stubOf(admin).read() } catch (e) { throw e instanceof RecoveryError ? e : new RecoveryError('the checkpoint is unavailable') }
+  try { k = await stubOf(access).read() } catch (e) { throw e instanceof RecoveryError ? e : new RecoveryError('the checkpoint is unavailable') }
   if (!k || k.state !== 'recovering' || k.epoch !== epochNumber(epoch)) throw new RecoveryError('the checkpoint is not recovering at this epoch')
   return k
 }
@@ -80,13 +95,17 @@ async function appendNarrowing(control: D1Database, change: Narrowing, at: strin
   for (const item of items) await control.batch((await narrowingStatements(control, await chainTail(control), item, at)).statements)
 }
 
-export async function beginRecovery(control: D1Database, ledger: D1Database, newEpoch: string, admin?: CheckpointAdmin) {
-  stubOf(admin)
+export async function beginRecovery(control: D1Database, ledger: D1Database, newEpoch: string, access?: AdminAccess) {
+  stubOf(access)
   const m = await meta(control)
   const sync = await ledger.prepare('SELECT epoch FROM control_sync WHERE id = 1').first<{epoch: string}>()
   if (!sync) throw new RecoveryError('ledger has no control_sync row')
   if (!rises(newEpoch, m.epoch, sync.epoch)) throw new RecoveryError('new epoch must be higher than both databases')
-  const {recreated} = await suspendCheckpoint(admin, newEpoch)
+  const {recreated: now} = await suspendCheckpoint(access, newEpoch)
+  // K was recreated for this epoch, here or by an earlier step (the Workflow suspends in a step of its own): K's own
+  // record says so, however often this is repeated.
+  const n = epochNumber(newEpoch)
+  const recreated = now || ((await stubOf(access).transitions()) as {kind: string, epoch: number}[]).some(t => t.kind === 'recreate' && t.epoch === n)
   if (recreated) await control.prepare('INSERT INTO recovery_runs (epoch, lost) VALUES (?, 1) ON CONFLICT (epoch) DO UPDATE SET lost = 1').bind(newEpoch).run()
   await control.batch([
     control.prepare("INSERT INTO control_meta (key, value) VALUES ('state', 'recovering') ON CONFLICT (key) DO UPDATE SET value = 'recovering'"),
@@ -101,7 +120,7 @@ export type ReconcileReport = {
 }
 
 export async function reconcileControl(ledger: D1Database, control: D1Database,
-    options: {epoch: string, ledgerCurrent?: boolean, nowMs: number, checkpoint?: CheckpointAdmin}): Promise<ReconcileReport> {
+    options: {epoch: string, ledgerCurrent?: boolean, nowMs: number, checkpoint?: AdminAccess}): Promise<ReconcileReport> {
   stubOf(options.checkpoint)
   const m = await meta(control)
   if (m.state !== 'recovering') throw new RecoveryError('run beginRecovery first')
@@ -121,6 +140,12 @@ export async function reconcileControl(ledger: D1Database, control: D1Database,
   const lost = run?.lost === 1
   if (lost && options.ledgerCurrent === true)
     throw new RecoveryError('the checkpoint shows narrowing changes lost from both stores: they cannot be rebuilt, so every credential must be re-issued (ledgerCurrent: false)')
+  // The ledger records CONTROL's chain position with every change it mirrors. Behind K's position, it was restored
+  // to before changes K confirmed, so its grant versions and revocations are not current: copying them back
+  // (ledgerCurrent: true) would revive a removed grant. Refused; after the first run the mark is past K's position.
+  const ledgerBehind = !!mark && mark.seq < k.seq && !(k.pending && mark.seq === k.pending.target_seq && mark.head === k.pending.target_head)
+  if (ledgerBehind && options.ledgerCurrent === true)
+    throw new RecoveryError('the ledger is behind the checkpoint (it was restored): its grants and revocations are not current, so ledgerCurrent: true is refused')
   const at = isoSeconds(options.nowMs)
   const ledgerCurrent = options.ledgerCurrent === true
   // 1. Every record the ledger mirrors goes back into the control database. An operator block is re-derived
@@ -183,10 +208,16 @@ export async function reconcileControl(ledger: D1Database, control: D1Database,
 // The explicit administrative confirmation that reopens access. Refused unless reconciliation ran for this epoch.
 // It also checks that access will really reopen: the ledger carries this epoch and the control log has reached
 // the ledger's watermark. Otherwise it refuses, instead of reporting success while access stays closed.
-export async function confirmReopen(control: D1Database, ledger: D1Database, epoch: string, confirmedBy: string, admin?: CheckpointAdmin) {
-  stubOf(admin)
+export async function confirmReopen(control: D1Database, ledger: D1Database, epoch: string, confirmedBy: string, access?: AdminAccess) {
+  const admin = stubOf(access)
   if (!confirmedBy.trim()) throw new RecoveryError('confirmation needs a name')
   const m = await meta(control)
+  // Already complete (run again after it finished, for example when its result was lost): K and CONTROL are both
+  // open at this epoch and agree on the chain. Nothing is changed and nothing is sent to K.
+  if (m.state === 'open' && m.epoch === epoch) {
+    const k = await readK(admin), tail = await chainTail(control)
+    if (k && k.state === 'open' && k.epoch === epochNumber(epoch) && k.seq === tail.seq && k.head === tail.head && !k.pending) return
+  }
   if (m.state !== 'recovering' || m.reconciled_epoch !== epoch) throw new RecoveryError('reconcile this epoch first')
   const sync = await ledger.prepare('SELECT deletion_seq, epoch FROM control_sync WHERE id = 1').first<{deletion_seq: number, epoch: string}>()
   if (!sync || sync.epoch !== epoch || (await logPosition(control)) < sync.deletion_seq) throw new RecoveryError('the databases disagree: reconcile again')
@@ -194,11 +225,19 @@ export async function confirmReopen(control: D1Database, ledger: D1Database, epo
   if (!run || !run.mode) throw new RecoveryError('reconcile this epoch first')
   if (run.lost === 1 && run.mode !== 'invalidate') throw new RecoveryError('changes were lost: reconcile with ledgerCurrent false first')
   // K first: if CONTROL's update below then fails, CONTROL is still recovering, everything stays refused, and
-  // running this again completes it (K's reopen with the same values is a no-op).
-  const stub = stubOf(admin)
+  // running this again completes it (K already open at these values: nothing is sent to it).
+  const stub = stubOf(access)
   const tail = await chainTail(control)
-  try { await stub.reopen(epochNumber(epoch), tail.seq, tail.head, run.lost === 1 ? 'reenrolled' : 'covered') } catch (e) {
-    throw new RecoveryError(`the checkpoint refused to reopen (${(e as Error).message})`)
+  const n = epochNumber(epoch), reason = run.lost === 1 ? 'reenrolled' : 'covered'
+  const k = await readK(stub)
+  const done = !!k && k.state === 'open' && k.epoch === n && k.seq === tail.seq && k.head === tail.head && !k.pending
+  if (!done) {
+    try {
+      const token = await access!.authorize({action: 'reopen', args: {epoch: n, seq: tail.seq, head: tail.head, reason}, expect: expectOf(k)})
+      await stub.reopen(n, tail.seq, tail.head, reason, token)
+    } catch (e) {
+      throw new RecoveryError(`the checkpoint refused to reopen (${(e as Error).message})`)
+    }
   }
   await control.batch([
     control.prepare("UPDATE control_meta SET value = ? WHERE key = 'epoch'").bind(epoch),
@@ -211,23 +250,30 @@ export async function confirmReopen(control: D1Database, ledger: D1Database, epo
 // base, the administrator attests that no restore has happened since it was announced (otherwise run the full
 // recovery instead), and it is withdrawn: the change never took effect, and the operator repeats it. Anything else
 // needs the full recovery.
-export async function resolvePending(control: D1Database, admin: CheckpointAdmin | undefined, attest: {noRestoreSince: boolean}) {
-  const stub = stubOf(admin)
-  const k = await stub.read()
+export async function resolvePending(control: D1Database, access: AdminAccess | undefined, attest: {noRestoreSince: boolean}) {
+  const stub = stubOf(access)
+  const k = await readK(stub)
   if (!k?.pending) throw new RecoveryError('nothing is pending')
   const tail = await chainTail(control)
   const p = k.pending
-  if (tail.seq === p.target_seq && tail.head === p.target_head) { await stub.resolve(p.id, 'commit'); return 'committed' as const }
+  const resolve = async (outcome: 'commit' | 'abort') =>
+    stub.resolve(p.id, outcome, await access!.authorize({action: 'resolve', args: {id: p.id, outcome}, expect: expectOf(k)}))
+  if (tail.seq === p.target_seq && tail.head === p.target_head) { await resolve('commit'); return 'committed' as const }
   if (tail.seq === p.base_seq && tail.head === p.base_head) {
     if (attest.noRestoreSince !== true) throw new RecoveryError('without that attestation, run the full recovery')
-    await stub.resolve(p.id, 'abort')
+    await resolve('abort')
     return 'withdrawn' as const
   }
   throw new RecoveryError('CONTROL is at neither position: run the full recovery')
 }
 
 export async function releaseHold(control: D1Database, workspaceId: string): Promise<boolean> {
-  const r = await control.prepare('DELETE FROM holds WHERE subject_hash = ?').bind(await subjectHash('workspace', workspaceId)).run()
+  return releaseHoldByHash(control, await subjectHash('workspace', workspaceId))
+}
+// The same, by the workspace's hash (as the recovery Workflow reports it, so no workspace ID is stored there).
+export async function releaseHoldByHash(control: D1Database, hash: string): Promise<boolean> {
+  if (!/^[0-9a-f]{64}$/.test(hash)) throw new RecoveryError('a hold is released by its 64-character hash')
+  const r = await control.prepare('DELETE FROM holds WHERE subject_hash = ?').bind(hash).run()
   return r.meta.changes > 0
 }
 

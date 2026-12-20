@@ -18,9 +18,9 @@ const tmp = () => mkdtempSync(join(tmpdir(), 'tlk-prop-'))
 const DAY = 86_400_000
 const recover = async (w, epoch, ledgerCurrent) => {
   w.env.CONTROL_EPOCH = epoch
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, epoch, w.k.admin)
-  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch, ledgerCurrent, nowMs: w.now, checkpoint: w.k.admin})
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, epoch, 'owner', w.k.admin)
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, epoch, w.k.access)
+  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch, ledgerCurrent, nowMs: w.now, checkpoint: w.k.access})
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, epoch, 'owner', w.k.access)
   return report
 }
 const INIT = JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'x', version: '0'}}})

@@ -8,6 +8,10 @@
 //   part-way is visible and is resolved, never silently forgotten.
 // Pure and synchronous over a minimal SQL function: the Durable Object passes ctx.storage.sql, the tests pass
 // node:sqlite. Each method runs to completion without awaiting, so in a Durable Object it is atomic.
+// The administrative methods (recreate, suspend, reopen, resolve) each need an owner-signed authorization
+// (./authz.ts): its signature is verified before the call, and here, in the same atomic step as the change, its
+// scope, action, arguments, lifetime, expected state and single-use nonce.
+import { check, expectOf, type Admitted, type AdminAction, type Scope } from './authz.ts'
 export type SqlValue = string | number | null
 export type Sql = (query: string, ...params: SqlValue[]) => Record<string, SqlValue>[]
 
@@ -39,7 +43,12 @@ const SCHEMA = [
   // Administrative transitions only (init, suspend, reopen, resolve), never ordinary commits: codes and positions.
   `CREATE TABLE IF NOT EXISTS transitions (
     n INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL, epoch INTEGER NOT NULL, seq INTEGER NOT NULL, head TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL)`
+    kind TEXT NOT NULL, epoch INTEGER NOT NULL, seq INTEGER NOT NULL, head TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL)`,
+  // Each authorization's nonce, once used, with the digest of the token that used it: never accepted again, and the
+  // same token presented again (a retried or duplicated delivery) changes nothing. No token or claim is stored.
+  `CREATE TABLE IF NOT EXISTS used_nonces (
+    nonce TEXT PRIMARY KEY NOT NULL CHECK (length(nonce) = 32),
+    digest TEXT NOT NULL CHECK (length(digest) = 64), action TEXT NOT NULL, at INTEGER NOT NULL)`
 ]
 
 export class CheckpointCore {
@@ -55,6 +64,18 @@ export class CheckpointCore {
         target_seq: Number(r.p_target_seq), target_head: String(r.p_target_head), at: Number(r.p_at)}}
   }
   private must(): KState { return this.read() ?? refuse('missing') }
+  // Runs an administrative action only under a valid authorization for exactly it. A token that already did its
+  // work returns the current state unchanged ('replayed'), so a repeated delivery never repeats the action.
+  private authorized(auth: Admitted, scope: Scope | null, action: AdminAction, args: Record<string, string | number>,
+      now: number, act: () => KState): KState & { replayed?: true } {
+    if (!auth || typeof auth !== 'object' || !auth.claims) refuse('auth_missing')
+    const used = this.sql('SELECT digest FROM used_nonces WHERE nonce = ?', String(auth.claims.nonce))
+    const verdict = check(auth, scope, action, args, expectOf(this.read()), used.length ? String(used[0].digest) : null, now)
+    if (verdict === 'replay') return {...this.must(), replayed: true}
+    const k = act()
+    this.sql('INSERT INTO used_nonces (nonce, digest, action, at) VALUES (?, ?, ?, ?)', auth.claims.nonce, auth.digest, action, now)
+    return k
+  }
   private log(kind: string, k: {epoch: number, seq: number, head: string}, reason: string, now: number) {
     this.sql('INSERT INTO transitions (kind, epoch, seq, head, reason, at) VALUES (?, ?, ?, ?, ?, ?)', kind, k.epoch, k.seq, k.head, reason, now)
   }
@@ -71,7 +92,10 @@ export class CheckpointCore {
   // Recovery when K itself is missing (its row lost, or the binding pointing at a new object): K is created
   // already recovering, at the recovery's epoch. What K knew is gone, so recovery treats the epoch as lost and
   // re-issues every credential (src/app/recovery.ts).
-  recreate(epoch: number, now: number): KState {
+  recreate(epoch: number, now: number, auth: Admitted, scope: Scope | null): KState {
+    return this.authorized(auth, scope, 'recreate', {epoch}, now, () => this.doRecreate(epoch, now))
+  }
+  private doRecreate(epoch: number, now: number): KState {
     if (this.read()) refuse('exists')
     if (!Number.isSafeInteger(epoch) || epoch < 2) refuse('invalid')
     this.sql("INSERT INTO k (id, epoch, state, seq, head, changed_at) VALUES (1, ?, 'recovering', 0, ?, ?)", epoch, GENESIS, now)
@@ -108,7 +132,11 @@ export class CheckpointCore {
     return this.must()
   }
   // An administrator's resolution of a change left in flight past the grace period: 'commit' or 'abort'.
-  resolve(id: string, outcome: 'commit' | 'abort', now: number): KState {
+  resolve(id: string, outcome: 'commit' | 'abort', now: number, auth: Admitted, scope: Scope | null): KState {
+    return this.authorized(auth, scope, 'resolve', {id, outcome}, now, () => this.doResolve(id, outcome, now))
+  }
+  private doResolve(id: string, outcome: 'commit' | 'abort', now: number): KState {
+    if (outcome !== 'commit' && outcome !== 'abort') refuse('invalid')
     const k = outcome === 'commit' ? this.commit(id, now) : this.abort(id, now)
     this.log('resolve', k, outcome, now)
     return k
@@ -116,7 +144,10 @@ export class CheckpointCore {
 
   // Recovery step 1, before any restore: everything is refused from here on. Repeating it at the same epoch is a
   // no-op; raising it again during an unfinished recovery is allowed; lowering it never is.
-  suspend(epoch: number, reason: SuspendReason, now: number): KState {
+  suspend(epoch: number, reason: SuspendReason, now: number, auth: Admitted, scope: Scope | null): KState {
+    return this.authorized(auth, scope, 'suspend', {epoch, reason}, now, () => this.doSuspend(epoch, reason, now))
+  }
+  private doSuspend(epoch: number, reason: SuspendReason, now: number): KState {
     const k = this.must()
     if (!Number.isSafeInteger(epoch) || epoch < 1 || !['restore', 'incident', 'rehearsal'].includes(reason)) refuse('invalid')
     if (k.state === 'recovering' && epoch === k.epoch) return k
@@ -127,7 +158,10 @@ export class CheckpointCore {
   }
   // The last recovery step: K takes CONTROL's reconciled chain position and opens. Repeating it with the same
   // values after it succeeded is a no-op, so an interrupted confirmation can be run again.
-  reopen(epoch: number, seq: number, head: string, reason: ReopenReason, now: number): KState {
+  reopen(epoch: number, seq: number, head: string, reason: ReopenReason, now: number, auth: Admitted, scope: Scope | null): KState {
+    return this.authorized(auth, scope, 'reopen', {epoch, seq, head, reason}, now, () => this.doReopen(epoch, seq, head, reason, now))
+  }
+  private doReopen(epoch: number, seq: number, head: string, reason: ReopenReason, now: number): KState {
     const k = this.must()
     if (!posInt(seq) || !HEX64.test(head) || !['covered', 'reenrolled'].includes(reason)) refuse('invalid')
     if (k.state === 'open' && k.epoch === epoch && k.seq === seq && k.head === head && !k.pending) return k

@@ -11,7 +11,7 @@
 // creation output. An ID, once recorded, is never overwritten by these scripts.
 import { readFileSync, writeFileSync, renameSync, lstatSync, openSync, closeSync, unlinkSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve, basename } from 'node:path'
-import { publicResources, validateApproved } from './deploy-lint.mjs'
+import { publicResources, validateApproved, validateRehearsal } from './deploy-lint.mjs'
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname)
 
@@ -38,11 +38,36 @@ export function loadApproved(path, {publicBase = ROOT} = {}) {
   return mapping
 }
 
+// The approved rehearsal mapping (G2c), named by TLK_REHEARSAL: the same file rules, checked against the staging
+// mapping so the two share nothing but the account.
+//   {"version": 1, "account_id": "<staging account>", "rehearsal_host": "<hostname>", "access_aud": "<64 hex>",
+//    "d1": {"LEDGER": {"name": "tenorlock-ledger-rehearsal", "id": null}, "CONTROL": {"name": "tenorlock-control-rehearsal", "id": null}}}
+export function loadRehearsal(path, staging, {publicBase = ROOT} = {}) {
+  const abs = approvedPath(path)
+  let st
+  try { st = lstatSync(abs) } catch { throw new Error('the rehearsal mapping is missing or unreadable') }
+  if (!st.isFile()) throw new Error('the rehearsal mapping must be a regular file (not a link or folder)')
+  if ((st.mode & 0o077) !== 0) throw new Error('the rehearsal mapping must be readable and writable by its owner only (mode 600)')
+  let mapping
+  try { mapping = JSON.parse(readFileSync(abs, 'utf8')) } catch { throw new Error('the rehearsal mapping is malformed') }
+  const problems = validateRehearsal(mapping, staging, publicResources(publicBase))
+  if (problems.length) throw new Error(problems.join('; '))
+  return mapping
+}
+export function saveRehearsal(path, mapping, staging, {publicBase = ROOT} = {}) {
+  const problems = validateRehearsal(mapping, staging, publicResources(publicBase))
+  if (problems.length) throw new Error(problems.join('; '))
+  writeOwnerOnly(approvedPath(path), mapping)
+}
+
 // Replaces the file in one step: a new file created exclusively with mode 600, then renamed over the old one.
 export function saveApproved(path, mapping, {publicBase = ROOT} = {}) {
   const abs = approvedPath(path)
   const problems = validateApproved(mapping, publicResources(publicBase))
   if (problems.length) throw new Error(problems.join('; '))
+  writeOwnerOnly(abs, mapping)
+}
+function writeOwnerOnly(abs, mapping) {
   const tmp = join(dirname(abs), `.${basename(abs)}.${process.pid}.tmp`)
   const fd = openSync(tmp, 'wx', 0o600)
   try { writeFileSync(fd, JSON.stringify(mapping, null, 2) + '\n') } finally { closeSync(fd) }

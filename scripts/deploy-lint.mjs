@@ -2,11 +2,15 @@
 // allow, before any upload. Local only: it reads files, never the network or the account. Messages name config
 // keys, never their values, so its output can go into evidence as it is.
 //
-//   node scripts/deploy-lint.mjs <rendered-config> --kind c0|c0-routed|checkpoint|n|n-rpc --gate g1|g2a|g2b|g2c
+//   node scripts/deploy-lint.mjs <rendered-config> --kind <kind> --gate g1|g2a|g2b|g2c
 //
 // Kinds (deploy/staging.template.jsonc): c0 and c0-routed are the restricted fallback; n is the first build
 // that can reach data, chain reads off; n-rpc adds the public testnet RPC and is allowed in G2b only; checkpoint is
 // the separate tenorlock-checkpoint Worker, whose Durable Object N binds to.
+// G2c only: checkpoint-signed is the staging checkpoint with the owner's public key (administrative calls need a
+// signed authorization); r-checkpoint, r-app and r-recovery are the isolated rehearsal stack (its own checkpoint,
+// app, recovery Workflow, the rehearsal ledger and control databases, hostname and Access application), checked against the approved
+// rehearsal mapping (TLK_REHEARSAL). Nothing may cross between staging and the rehearsal.
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { PUBLIC_TESTNET_RPC } from '../src/chain/reader.ts'
@@ -28,6 +32,8 @@ export function parseJsonc(text) {
 }
 
 export const KINDS = ['c0', 'c0-routed', 'checkpoint', 'n', 'n-rpc']
+export const G2C_KINDS = ['checkpoint-signed', 'r-checkpoint', 'r-app', 'r-recovery']
+export const ALL_KINDS = [...KINDS, ...G2C_KINDS]
 export const GATES = ['g1', 'g2a', 'g2b', 'g2c']
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const PLACEHOLDER_ID = /^0{8}-0{4}-0{4}-0{4}-0{11}[0-9a-f]$/
@@ -42,7 +48,10 @@ const APP_GATE_BINDING = {binding: 'CHECKPOINT', service: 'tenorlock-checkpoint'
 const SELF_BINDING = {name: 'K', class_name: 'Checkpoint'}
 // The checkpoint class must never restore itself (point-in-time recovery is reachable only from its own code), and
 // the Worker makes no outbound request of any kind.
-const CHECKPOINT_FORBIDDEN = /RestoreBookmark|getBookmarkForTime|getCurrentBookmark|\bfetch\s*\(\s*[^)\s]|\bconnect\s*\(|WebSocket|deleteAll|\benv\.(?!K\b)/
+const CHECKPOINT_FORBIDDEN = /RestoreBookmark|getBookmarkForTime|getCurrentBookmark|\bfetch\s*\(\s*[^)\s]|\bconnect\s*\(|WebSocket|deleteAll|\benv\.(?!(K|RECOVERY_PUBLIC_KEY|RECOVERY_SCOPE|CHECKPOINT_ID)\b)/
+// The checkpoint's only variables, all three required together for G2c and later: the owner's public key and the
+// scope it serves (./src/checkpoint/authz.ts). Without them every administrative call is refused.
+const CHECKPOINT_VARS = ['CHECKPOINT_ID', 'RECOVERY_PUBLIC_KEY', 'RECOVERY_SCOPE']
 
 // The public website's resources and the coming-soon page, read from their tracked configs: a staging config
 // may never bind one of their D1 databases or take one of their hostnames. Read from this repository unless a test
@@ -106,11 +115,12 @@ export function validateApproved(a, pub) {
   return problems
 }
 
-export function lint(config, {kind, gate, root = ROOT, approved, publicBase = ROOT}) {
+export function lint(config, {kind, gate, root = ROOT, approved, rehearsal, publicBase = ROOT}) {
   const problems = []
   const no = (cond, message) => { if (cond) problems.push(message) }
-  if (!KINDS.includes(kind)) return [`unknown kind (expected one of ${KINDS.join(', ')})`]
+  if (!ALL_KINDS.includes(kind)) return [`unknown kind (expected one of ${ALL_KINDS.join(', ')})`]
   if (!GATES.includes(gate)) return [`unknown gate (expected one of ${GATES.join(', ')})`]
+  if (G2C_KINDS.includes(kind)) return lintG2c(config, {kind, gate, root, approved, rehearsal, publicBase})
   const c0 = kind.startsWith('c0')
   const text = JSON.stringify(config)
   const src = f => existsSync(join(root, f)) ? readFileSync(join(root, f), 'utf8') : ''
@@ -122,7 +132,7 @@ export function lint(config, {kind, gate, root = ROOT, approved, publicBase = RO
   no(config.preview_urls !== false, 'preview_urls must be false')
   no(config.env !== undefined, 'env: a rendered config is flat (no named environments)')
   no(config.triggers?.crons?.length > 0, 'triggers.crons: no schedules in P8')
-  no(/\{\{[A-Z_]+\}\}/.test(text), 'an unfilled {{PLACEHOLDER}} remains')
+  no(/\{\{[A-Z0-9_]+\}\}/.test(text), 'an unfilled {{PLACEHOLDER}} remains')
   const obs = config.observability ?? {}
   no(obs.logs?.invocation_logs !== false, 'observability.logs.invocation_logs must be false')
   no(obs.redact_query_string !== true, 'observability.redact_query_string must be true')
@@ -172,7 +182,7 @@ export function lint(config, {kind, gate, root = ROOT, approved, publicBase = RO
     no(JSON.stringify(config.migrations) !== JSON.stringify([{tag: 'v1', new_sqlite_classes: ['Checkpoint']}]),
       'checkpoint: migrations must be exactly v1 creating the SQLite class Checkpoint (never a delete, rename or transfer)')
     no(config.exports !== undefined, 'checkpoint: declare the class by its v1 migration only')
-    const code = (src('src/checkpoint/worker.ts') + src('src/checkpoint/core.ts')).replace(/\/\/.*$/gm, '')
+    const code = (src('src/checkpoint/worker.ts') + src('src/checkpoint/core.ts') + src('src/checkpoint/authz.ts')).replace(/\/\/.*$/gm, '')
     no(!code.includes('class Checkpoint extends DurableObject'), 'checkpoint: this tree has no Checkpoint class')
     // The app's entrypoint must have no administrative method: recovery steps belong to RecoveryAdmin only.
     const gateBody = code.slice(code.indexOf('export class AppGate '), code.indexOf('\n}', code.indexOf('export class AppGate ')))
@@ -250,14 +260,156 @@ export function lint(config, {kind, gate, root = ROOT, approved, publicBase = RO
   return problems
 }
 
+// ---- G2c: the signed staging checkpoint and the isolated rehearsal stack ----
+
+// The approved rehearsal mapping (scripts/staging-approved.mjs, loadRehearsal): the owner's record of the rehearsal
+// hostname, its own Access application's audience tag and the two rehearsal databases, kept outside Git like the
+// staging mapping. It must share nothing with staging except the account.
+export const REHEARSAL_D1 = {LEDGER: {key: 'LEDGER', name: 'tenorlock-ledger-rehearsal', dir: 'migrations-ledger'},
+  CONTROL: {key: 'CONTROL', name: 'tenorlock-control-rehearsal', dir: 'migrations-control'}}
+export const REHEARSAL = {app: 'tenorlock-app-rehearsal', checkpoint: 'tenorlock-checkpoint-rehearsal', recovery: 'tenorlock-recovery-rehearsal'}
+export function validateRehearsal(r, staging, pub) {
+  const problems = []
+  const no = (cond, message) => { if (cond) problems.push('rehearsal mapping: ' + message) }
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return ['rehearsal mapping: not an object']
+  no(JSON.stringify(Object.keys(r).sort()) !== JSON.stringify(['access_aud', 'account_id', 'd1', 'rehearsal_host', 'version']), 'keys must be exactly version, account_id, rehearsal_host, access_aud, d1')
+  no(r.version !== 1, 'version must be 1')
+  no(!staging || r.account_id !== staging.account_id, 'account_id must be the approved staging account')
+  no(typeof r.rehearsal_host !== 'string' || !HOST.test(r.rehearsal_host), 'rehearsal_host must be a bare lowercase hostname')
+  no(!!staging && r.rehearsal_host === staging.staging_host, 'rehearsal_host must differ from the staging hostname')
+  no(typeof r.rehearsal_host === 'string' && forbiddenHosts(pub).has(r.rehearsal_host), 'rehearsal_host is a public website or planned production hostname')
+  no(typeof r.access_aud !== 'string' || !/^[0-9a-f]{64}$/.test(r.access_aud), 'access_aud must be the rehearsal Access application\'s audience tag')
+  const d1 = r.d1 && typeof r.d1 === 'object' ? r.d1 : {}
+  no(JSON.stringify(Object.keys(d1).sort()) !== JSON.stringify(['CONTROL', 'LEDGER']), 'd1 must hold exactly LEDGER and CONTROL')
+  const stagingIds = new Set(Object.values(staging?.d1 ?? {}).map(e => e?.id).filter(Boolean))
+  const ids = []
+  for (const spec of Object.values(REHEARSAL_D1)) {
+    const e = d1[spec.key] ?? {}
+    no(JSON.stringify(Object.keys(e).sort()) !== JSON.stringify(['id', 'name']), `d1.${spec.key} keys must be exactly name and id`)
+    no(e.name !== spec.name, `d1.${spec.key}.name must be ${spec.name}`)
+    if (e.id === null) continue
+    no(typeof e.id !== 'string' || !UUID.test(e.id) || PLACEHOLDER_ID.test(e.id), `d1.${spec.key}.id must be null or a real lowercase UUID`)
+    no(typeof e.id === 'string' && pub.ids.has(e.id), `d1.${spec.key}.id belongs to the public website`)
+    no(typeof e.id === 'string' && stagingIds.has(e.id), `d1.${spec.key}.id is a staging database`)
+    ids.push(e.id)
+  }
+  no(ids.length === 2 && ids[0] === ids[1], 'the rehearsal LEDGER and CONTROL must have different IDs')
+  return problems
+}
+
+function checkpointRules(config, {name, scope, src}, no) {
+  no(config.name !== name, `checkpoint: name must be ${name}`)
+  no(!String(config.main).endsWith('src/checkpoint/worker.ts'), 'checkpoint: main must be src/checkpoint/worker.ts')
+  for (const key of DATA_BINDINGS.filter(k => k !== 'durable_objects')) no(config[key] !== undefined && !(Array.isArray(config[key]) && config[key].length === 0), `checkpoint: no ${key}`)
+  no(JSON.stringify(config.durable_objects) !== JSON.stringify({bindings: [SELF_BINDING]}), 'checkpoint: durable_objects must be exactly K, bound to its own Checkpoint class (no script_name)')
+  const vars = config.vars ?? {}
+  no(JSON.stringify(Object.keys(vars).sort()) !== JSON.stringify(CHECKPOINT_VARS), `checkpoint: vars must be exactly ${CHECKPOINT_VARS.join(', ')}`)
+  no(!/^[A-Za-z0-9_-]{43}$/.test(vars.RECOVERY_PUBLIC_KEY ?? ''), 'checkpoint: RECOVERY_PUBLIC_KEY must be the owner\'s Ed25519 public key (43 base64url characters)')
+  no(vars.RECOVERY_SCOPE !== scope, `checkpoint: RECOVERY_SCOPE must be ${scope}`)
+  no(vars.CHECKPOINT_ID !== name, 'checkpoint: CHECKPOINT_ID must be the Worker\'s own name')
+  no(config.secrets?.required?.length > 0, 'checkpoint: no secrets')
+  no(config.assets !== undefined, 'checkpoint: no assets')
+  no(config.compatibility_flags?.length > 0, 'checkpoint: no compatibility flags')
+  no((config.routes ?? []).length > 0, 'checkpoint: no hostname or route (no public endpoint)')
+  no(JSON.stringify(config.migrations) !== JSON.stringify([{tag: 'v1', new_sqlite_classes: ['Checkpoint']}]),
+    'checkpoint: migrations must be exactly v1 creating the SQLite class Checkpoint (never a delete, rename or transfer)')
+  const code = (src('src/checkpoint/worker.ts') + src('src/checkpoint/core.ts') + src('src/checkpoint/authz.ts')).replace(/\/\/.*$/gm, '')
+  no(CHECKPOINT_FORBIDDEN.test(code), 'checkpoint: the class may not restore itself, read env or make outbound requests')
+  const cls = code.slice(code.indexOf('export class Checkpoint '), code.indexOf('\n}', code.indexOf('export class Checkpoint ')))
+  for (const m of ['recreate', 'resolve', 'suspend', 'reopen'])
+    no(!new RegExp(`async ${m}\\([^)]*token: string\\)[\\s\\S]{0,200}?admit\\(token`).test(cls), `checkpoint: this tree does not verify an owner-signed authorization for ${m} (built before signed recovery)`)
+}
+
+function lintG2c(config, {kind, gate, root, approved, rehearsal, publicBase}) {
+  const problems = []
+  const no = (cond, message) => { if (cond) problems.push(message) }
+  const src = f => existsSync(join(root, f)) ? readFileSync(join(root, f), 'utf8') : ''
+  no(gate !== 'g2c', `${kind}: allowed in G2c only`)
+  no(config.workers_dev !== false, 'workers_dev must be false')
+  no(config.preview_urls !== false, 'preview_urls must be false')
+  no(config.env !== undefined, 'env: a rendered config is flat (no named environments)')
+  no(config.triggers?.crons?.length > 0, 'triggers.crons: no schedules')
+  no(/\{\{[A-Z_0-9]+\}\}/.test(JSON.stringify(config)), 'an unfilled {{PLACEHOLDER}} remains')
+  const obs = config.observability ?? {}
+  no(obs.logs?.invocation_logs !== false, 'observability.logs.invocation_logs must be false')
+  no(obs.redact_query_string !== true, 'observability.redact_query_string must be true')
+  no(obs.traces?.enabled !== false, 'observability.traces.enabled must be false')
+  no(obs.issues?.enabled !== false, 'observability.issues.enabled must be false')
+  no(config.route !== undefined, 'route: use routes (a single route key is ambiguous)')
+  let pub = null
+  try { pub = publicResources(publicBase) } catch (e) { problems.push(`public website sources: ${e.message}`) }
+  if (kind === 'checkpoint-signed') { checkpointRules(config, {name: 'tenorlock-checkpoint', scope: 'staging', src}, no); return problems }
+  if (kind === 'r-checkpoint') { checkpointRules(config, {name: REHEARSAL.checkpoint, scope: 'rehearsal', src}, no); return problems }
+
+  // r-app and r-recovery bind the rehearsal databases: both mappings are needed, and must be valid.
+  let ok = false
+  if (approved === undefined || rehearsal === undefined) problems.push(`${kind}: the approved staging and rehearsal mappings are both required (TLK_APPROVED, TLK_REHEARSAL)`)
+  else if (pub) {
+    const p = [...validateApproved(approved, pub), ...validateRehearsal(rehearsal, approved, pub)]
+    problems.push(...p)
+    ok = p.length === 0
+    for (const spec of Object.values(REHEARSAL_D1)) no(ok && rehearsal.d1[spec.key].id === null, `${kind}: the rehearsal mapping has no ${spec.key} ID yet (capture it from the creation result first)`)
+  }
+  const stagingIds = new Set(Object.values(approved?.d1 ?? {}).map(e => e?.id).filter(Boolean))
+  const d1 = config.d1_databases ?? []
+  no(d1.length !== 2 || d1.map(b => b.binding).sort().join() !== 'CONTROL,LEDGER', `${kind}: d1_databases must be exactly LEDGER and CONTROL`)
+  for (const b of d1) {
+    const spec = REHEARSAL_D1[b.binding]
+    no(!spec || b.database_name !== spec.name, `${kind}: d1 ${b.binding} must be the rehearsal database ${spec?.name ?? ''}`.trim())
+    no(stagingIds.has(String(b.database_id).toLowerCase()), `${kind}: d1 ${b.binding} is a staging database, never the rehearsal's`)
+    no(!!pub && pub.ids.has(String(b.database_id).toLowerCase()), `${kind}: d1 ${b.binding} database_id belongs to the public website`)
+    if (ok && spec) no(String(b.database_id).toLowerCase() !== rehearsal.d1[spec.key].id, `${kind}: d1 ${b.binding} database_id is not the approved rehearsal ${spec.key} ID`)
+  }
+  no(config.migrations?.length > 0, `${kind}: no Durable Object migrations`)
+
+  if (kind === 'r-recovery') {
+    no(config.name !== REHEARSAL.recovery, `r-recovery: name must be ${REHEARSAL.recovery}`)
+    no(!String(config.main).endsWith('src/recovery/workflow.ts'), 'r-recovery: main must be src/recovery/workflow.ts')
+    no((config.routes ?? []).length > 0, 'r-recovery: no hostname or route (it is started with wrangler workflows trigger)')
+    for (const key of DATA_BINDINGS.filter(k => !['d1_databases', 'services', 'workflows'].includes(k)))
+      no(config[key] !== undefined && !(Array.isArray(config[key]) && config[key].length === 0), `r-recovery: no ${key}`)
+    no(JSON.stringify(config.workflows) !== JSON.stringify([{name: REHEARSAL.recovery, binding: 'RECOVERY', class_name: 'RecoveryWorkflow'}]),
+      `r-recovery: workflows must be exactly ${REHEARSAL.recovery} (class RecoveryWorkflow)`)
+    no(JSON.stringify(config.services) !== JSON.stringify([{binding: 'ADMIN', service: REHEARSAL.checkpoint, entrypoint: 'RecoveryAdmin'}]),
+      `r-recovery: services must be exactly ADMIN, bound to ${REHEARSAL.checkpoint}'s RecoveryAdmin entrypoint (never the staging checkpoint)`)
+    no(config.vars && Object.keys(config.vars).length > 0, 'r-recovery: no vars')
+    no(config.secrets?.required?.length > 0, 'r-recovery: no secrets')
+    no(config.assets !== undefined, 'r-recovery: no assets')
+    const code = (src('src/recovery/workflow.ts') + src('src/recovery/run.ts')).replace(/\/\/.*$/gm, '')
+    no(!/retries: \{limit: 0, delay: 0\}/.test(code) || !/recover-e\$\{p\.epoch\}/.test(code), 'r-recovery: this tree does not pin step retries to 0 and the instance ID to the epoch')
+    no(/\bfetch\s*\(\s*[^)\s]|\bconnect\s*\(|WebSocket|\benv\.(?!(LEDGER|CONTROL|ADMIN)\b)/.test(code), 'r-recovery: the Workflow reads only LEDGER, CONTROL and ADMIN, and makes no outbound request')
+    return problems
+  }
+
+  // r-app: every check N passes, with the rehearsal names in place of the staging ones, plus the rehearsal's own.
+  no(config.name !== REHEARSAL.app, `r-app: name must be ${REHEARSAL.app}`)
+  no(JSON.stringify(config.services) !== JSON.stringify([{binding: 'CHECKPOINT', service: REHEARSAL.checkpoint, entrypoint: 'AppGate'}]),
+    `r-app: services must be exactly CHECKPOINT, bound to ${REHEARSAL.checkpoint}'s AppGate entrypoint (never the staging checkpoint)`)
+  const routes = Array.isArray(config.routes) ? config.routes : []
+  no(routes.length !== 1 || JSON.stringify(routes[0]) !== JSON.stringify({pattern: rehearsal?.rehearsal_host, custom_domain: true}), 'r-app: exactly one custom domain, the approved rehearsal hostname')
+  no(ok && config.vars?.ACCESS_AUD !== rehearsal.access_aud, 'r-app: vars.ACCESS_AUD must be the rehearsal Access application\'s own audience tag')
+  no('CHAIN_RPC_URL' in (config.vars ?? {}), 'r-app: CHAIN_RPC_URL must be unset (chain reads off)')
+  if (ok) {
+    const asN = {...config, name: 'tenorlock-app', services: [APP_GATE_BINDING],
+      d1_databases: d1.map(b => ({...b, database_name: APPROVED_D1[b.binding]?.name}))}
+    const mapping = {version: 1, account_id: approved.account_id, staging_host: rehearsal.rehearsal_host,
+      d1: {LEDGER: {name: APPROVED_D1.LEDGER.name, id: rehearsal.d1.LEDGER.id}, CONTROL: {name: APPROVED_D1.CONTROL.name, id: rehearsal.d1.CONTROL.id}}}
+    for (const p of lint(asN, {kind: 'n', gate: 'g2c', root, approved: mapping, publicBase})) problems.push(p.replace(/^n:/, 'r-app:'))
+  }
+  return problems
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const [path, ...rest] = process.argv.slice(2)
   const opt = k => rest[rest.indexOf('--' + k) + 1]
   if (!path || !rest.includes('--kind') || !rest.includes('--gate')) { console.error('usage: deploy-lint.mjs <config> --kind <kind> --gate <gate>'); process.exit(2) }
-  const {loadApproved} = await import('./staging-approved.mjs')
-  let approved
-  try { approved = process.env.TLK_APPROVED ? loadApproved(process.env.TLK_APPROVED) : undefined } catch (e) { console.error(`deploy lint: ${e.message}`); process.exit(1) }
-  const problems = lint(parseJsonc(readFileSync(path, 'utf8')), {kind: opt('kind'), gate: opt('gate'), approved})
+  const {loadApproved, loadRehearsal} = await import('./staging-approved.mjs')
+  let approved, rehearsal
+  try {
+    approved = process.env.TLK_APPROVED ? loadApproved(process.env.TLK_APPROVED) : undefined
+    rehearsal = process.env.TLK_REHEARSAL ? loadRehearsal(process.env.TLK_REHEARSAL, approved) : undefined
+  } catch (e) { console.error(`deploy lint: ${e.message}`); process.exit(1) }
+  const problems = lint(parseJsonc(readFileSync(path, 'utf8')), {kind: opt('kind'), gate: opt('gate'), approved, rehearsal})
   if (problems.length) { console.error(`deploy lint: ${problems.length} problem(s)\n` + problems.map(p => '  - ' + p).join('\n')); process.exit(1) }
   console.log(`deploy lint: pass (${opt('kind')}, ${opt('gate')})`)
 }

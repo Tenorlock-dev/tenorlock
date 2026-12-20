@@ -21,13 +21,14 @@ export type CheckpointGate = {
   commit(id: string): Promise<KState>
   abort(id: string): Promise<KState>
 }
+// Every change through it carries an owner-signed token (src/checkpoint/authz.ts), checked by K itself.
 export type CheckpointAdmin = {
   read(): Promise<KState | null>
   transitions(): Promise<unknown[]>
-  recreate(epoch: number): Promise<KState>
-  resolve(id: string, outcome: 'commit' | 'abort'): Promise<KState>
-  suspend(epoch: number, reason: SuspendReason): Promise<KState>
-  reopen(epoch: number, seq: number, head: string, reason: ReopenReason): Promise<KState>
+  recreate(epoch: number, token: string): Promise<KState>
+  resolve(id: string, outcome: 'commit' | 'abort', token: string): Promise<KState>
+  suspend(epoch: number, reason: SuspendReason, token: string): Promise<KState>
+  reopen(epoch: number, seq: number, head: string, reason: ReopenReason, token: string): Promise<KState>
 }
 // A change announced to K but not yet confirmed is tolerated this long; after that it is unresolved, and every
 // private request is refused until it is resolved (by the next request, or by an administrator).

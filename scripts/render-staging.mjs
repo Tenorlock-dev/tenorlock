@@ -9,33 +9,39 @@
 // lint checks them against. c0-routed, n and n-rpc need it; c0 and checkpoint have no hostname or ID to check.
 //
 // Inputs by kind: c0 and checkpoint none; c0-routed TLK_STAGING_HOST; n and n-rpc all five, plus TLK_CONTROL_EPOCH (default 1).
+// G2c: checkpoint-signed and r-checkpoint TLK_RECOVERY_PUBLIC_KEY; r-app TLK_REHEARSAL_HOST, TLK_TEAM, TLK_ACCESS_AUD (the
+// rehearsal Access application's), TLK_REHEARSAL_LEDGER_DB_ID, TLK_REHEARSAL_CONTROL_DB_ID; r-recovery the two IDs. Rehearsal kinds also need
+// TLK_REHEARSAL, the approved rehearsal mapping, next to TLK_APPROVED.
 // The output defaults to .wrangler/staging/<kind>.jsonc (ignored by Git). A path inside the repository anywhere
 // else is refused, so a rendered config with real IDs cannot land in a tracked file.
 import { readFileSync, writeFileSync, mkdirSync, rmSync, openSync, closeSync, renameSync, lstatSync, readSync, existsSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { parseJsonc, lint, KINDS, GATES } from './deploy-lint.mjs'
-import { loadApproved } from './staging-approved.mjs'
+import { parseJsonc, lint, ALL_KINDS as KINDS, GATES } from './deploy-lint.mjs'
+import { loadApproved, loadRehearsal } from './staging-approved.mjs'
 import { PUBLIC_TESTNET_RPC } from '../src/chain/reader.ts'
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname)
 const INPUTS = {STAGING_HOST: 'TLK_STAGING_HOST', TEAM: 'TLK_TEAM', ACCESS_AUD: 'TLK_ACCESS_AUD', LEDGER_DB_ID: 'TLK_LEDGER_DB_ID',
-  CONTROL_DB_ID: 'TLK_CONTROL_DB_ID', CONTROL_EPOCH: 'TLK_CONTROL_EPOCH'}
+  CONTROL_DB_ID: 'TLK_CONTROL_DB_ID', CONTROL_EPOCH: 'TLK_CONTROL_EPOCH', REHEARSAL_HOST: 'TLK_REHEARSAL_HOST', REHEARSAL_LEDGER_DB_ID: 'TLK_REHEARSAL_LEDGER_DB_ID',
+  REHEARSAL_CONTROL_DB_ID: 'TLK_REHEARSAL_CONTROL_DB_ID', RECOVERY_PUBLIC_KEY: 'TLK_RECOVERY_PUBLIC_KEY'}
+const BASE = kind => kind.startsWith('c0') ? 'wrangler.c0.jsonc' : ['checkpoint', 'checkpoint-signed', 'r-checkpoint'].includes(kind) ? 'wrangler.checkpoint.jsonc'
+  : kind === 'r-recovery' ? 'wrangler.recovery.jsonc' : 'wrangler.app.jsonc'
 
 export function render(kind, values, outPath) {
   if (!KINDS.includes(kind)) throw new Error(`unknown kind (expected one of ${KINDS.join(', ')})`)
   const template = parseJsonc(readFileSync(join(ROOT, 'deploy/staging.template.jsonc'), 'utf8'))
   const overlayOf = k => { const o = template[k]; const {extends: parent, ...rest} = o; return parent ? merge(overlayOf(parent), rest) : rest }
-  const base = parseJsonc(readFileSync(join(ROOT, kind.startsWith('c0') ? 'wrangler.c0.jsonc' : kind === 'checkpoint' ? 'wrangler.checkpoint.jsonc' : 'wrangler.app.jsonc'), 'utf8'))
+  const base = parseJsonc(readFileSync(join(ROOT, BASE(kind)), 'utf8'))
   let config = merge(base, overlayOf(kind))
   // Fill placeholders from the given values only; an unfilled one stays and the lint refuses it.
-  const fill = s => s.replace(/\{\{([A-Z_]+)\}\}/g, (m, name) => name === 'PUBLIC_TESTNET_RPC' ? PUBLIC_TESTNET_RPC : values[name] ?? m)
+  const fill = s => s.replace(/\{\{([A-Z0-9_]+)\}\}/g, (m, name) => name === 'PUBLIC_TESTNET_RPC' ? PUBLIC_TESTNET_RPC : values[name] ?? m)
   config = JSON.parse(JSON.stringify(config), (_k, v) => typeof v === 'string' ? fill(v) : v)
   // Paths in a Wrangler config are relative to the config file, which now lives elsewhere.
   const outDir = dirname(outPath)
   const rel = p => relative(outDir, join(ROOT, p)) || '.'
   config.main = rel(config.main)
   if (config.assets?.directory) config.assets = {...config.assets, directory: rel(config.assets.directory)}
-  if (config.d1_databases) config.d1_databases = config.d1_databases.map(b => ({...b, migrations_dir: rel(b.migrations_dir)}))
+  if (config.d1_databases) config.d1_databases = config.d1_databases.map(b => b.migrations_dir === undefined ? b : {...b, migrations_dir: rel(b.migrations_dir)})
   return config
 }
 // Top-level keys replace, except vars, which merge (n-rpc adds CHAIN_RPC_URL to n's).
@@ -93,7 +99,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   try {
     const target = opt('out') ?? (KINDS.includes(kind) ? join(ROOT, '.wrangler/staging', `${kind}.jsonc`) : undefined)
     if (target !== undefined) out = safeOut(target)
-    if (!KINDS.includes(kind) || !GATES.includes(gate)) fail('usage: render-staging.mjs --kind <c0|c0-routed|checkpoint|n|n-rpc> --gate <g1|g2a|g2b|g2c> [--out <path>]', 2)
+    if (!KINDS.includes(kind) || !GATES.includes(gate)) fail(`usage: render-staging.mjs --kind <${KINDS.join('|')}> --gate <g1|g2a|g2b|g2c> [--out <path>]`, 2)
     // A previous config at the path is removed before anything else, so no later failure can leave it behind.
     // Anything that is not a config rendered here is never replaced or removed.
     if (existsSync(out)) {
@@ -104,7 +110,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     values.CONTROL_EPOCH ??= '1'
     const config = render(kind, values, out)
     const approved = process.env.TLK_APPROVED ? loadApproved(process.env.TLK_APPROVED) : undefined
-    const problems = lint(config, {kind, gate, approved})
+    const rehearsal = process.env.TLK_REHEARSAL ? loadRehearsal(process.env.TLK_REHEARSAL, approved) : undefined
+    const problems = lint(config, {kind, gate, approved, rehearsal})
     if (problems.length) fail(`deploy lint: ${problems.length} problem(s); nothing written at ${relative(process.cwd(), out)}\n` + problems.map(p => '  - ' + p).join('\n'))
     // Only a config that passes is written.
     writeRendered(out, MARKER + ' Untracked; holds real IDs. Do not copy into the repository.\n' + JSON.stringify(config, null, 2) + '\n')

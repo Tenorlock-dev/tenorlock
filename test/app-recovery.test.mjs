@@ -39,16 +39,16 @@ test('A1. both databases rolled back (the review scenario): the procedure suspen
   // Formerly a documented residual risk: nothing inside the two databases shows this rollback.
   // The checkpoint, outside both, saw the revocation, so CONTROL is behind it and everything is refused.
   assert.deepEqual(await statuses(w, a, token), [503, 503])
-  await assert.rejects(reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin}),
+  await assert.rejects(reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access}),
     RecoveryError, 'reconciliation needs beginRecovery first')
   // Step 1: deploy with a new epoch. Everything private is refused at once, operators and agents alike.
   w.env.CONTROL_EPOCH = '2'
   assert.deepEqual(await statuses(w, a, token), [503, 503])
   assert.equal((await w.as(BOB, 'GET', '/api/v1/me')).status, 503)
   // Steps 3 to 6.
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
-  await assert.rejects(confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin), RecoveryError, 'cannot reopen before reconciling')
-  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', nowMs: w.now, checkpoint: w.k.admin})
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access)
+  await assert.rejects(confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access), RecoveryError, 'cannot reopen before reconciling')
+  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', nowMs: w.now, checkpoint: w.k.access})
   assert.equal(report.mode, 'invalidate')
   assert.equal(report.agents_revoked, 1)
   assert.equal(report.service_identities_revoked, 2)
@@ -56,8 +56,8 @@ test('A1. both databases rolled back (the review scenario): the procedure suspen
   // Still closed until confirmed. The compromised token is already revoked in the ledger, so it gets 401
   // from the credential check, which runs before the suspension check; either way it is refused.
   assert.deepEqual(await statuses(w, a, token), [503, 401], 'still closed until confirmed')
-  await assert.rejects(confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', ' ', w.k.admin), RecoveryError, 'needs a name')
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin)
+  await assert.rejects(confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', ' ', w.k.access), RecoveryError, 'needs a name')
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access)
   assert.deepEqual(await statuses(w, a, token), [503, 401], 'workspace held; the compromised token is revoked')
   assert.equal(await releaseHold(w.env.CONTROL, a.workspace), true)
   assert.deepEqual(await statuses(w, a, token), [200, 401])
@@ -86,10 +86,10 @@ test('A2. an unplanned rollback of the control database alone is detected and su
   assert.equal((await w.agent('svc-a.access', keep.token, commitmentsPath(a.wallet))).status, 503)
   // The ledger was not restored, so it still knows the revocation: reconcile in ledger_current mode.
   w.env.CONTROL_EPOCH = '2'
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
-  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin})
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access)
+  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access})
   assert.deepEqual([report.mode, report.revocations_recorded, report.agents_revoked, report.workspaces_held], ['ledger_current', 1, 0, []])
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin)
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access)
   assert.deepEqual(await statuses(w, a, token), [200, 401])
   assert.equal((await w.agent('svc-a.access', keep.token, commitmentsPath(a.wallet))).status, 200, 'unaffected credentials keep working')
   // Even if the ledger row is later un-revoked by mistake, the control record stays.
@@ -103,9 +103,9 @@ test('A3. a ledger rolled back past a completed recovery is refused until recove
   const {token} = await newAgent(w, ALICE, full(a.wallet))
   const oldLedger = backupTo(w.env.LEDGER, dir, 'ledger')
   w.env.CONTROL_EPOCH = '2'
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
-  await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin})
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin)
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access)
+  await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access})
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access)
   assert.deepEqual(await statuses(w, a, token), [200, 200])
   w.env.LEDGER = d1(oldLedger)                                               // still carries epoch 1
   assert.deepEqual(await statuses(w, a, token), [503, 503])
@@ -114,14 +114,14 @@ test('A3. a ledger rolled back past a completed recovery is refused until recove
 test('A4. recovery steps refuse to run out of order or backwards', async () => {
   const w = world()
   await setup(w, ALICE, 'svc-a.access')
-  await assert.rejects(reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', nowMs: w.now, checkpoint: w.k.admin}), RecoveryError, 'begin first')
-  await assert.rejects(beginRecovery(w.env.CONTROL, w.env.LEDGER, '1', w.k.admin), RecoveryError, 'epoch must rise')
-  await assert.rejects(beginRecovery(w.env.CONTROL, w.env.LEDGER, '02', w.k.admin), RecoveryError, 'canonical number')
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '3', w.k.admin)
+  await assert.rejects(reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', nowMs: w.now, checkpoint: w.k.access}), RecoveryError, 'begin first')
+  await assert.rejects(beginRecovery(w.env.CONTROL, w.env.LEDGER, '1', w.k.access), RecoveryError, 'epoch must rise')
+  await assert.rejects(beginRecovery(w.env.CONTROL, w.env.LEDGER, '02', w.k.access), RecoveryError, 'canonical number')
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '3', w.k.access)
   assert.equal((await w.as(ALICE, 'GET', '/api/v1/me')).status, 503, 'recovering state closes access even before the deploy')
-  await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '3', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin})
-  await assert.rejects(confirmReopen(w.env.CONTROL, w.env.LEDGER, '4', 'owner', w.k.admin), RecoveryError, 'only the reconciled epoch')
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '3', 'owner', w.k.admin)
+  await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '3', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access})
+  await assert.rejects(confirmReopen(w.env.CONTROL, w.env.LEDGER, '4', 'owner', w.k.access), RecoveryError, 'only the reconciled epoch')
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '3', 'owner', w.k.access)
   assert.equal((await w.as(ALICE, 'GET', '/api/v1/me')).status, 503, 'the deployment still says epoch 1')
   w.env.CONTROL_EPOCH = '3'
   assert.equal((await w.as(ALICE, 'GET', '/api/v1/me')).status, 200)
@@ -135,9 +135,9 @@ test('A6. a control database rolled back past a recovery is refused even when no
   const {token} = await newAgent(w, ALICE, full(a.wallet))
   const beforeRecovery = backupTo(w.env.CONTROL, dir, 'control')            // epoch 1, nothing recorded yet
   w.env.CONTROL_EPOCH = '2'
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
-  await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin})
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin)
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access)
+  await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access})
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access)
   assert.deepEqual(await statuses(w, a, token), [200, 200])
   w.env.CONTROL = d1(beforeRecovery)                                         // open, epoch 1, same log position
   assert.deepEqual(await statuses(w, a, token), [503, 503])
@@ -165,9 +165,9 @@ test('A5. a control rollback that lost nothing does not trip the check; one that
   assert.equal((await w.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${later.agent.id}`, {grants: full(a.wallet)})).status, 503)
   // The ledger was not restored and holds the change, so a ledger-current recovery reopens with the latest grants.
   w.env.CONTROL_EPOCH = '2'
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
-  assert.equal((await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin})).checkpoint, 'covered')
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin)
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access)
+  assert.equal((await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access})).checkpoint, 'covered')
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access)
   assert.equal((await w.agent('svc-a.access', later.token, commitmentsPath(a.wallet))).status, 403, 'tools only, no wallet: the latest grants')
   assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 200)
 })
@@ -180,10 +180,10 @@ test('A7. review finding 1: recovery after a control restore that lost a deletio
   await w.as(BOB, 'POST', '/api/v1/workspace/delete', {workspace_id: b.workspace})
   w.env.CONTROL = d1(old)
   w.env.CONTROL_EPOCH = '2'
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
-  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin})
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access)
+  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access})
   assert.equal(report.records_rederived, 3, 'workspace, operator and service identity re-derived from the ledger mirror')
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin)
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access)
   assert.equal((await w.as(ALICE, 'GET', '/api/v1/me')).status, 200)
   // Review finding 2: Bob, still invited, stays blocked without a re-invitation.
   assert.equal((await w.as(BOB, 'GET', '/api/v1/me')).status, 401)
@@ -199,9 +199,9 @@ test('A8. review finding 2: an invalidate-mode recovery keeps a deleted operator
   await w.as(BOB, 'POST', '/api/v1/workspace/delete', {workspace_id: b.workspace})
   w.env.CONTROL = d1(old)
   w.env.CONTROL_EPOCH = '2'
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
-  await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', nowMs: w.now, checkpoint: w.k.admin})
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin)
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access)
+  await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', nowMs: w.now, checkpoint: w.k.access})
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access)
   await releaseHold(w.env.CONTROL, a.workspace)
   assert.equal((await w.as(ALICE, 'GET', '/api/v1/me')).status, 200)
   assert.equal((await w.as(BOB, 'GET', '/api/v1/me')).status, 401)
@@ -227,10 +227,10 @@ test('A10. review finding 4: a deletion that stopped part-way is finished by rec
   const {token} = await newAgent(w, ALICE, full(a.wallet))
   w.env.LEDGER.raw.prepare("UPDATE workspaces SET status = 'deleting' WHERE id = ?").run(a.workspace)   // crashed before the purge
   w.env.CONTROL_EPOCH = '2'
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
-  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin})
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access)
+  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access})
   assert.equal(report.unfinished_deletions, 1)
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin)
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access)
   for (const t of WORKSPACE_TABLES) assert.equal(w.env.LEDGER.raw.prepare(`SELECT count(*) n FROM ${t} WHERE workspace_id = ?`).get(a.workspace).n, 0, t)
   assert.equal((await w.as(ALICE, 'GET', '/api/v1/me')).status, 401)
   assert.equal((await w.agent('svc-a.access', token, commitmentsPath(a.wallet))).status, 401)
@@ -239,10 +239,10 @@ test('A10. review finding 4: a deletion that stopped part-way is finished by rec
 test('A11. review finding 7: reconciliation works on an empty ledger (no empty batch)', async () => {
   const w = world()
   w.env.CONTROL_EPOCH = '2'
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
-  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', nowMs: w.now, checkpoint: w.k.admin})
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access)
+  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', nowMs: w.now, checkpoint: w.k.access})
   assert.deepEqual([report.workspaces_held, report.agents_revoked], [[], 0])
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin)
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access)
   assert.equal((await w.as(ALICE, 'GET', '/api/v1/me')).status, 200)
 })
 
@@ -260,10 +260,10 @@ test('A12. a recovery reopens even when the control log restarts below the old w
   const watermark = w.env.LEDGER.raw.prepare('SELECT deletion_seq FROM control_sync').get().deletion_seq
   w.env.CONTROL = d1(old)
   w.env.CONTROL_EPOCH = '2'
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
-  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin})
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access)
+  const report = await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access})
   assert.ok(report.log_position < watermark, `${report.log_position} < ${watermark}`)
-  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin)
+  await confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access)
   assert.equal((await w.as(BOB, 'GET', '/api/v1/me')).status, 200)
   assert.equal((await w.as(ALICE, 'GET', '/api/v1/me')).status, 401, 'deleted twice, still blocked')
 })
@@ -272,10 +272,10 @@ test('confirmReopen refuses when reconciliation stopped before recording its epo
   const w = world()
   await setup(w, ALICE, 'svc-a.access')
   w.env.CONTROL_EPOCH = '2'
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
-  await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin})
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access)
+  await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access})
   w.env.CONTROL.raw.prepare("DELETE FROM control_meta WHERE key = 'reconciled_epoch'").run()   // crashed before its last write
-  await assert.rejects(confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin), /reconcile this epoch first/)
+  await assert.rejects(confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access), /reconcile this epoch first/)
   assert.equal((await w.as(ALICE, 'GET', '/api/v1/me')).status, 503)
 })
 
@@ -283,10 +283,10 @@ test('confirmReopen refuses when the databases still disagree', async () => {
   const w = world()
   await setup(w, ALICE, 'svc-a.access')
   w.env.CONTROL_EPOCH = '2'
-  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.admin)
-  await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.admin})
+  await beginRecovery(w.env.CONTROL, w.env.LEDGER, '2', w.k.access)
+  await reconcileControl(w.env.LEDGER, w.env.CONTROL, {epoch: '2', ledgerCurrent: true, nowMs: w.now, checkpoint: w.k.access})
   w.env.LEDGER.raw.prepare('UPDATE control_sync SET deletion_seq = deletion_seq + 5').run()
-  await assert.rejects(confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.admin), /disagree/)
+  await assert.rejects(confirmReopen(w.env.CONTROL, w.env.LEDGER, '2', 'owner', w.k.access), /disagree/)
 })
 
 // ---- B. Explicit re-invitation -----------------------------------------------------------------------------

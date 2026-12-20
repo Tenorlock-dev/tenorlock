@@ -1,0 +1,20 @@
+// The recovery Workflow, tenorlock-recovery (transport B). Deployed only for a recovery or a rehearsal, and
+// deleted afterwards. No routes, no workers.dev or preview URL, no variables or secrets, no schedules, no assets.
+// Its bindings: the Workflow itself, the two databases, and the checkpoint's RecoveryAdmin entrypoint. Real IDs
+// and the rehearsal names are filled in by scripts/render-staging.mjs (kind r-recovery); the IDs here are
+// placeholders, and scripts/deploy-lint.mjs refuses them.
+{
+  "name": "tenorlock-recovery",
+  "main": "src/recovery/workflow.ts",
+  "compatibility_date": "2025-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "workflows": [{"name": "tenorlock-recovery", "binding": "RECOVERY", "class_name": "RecoveryWorkflow"}],
+  "d1_databases": [
+    {"binding": "LEDGER", "database_name": "tenorlock-ledger-local", "database_id": "00000000-0000-0000-0000-000000000001"},
+    {"binding": "CONTROL", "database_name": "tenorlock-control-local", "database_id": "00000000-0000-0000-0000-000000000002"}
+  ],
+  "services": [{"binding": "ADMIN", "service": "tenorlock-checkpoint", "entrypoint": "RecoveryAdmin"}],
+  "observability": {"logs": {"enabled": true, "invocation_logs": false, "head_sampling_rate": 1}, "traces": {"enabled": false},
+    "issues": {"enabled": false}, "redact_query_string": true}
+}
