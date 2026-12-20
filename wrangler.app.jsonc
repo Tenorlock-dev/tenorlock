@@ -36,8 +36,8 @@
   "secrets": {"required": ["INVITED_OPERATORS", "RECEIPT_KEYS", "LOG_PSEUDONYM_KEY"]},
   // The app's own allow-listed log line is kept; Cloudflare's automatic invocation logs stay off outside an
   // explicitly approved window, query values are redacted whenever anything is logged, and traces and error
-  // grouping are off. scripts/deploy-lint.mjs refuses any other setting. Known gap (found in G2a): Workers Logs
-  // still attaches each request's URL and path to the app's own lines, so an ID in a path segment is logged.
+  // grouping are off. scripts/deploy-lint.mjs refuses any other setting. Workers Logs still attaches each request's
+  // URL and path to the app's own lines, which is why every route path is fixed and IDs travel in the query string.
   "observability": {"logs": {"enabled": true, "invocation_logs": false, "head_sampling_rate": 1}, "traces": {"enabled": false},
     "issues": {"enabled": false}, "redact_query_string": true}
 }
