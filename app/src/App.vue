@@ -9,9 +9,11 @@ import ImportsView from './views/ImportsView.vue'
 import AgentsView from './views/AgentsView.vue'
 import CoverageView from './views/CoverageView.vue'
 import WorkspaceView from './views/WorkspaceView.vue'
+import ScenariosView from './views/ScenariosView.vue'
 
 const views = [
   {id: 'explain', label: 'Explain', component: ExplainView},
+  {id: 'scenarios', label: 'Scenarios', component: ScenariosView},
   {id: 'wallets', label: 'Wallets', component: WalletsView},
   {id: 'obligations', label: 'Obligations', component: ObligationsView},
   {id: 'reserves', label: 'Reserves', component: ReservesView},
