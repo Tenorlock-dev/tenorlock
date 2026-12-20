@@ -145,7 +145,8 @@ test('SV7. before a deploy: the config lints as the stated kind against the mapp
     assert.equal(r.command.includes('--secrets-file'), kind === 'n', kind)
   }
   assert.throws(() => checkDeploy({approved: APPROVED, kind: 'n', configPath: renderedFile('c0-routed'), env: ENV}), /does not lint as n/)
-  assert.throws(() => checkDeploy({approved: APPROVED, kind: 'n-rpc', configPath: renderedFile('n'), env: ENV}), /--kind/)
+  assert.throws(() => checkDeploy({approved: APPROVED, kind: 'n-rpc', configPath: renderedFile('n'), env: ENV}), /--kind n-rpc is allowed for --gate g2b only/)
+  assert.throws(() => checkDeploy({approved: APPROVED, kind: 'n-rpc', configPath: renderedFile('n'), env: ENV, gate: 'g2b'}), /does not lint as n-rpc/)
   assert.throws(() => checkDeploy({approved: {...APPROVED, staging_host: 'other.synthetic.example'}, kind: 'c0-routed', configPath: renderedFile('c0-routed'), env: ENV}), /approved staging hostname/)
   const renamed = renderedFile('checkpoint'); const c = JSON.parse(readFileSync(renamed, 'utf8')); c.name = 'tenorlock-app'
   writeFileSync(renamed, JSON.stringify(c))
@@ -164,4 +165,16 @@ test('SV8. the CLI refuses without a mapping and prints no ID or account on succ
   assert.match(out, /verify: pass \(d1\)/)
   for (const v of [ACCOUNT, L_ID, C_ID]) assert.ok(!out.includes(v), 'no identifier printed')
   rmSync(dir, {recursive: true, force: true})
+})
+
+test('SV9. n-rpc, the chain-read build: G2b only, the approved endpoint only, no secrets file', () => {
+  const rpc = renderedFile('n-rpc')
+  const r = checkDeploy({approved: APPROVED, kind: 'n-rpc', configPath: rpc, env: ENV, gate: 'g2b'})
+  assert.equal(r.command, `wrangler deploy -c ${rpc}`)
+  for (const gate of ['g1', 'g2a', 'g2c']) assert.throws(() => checkDeploy({approved: APPROVED, kind: 'n-rpc', configPath: rpc, env: ENV, gate}), /g2b only/, gate)
+  const other = renderedFile('n-rpc'); const c = JSON.parse(readFileSync(other, 'utf8')); c.vars.CHAIN_RPC_URL = 'https://rpc.other.synthetic.example'
+  writeFileSync(other, JSON.stringify(c))
+  assert.throws(() => checkDeploy({approved: APPROVED, kind: 'n-rpc', configPath: other, env: ENV, gate: 'g2b'}), /approved public testnet endpoint/)
+  assert.throws(() => checkDeploy({approved: APPROVED, kind: 'n', configPath: rpc, env: ENV, gate: 'g2b'}), /does not lint as n/)
+  assert.throws(() => checkDeploy({approved: APPROVED, kind: 'n-rpc', configPath: rpc, env: {}, gate: 'g2b'}), /CLOUDFLARE_ACCOUNT_ID/)
 })

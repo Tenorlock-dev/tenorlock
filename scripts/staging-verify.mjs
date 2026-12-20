@@ -6,7 +6,7 @@
 //   node scripts/staging-verify.mjs create  --binding LEDGER|CONTROL                      before `wrangler d1 create`
 //   node scripts/staging-verify.mjs capture --binding LEDGER|CONTROL < creation-output    records the new ID
 //   node scripts/staging-verify.mjs d1      --binding LEDGER|CONTROL --config <rendered n> --op migrate|execute
-//   node scripts/staging-verify.mjs deploy  --kind c0|c0-routed|checkpoint|n --config <rendered>
+//   node scripts/staging-verify.mjs deploy  --kind c0|c0-routed|checkpoint|n|n-rpc --config <rendered> [--gate g1|g2a|g2b|g2c]
 //
 // The mapping's path comes from TLK_APPROVED. CLOUDFLARE_ACCOUNT_ID must be set and equal the approved account
 // for every check except capture, so Wrangler cannot fall back to another account.
@@ -17,7 +17,7 @@ import { loadApproved, saveApproved } from './staging-approved.mjs'
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname)
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-const WORKER = {c0: 'tenorlock-app', 'c0-routed': 'tenorlock-app', n: 'tenorlock-app', checkpoint: 'tenorlock-checkpoint'}
+const WORKER = {c0: 'tenorlock-app', 'c0-routed': 'tenorlock-app', n: 'tenorlock-app', 'n-rpc': 'tenorlock-app', checkpoint: 'tenorlock-checkpoint'}
 const BINDINGS = Object.keys(APPROVED_D1)
 
 class Refused extends Error {}
@@ -91,10 +91,12 @@ export function checkD1({approved, binding, configPath, op, env, gate = 'g1', pu
 }
 
 // Before `wrangler deploy`: the explicit config lints as the stated kind against the approved mapping, and names
-// the Worker that kind deploys to.
+// the Worker that kind deploys to. n-rpc, the chain-read variant of n, is accepted only for the G2b window, and it
+// takes no secrets file: it replaces an n version whose secrets are already set, and secrets carry over.
 export function checkDeploy({approved, kind, configPath, env, gate = 'g1', publicBase}) {
   account(approved, env)
-  if (!(kind in WORKER)) refuse('--kind must be c0, c0-routed, checkpoint or n')
+  if (!(kind in WORKER)) refuse('--kind must be c0, c0-routed, checkpoint, n or n-rpc')
+  if (kind === 'n-rpc' && gate !== 'g2b') refuse('--kind n-rpc is allowed for --gate g2b only')
   const {config} = renderedConfig(configPath)
   lintOrRefuse(config, kind, gate, approved, publicBase)
   if (config.name !== WORKER[kind]) refuse(`a ${kind} config must deploy ${WORKER[kind]}`)
