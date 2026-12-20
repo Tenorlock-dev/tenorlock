@@ -81,7 +81,7 @@ export function publicResources(base = ROOT) {
   return {ids, hosts}
 }
 // Hostnames a staging route may never take, whatever the approved mapping says: each public hostname and its
-// www, app and mcp names (the planned production names, procedure section 15).
+// www, app and mcp names (the names planned for production).
 export const forbiddenHosts = pub => new Set([...pub.hosts].flatMap(h => [h, `www.${h}`, `app.${h}`, `mcp.${h}`]))
 
 // The approved staging mapping (approved by the owner and kept outside Git; scripts/staging-approved.mjs loads it). It is
