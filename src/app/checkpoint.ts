@@ -164,15 +164,20 @@ export function readCheckpoint(gate: CheckpointGate | undefined) {
 }
 
 // The gate. `epochs` are the Worker setting and the two stores' copies, already checked equal by the caller.
-// A K with no row is created only on first use: CONTROL's chain empty and every epoch 1. Then nothing narrowing
-// has ever happened, so there is nothing a restore could have lost.
+// A K with no row is created only on first use, which needs all of: CONTROL's chain empty, the ledger's record of
+// that chain at its start too, and every epoch 1. Then no narrowing change was ever recorded anywhere, so a K at
+// its start loses nothing. An empty K alone never qualifies: K lost after any narrowing change (CONTROL's chain or
+// the ledger's mark past the start, or any epoch past 1) stays "missing" and denied until the owner's signed
+// recreate. A loss of K together with both databases restored to before the first change cannot be told from first
+// use by any store; that is the open three-store risk.
 // K and the chain tail are read at slightly different moments, so a narrowing change completing in between can
 // look like 'ahead' or 'behind' for one request. Those two are read again once, K first and then the tail, before
 // refusing: a real restore persists, a change in flight does not.
-export async function gate(read: ReturnType<typeof readCheckpoint>, tail: Tail, epoch: string, nowMs: number, control: D1Database): Promise<void> {
+export async function gate(read: ReturnType<typeof readCheckpoint>, tail: Tail, epoch: string, nowMs: number, control: D1Database,
+    ledgerChainSeq: number): Promise<void> {
   let {stub, k, failed} = await read
   if (failed || !stub) throw new Suspended('checkpoint_unavailable')
-  if (k === null && tail.seq === 0 && epoch === '1') {
+  if (k === null && tail.seq === 0 && tail.head === GENESIS && ledgerChainSeq === 0 && epoch === '1') {
     try { k = await stub.init() } catch { try { k = await stub.read() } catch { throw new Suspended('checkpoint_unavailable') } }
   }
   let verdict = assess(k, tail, Number(epoch), nowMs)

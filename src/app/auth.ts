@@ -66,13 +66,13 @@ const invited = (env: AppEnv, email: string) => invitations(env.INVITED_OPERATOR
 // Everything but the last means "suspended" (503); the last means 401.
 async function stillValid(env: AppEnv, nowMs: number, subjects: Subject[], workspaceId: string | null, agent: {id: string, grant_version: number} | null = null) {
   const k = readCheckpoint(env.CHECKPOINT)   // overlaps the two queries below
-  let sync: {deletion_seq: number, epoch: string} | null
-  try { sync = await env.LEDGER.prepare('SELECT deletion_seq, epoch FROM control_sync WHERE id = 1').first() } catch { throw new HttpError(503, 'storage_unavailable') }
+  let sync: {deletion_seq: number, epoch: string, chain_seq: number} | null
+  try { sync = await env.LEDGER.prepare('SELECT deletion_seq, epoch, chain_seq FROM control_sync WHERE id = 1').first() } catch { throw new HttpError(503, 'storage_unavailable') }
   let status
   try { status = await controlStatus(env.CONTROL, subjects, workspaceId, agent?.id ?? null) } catch { throw new HttpError(503, 'auth_unavailable') }
   if (!sync || status.state !== 'open' || status.epoch !== env.CONTROL_EPOCH || sync.epoch !== env.CONTROL_EPOCH ||
       !(status.seq >= sync.deletion_seq) || status.held > 0) throw new HttpError(503, 'auth_unavailable')
-  await gate(k, {seq: status.chain_seq ?? 0, head: status.chain_head ?? GENESIS}, env.CONTROL_EPOCH!, nowMs, env.CONTROL)
+  await gate(k, {seq: status.chain_seq ?? 0, head: status.chain_head ?? GENESIS}, env.CONTROL_EPOCH!, nowMs, env.CONTROL, Number(sync.chain_seq))
   if (status.hits > 0) throw new HttpError(401, 'unauthenticated')
   // Grants changed after a restore point: refuse until the operator saves this agent's grants again.
   if (agent && (status.grant_version ?? 0) !== agent.grant_version) throw new HttpError(401, 'unauthenticated')

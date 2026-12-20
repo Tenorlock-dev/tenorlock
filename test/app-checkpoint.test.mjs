@@ -351,6 +351,45 @@ test('CK13. first use: a checkpoint is created only with an empty chain at epoch
   assert.equal(v.k.core.read(), null)
 })
 
+// Unsigned first use must never recreate a lost checkpoint. Storage loss is the Durable Object's tables emptied
+// (what a wiped or replaced object looks like); a restart is a new CheckpointCore over the same storage.
+const wipeK = w => { for (const t of ['k', 'transitions', 'used_nonces']) w.k.db.prepare(`DELETE FROM ${t}`).run() }
+const restart = w => new CheckpointCore((q, ...p) => /^\s*SELECT/i.test(q) ? w.k.db.prepare(q).all(...p) : (w.k.db.prepare(q).run(...p), []))
+
+test('CK13b. a lost checkpoint is never set up again without a signature: storage loss, restart, restored CONTROL', async () => {
+  // (a) Storage lost after a narrowing change: 503 checkpoint_missing on every request, before and after a restart.
+  const w = world()
+  const a = await setup(w, ALICE, 'svc-a.access')
+  const x = await newAgent(w, ALICE, full(a.wallet))
+  assert.equal((await w.as(ALICE, 'POST', `/api/v1/agents/item/revoke?id=${x.agent.id}`, {})).status, 200)
+  wipeK(w)
+  for (let i = 0; i < 3; i++) { assert.equal(await me(w), 503); assert.equal(lastLog(w).detail, 'checkpoint_missing') }
+  assert.equal(restart(w).read(), null, 'a restarted object over the same storage still has no K')
+  assert.equal(await me(w), 503)
+  assert.equal(w.k.core.read(), null)
+  assert.deepEqual(w.k.core.transitions(), [], 'no init was recorded')
+  assert.ok(!w.k.calls.includes('init') || w.k.calls.lastIndexOf('init') < w.k.calls.lastIndexOf('commit'), 'the app never asked to set K up after the loss')
+
+  // (b) K lost and CONTROL's chain back at its start, as after a restore to before the first narrowing change
+  // (the chain is emptied directly, so the case does not depend on what setup writes). The deletion log check
+  // cannot see it, since the change only narrowed a grant. The ledger's mark of the chain is past the start.
+  const v = world()
+  const b = await setup(v, ALICE, 'svc-a.access')
+  const g = await newAgent(v, ALICE, full(b.wallet))
+  assert.equal((await v.as(ALICE, 'PUT', `/api/v1/agents/item/grants?id=${g.agent.id}`, {grants: [{kind: 'tool', value: 'get_commitments'}]})).status, 200)
+  assert.ok(v.env.LEDGER.raw.prepare('SELECT chain_seq FROM control_sync').get().chain_seq > 0, 'the ledger recorded the change')
+  wipeK(v)
+  v.env.CONTROL.raw.prepare('DELETE FROM narrowing_chain').run()
+  assert.equal((await chainTail(v.env.CONTROL)).seq, 0, 'CONTROL looks never used')
+  assert.equal(await me(v), 503)
+  assert.equal(lastLog(v).detail, 'checkpoint_missing')
+  assert.equal(v.k.core.read(), null, 'K was not set up again')
+  assert.equal((await v.agent('svc-a.access', g.token, commitmentsPath(b.wallet))).status, 503, 'the removed grant is not revived')
+
+  // (c) An empty K with every other sign of first use but a later epoch is refused too (CK13), and only a
+  // signed recreate brings K back (row 6 of the rollback matrix, M6).
+})
+
 // ---- Repeated and interrupted recovery ----
 
 test('CK14. recovery repeated, and interrupted at every step: refused throughout, and each step can be run again', async () => {
