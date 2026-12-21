@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { api, run, state, activeWallets } from '../store.ts'
+import { onMounted, onScopeDispose, ref, watch } from 'vue'
+import { api, run, say, state, activeWallets } from '../store.ts'
+import { IN_FLIGHT_TEXT } from '../lib/api.ts'
 import { formatInstant } from '../lib/display.ts'
 import { AGENT_TOOLS, agentState } from '../lib/agentGuide.ts'
 import AppDialog from '../components/AppDialog.vue'
 import AgentGuide from '../components/AgentGuide.vue'
+import { createForm, keyedCreate, takeRefill, takeUnclaimed, watchCreate, type ShownToken } from '../lib/requestKey.ts'
 
 type Row = Record<string, any>
 const TOOLS = AGENT_TOOLS
@@ -12,7 +14,6 @@ const loaded = ref(false)
 const agents = ref<Row[]>([])
 const name = ref('')
 const days = ref('30')
-const secret = ref<{name: string, token: string} | null>(null)
 const editing = ref<string | null>(null)
 const wallets = ref<string[]>([])
 const tools = ref<string[]>([])
@@ -20,11 +21,39 @@ const dialog = ref<InstanceType<typeof AppDialog> | null>(null)
 
 async function load() { const r = await run(() => api.get<{agents: Row[]}>('/api/v1/agents')); if (r) agents.value = r.agents; loaded.value = true }
 const status = (a: Row) => agentState(a, Date.now())
+// One request key per submission, kept until the creation is confirmed, outside this view (lib/requestKey.ts). While a
+// creation is in flight, Create agent is disabled wherever this view is mounted, and the answer, token included,
+// reaches the view mounted when it arrives. After an unknown outcome the next mount comes back filled in, once. Sending
+// the same name and period again sends the same body, expiry included, so the server recognises it as a repeat.
+type Draft = {name: string, days: string}
+const submission = createForm<Draft>('agent')
+// The token on screen lives in the module-level form, so mounting this view again shows it until it is dismissed.
+const secret = ref<ShownToken | null>(submission.shown)
+watch(secret, v => { submission.shown = v })
+const refill = takeRefill(submission)
+if (refill) { name.value = refill.name; days.value = refill.days }
+const inFlight = ref(submission.inFlight)
+const agentBody = (d: Draft) => ({name: d.name.trim(), expires_at: new Date(Date.now() + Number(d.days) * 86_400_000).toISOString().replace(/\.\d{3}Z$/, 'Z')})
+// A confirmed creation shows its token in this view, even when the answer arrived while another page was open.
+function created(sent: Draft, result: unknown) {
+  const r = result as Row
+  secret.value = {name: r.agent.name, token: r.token}
+  if (sent.name === name.value && sent.days === days.value) name.value = ''
+  load().then(() => startEdit(r.agent))
+}
+onScopeDispose(watchCreate(submission, {flight: on => { inFlight.value = on }, confirmed: created}))
+const missed = takeUnclaimed(submission)
+if (missed) created(missed.draft, missed.result)
 async function create() {
-  const expires = new Date(Date.now() + Number(days.value) * 86_400_000).toISOString().replace(/\.\d{3}Z$/, 'Z')
-  const r = await run(() => api.post<Row>('/api/v1/agents', {name: name.value.trim(), expires_at: expires}), 'Agent created. Copy its token now: it is shown only once.',
+  if (submission.inFlight) return
+  let spent = false
+  const made = await run(keyedCreate(submission, {name: name.value, days: days.value}, agentBody, (b, k) => api.post<Row>('/api/v1/agents', b, k), () => { spent = true }),
+    'Agent created. Copy its token now: it is shown only once.',
     'If the list then shows an agent you cannot use because its token was never shown, revoke it and create a new one.')
-  if (r) { secret.value = {name: r.agent.name, token: r.token}; name.value = ''; await load(); startEdit(r.agent) }
+  // Answered while another page was open: the token waits for the next visit to Agents, so the message says where it is.
+  if (made && submission.unclaimed) say('Agent created. Open Agents to copy its token: it is shown only once.', 'success')
+  // The agent an earlier copy made is listed, ready to revoke. A quiet reload, so the message about it stays.
+  if (spent) { try { agents.value = (await api.get<{agents: Row[]}>('/api/v1/agents')).agents } catch { /* the next load reports it */ } }
 }
 function startEdit(a: Row) {
   editing.value = a.id
@@ -53,7 +82,8 @@ onMounted(load)
       <div><label class="label" for="ag-name">Agent name</label><input id="ag-name" v-model="name" class="field" required maxlength="60"></div>
       <div><label class="label" for="ag-days">Expires after</label>
         <select id="ag-days" v-model="days" class="field"><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option></select></div>
-      <button class="btn btn-primary" :disabled="state.busy">Create agent</button>
+      <button class="btn btn-primary" :disabled="state.busy || inFlight">Create agent</button>
+      <p v-if="inFlight" class="text-sm">{{ IN_FLIGHT_TEXT }}</p>
     </form>
 
     <div v-if="secret" class="card mb-6 border-amber-700" role="region" aria-labelledby="ag-secret-h">

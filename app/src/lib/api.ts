@@ -27,10 +27,16 @@ export const WORKSPACE_MISMATCH = 'workspace_mismatch'
 export const EDGE_SIGNIN = 'edge_signin'
 // A success status whose body is not the app's JSON: the sign-in could not be confirmed.
 export const SIGNIN_UNVERIFIED = 'signin_unverified'
+// A create sent with a request key is applied at most once: a repeat of it, sent again by the browser or by the
+// operator, is answered from the first (see lib/requestKey.ts).
+export const IDEMPOTENCY_HEADER = 'idempotency-key'
+// Shown beside a create button that is disabled because the form's earlier request has not been answered.
+export const IN_FLIGHT_TEXT = 'The earlier request from this form has not been answered yet.'
 export function createApi(fetchFn: Fetch, workspace: () => string | null = () => null) {
-  async function request<T>(method: string, path: string, body?: unknown, raw?: string): Promise<T> {
+  async function request<T>(method: string, path: string, body?: unknown, raw?: string, key?: string): Promise<T> {
     const headers: Record<string, string> = {accept: 'application/json'}
     if (method !== 'GET') Object.assign(headers, {'content-type': 'application/json', 'x-tenorlock-request': '1'})
+    if (key) headers[IDEMPOTENCY_HEADER] = key
     const bound = workspace()
     if (bound) headers[WORKSPACE_HEADER] = bound
     let response: Response
@@ -59,7 +65,7 @@ export function createApi(fetchFn: Fetch, workspace: () => string | null = () =>
   }
   return {
     get: <T>(path: string) => request<T>('GET', path),
-    post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
+    post: <T>(path: string, body?: unknown, key?: string) => request<T>('POST', path, body, undefined, key),
     put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
     patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
     // An import file is sent as it is, so its content hash is the file's own (the P5 import contract).
@@ -87,6 +93,7 @@ const CODES: Record<string, string> = {
   unexpected_response: 'The app answered unexpectedly. Nothing is shown.',
   signin_unverified: 'Your sign-in could not be confirmed. Nothing from the workspace is shown.',
   workspace_mismatch: 'This page belongs to a different workspace from the one this browser is now signed in to. Nothing was changed. Reload the page.',
+  create_in_flight: `${IN_FLIGHT_TEXT} Nothing was sent.`,
   workspace_required: 'The request did not say which workspace it was for, so it was refused. Nothing was changed. Reload the page.'
 }
 const REASONS: Record<string, string> = {
@@ -95,7 +102,9 @@ const REASONS: Record<string, string> = {
   invalid_transition: 'That status change is not allowed.',
   already_applied: 'This file has already been applied.',
   preview_expired: 'This preview is over 24 hours old. Preview the file again.',
-  preview_closed: 'This preview was discarded.'
+  preview_closed: 'This preview was discarded.',
+  request_key_reused: 'This form was sent before with different values, and that earlier request may have been recorded. Check the list before sending it again.',
+  duplicate_request: 'This agent was already created by an earlier copy of the same request, but its token cannot be shown again. Revoke that agent in the list and create a new one.'
 }
 // The API names the field at fault, not the rule it broke, so the message names the field in plain words.
 const FIELDS: Record<string, string> = {

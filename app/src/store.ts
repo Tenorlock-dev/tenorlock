@@ -3,6 +3,7 @@ import { reactive } from 'vue'
 import { ApiError, createApi, messageFor } from './lib/api.ts'
 import { endLife, fromWrite, guardApi, identityOf, isSignInUnverified, isWorkspaceMismatch, newLife, sameIdentity, type Ended } from './lib/session.ts'
 import { uncertainWriteText } from './lib/pending.ts'
+import { forgetCreateForms } from './lib/requestKey.ts'
 
 type Row = Record<string, any>
 export const state = reactive({
@@ -30,6 +31,7 @@ let identity: {operator: string, workspace: string} | null = null
 export function endSession(reason: Exclude<Ended, ''>, otherWrites = state.writesInFlight) {
   if (!endLife(state, reason, otherWrites)) return
   if (state.uncertain) state.interruptedWrite = true
+  forgetCreateForms()   // no form content or request key outlives the session
   Object.assign(state, {signedOut: true, me: null, wallets: [], status: '', error: '', uncertain: false, uncertainText: '', verifying: false})
 }
 

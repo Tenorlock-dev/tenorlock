@@ -9,6 +9,7 @@ import ObligationForm from '../components/ObligationForm.vue'
 import { closingEffect } from '../lib/edits.ts'
 import { pastDue, reopenReason, schedulePairs, schedulePath, splitRows } from '../lib/obligationList.ts'
 import { shared } from '../setup.ts'
+import { createForm, takeRefill, type ObligationDraft } from '../lib/requestKey.ts'
 
 type Row = Record<string, any>
 const rows = ref<Row[]>([])
@@ -27,6 +28,11 @@ const groups = computed(() => {
     .filter(g => g.rows.length)
 })
 const listFirst = computed(() => loaded.value && rows.value.length > 0)
+// A draft left by a create of unknown outcome, taken once by this page rather than by the form: the form sits before
+// the list until rows have loaded and after it once they have, so one visit may mount it twice. A confirmed create
+// drops it.
+const refill = ref<ObligationDraft | null>(takeRefill(createForm<ObligationDraft>('obligation')))
+function recorded() { refill.value = null; load() }
 const uncheckedText = computed(() => unchecked.value.map(p => `${walletLabel(p.walletId)} (${assetSymbol(p.assetId)})`).join(', '))
 async function load() {
   const r = await run(() => shared<{obligations: Row[]}>('/api/v1/obligations'))   // shared with the attention summary's read
@@ -74,7 +80,7 @@ onMounted(load)
     <h1 id="obl-h" class="mb-4 text-2xl font-bold">Obligations</h1>
     <p class="mb-4 text-sm">Record what each wallet has promised or owes, with its due date. Only what is recorded here is deducted. For many at once, use Imports.</p>
     <p v-if="!activeWallets().length" class="mb-4 text-sm">No wallet yet. <a href="#wallets" class="underline">Add a wallet</a> first.</p>
-    <ObligationForm v-if="!listFirst" @recorded="load" />
+    <ObligationForm v-if="!listFirst" :refill="refill" @recorded="recorded" />
 
     <section v-if="loaded" class="mb-6" aria-labelledby="obl-list-h">
       <h2 id="obl-list-h" class="mb-2 text-lg font-semibold">Recorded obligations</h2>
@@ -138,7 +144,7 @@ onMounted(load)
       </template>
     </section>
 
-    <ObligationForm v-if="listFirst" @recorded="load" />
+    <ObligationForm v-if="listFirst" :refill="refill" @recorded="recorded" />
     <AppDialog ref="dialog" />
     <ObligationEditor ref="editor" />
   </section>
