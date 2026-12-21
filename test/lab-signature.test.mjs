@@ -1,6 +1,5 @@
-// Holder lab signature recovery. The recovery itself needs @noble/curves; if the library is missing, the tests that
-// need it skip and report blocked, never passed. The shape checks (src/lab/verifier.ts) need no curve library and
-// always run.
+// Holder lab signature recovery. The recovery itself needs @noble/curves; with nothing installed, the tests that need
+// it skip, never pass. The shape checks (src/lab/verifier.ts) need no curve library and always run.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { signatureParts, SECP256K1_N, SECP256K1_HALF_N } from '../src/lab/verifier.ts'
@@ -8,13 +7,13 @@ import { personalMessageDigest, buildMessage } from '../src/siwe.ts'
 import { labConfig } from '../src/lab/config.ts'
 import { keccak256 } from '../src/chain/keccak.ts'
 import { KEYS, N, addressOf, syntheticScalar, settings, T0, publicPoint, ecdsaVerify } from './lab-fixtures.mjs'
+import { without, CURVES } from './packages.mjs'
 
-// Only a missing library skips (blocked, not passed). Once it is present, signature.ts is imported without a
-// guard, so any error in it fails this file instead of skipping.
-let noble = null
-try { noble = await import('@noble/curves/secp256k1.js') } catch { /* not installed: the recovery tests skip */ }
-const signature = noble ? await import('../src/lab/signature.ts') : null
-const skip = noble ? false : '@noble/curves not installed (run npm ci): blocked, not passed'
+// Only a checkout with nothing installed skips. Otherwise the library and signature.ts are imported without a guard,
+// so a missing or broken library, or any error in signature.ts, fails this file instead of skipping.
+const skip = without(CURVES)
+const noble = skip ? null : await import('@noble/curves/secp256k1.js')
+const signature = skip ? null : await import('../src/lab/signature.ts')
 
 const config = labConfig(settings())
 const message = (key, nonce = 'k3Qx9VbN2mWp7Lr4aaaa') => buildMessage(config.siwe, {address: key.address, nonce, issuedAtMs: T0})
@@ -38,11 +37,12 @@ test('LS2. a high-s signature is refused (no malleable twin)', async () => {
   assert.ok(signatureParts('0x' + r + lowS.toString(16).padStart(64, '0') + '1b'))
   assert.equal(signatureParts('0x' + r + (SECP256K1_HALF_N + 1n).toString(16).padStart(64, '0') + '1b'), null)
   assert.equal(signatureParts('0x' + r + highS.toString(16).padStart(64, '0') + '1c'), null)
-  if (!skip) {
-    const key = KEYS[0], text = message(key), sig = ethSign(key, text)
-    const s = BigInt('0x' + sig.slice(66, 130)), twin = '0x' + sig.slice(2, 66) + (SECP256K1_N - s).toString(16).padStart(64, '0') + (sig.endsWith('1b') ? '1c' : '1b')
-    assert.equal(await signature.nobleVerifier.recoverPersonalSigner(text, twin), null)
-  }
+})
+
+test('LS2 (real signature). the high-s twin of a real signature is refused by the recovery', {skip}, async () => {
+  const key = KEYS[0], text = message(key), sig = ethSign(key, text)
+  const s = BigInt('0x' + sig.slice(66, 130)), twin = '0x' + sig.slice(2, 66) + (SECP256K1_N - s).toString(16).padStart(64, '0') + (sig.endsWith('1b') ? '1c' : '1b')
+  assert.equal(await signature.nobleVerifier.recoverPersonalSigner(text, twin), null)
 })
 
 test('LS3. v outside 27, 28, 0, 1, wrong lengths, non-hex, zero r or s are refused', async () => {
@@ -60,6 +60,10 @@ test('LS4. a message changed by one byte recovers a different address', {skip}, 
   const changed = text.replace('Nonce: k', 'Nonce: K')
   assert.notEqual(changed, text)
   assert.notEqual(await signature.nobleVerifier.recoverPersonalSigner(changed, sig), key.address.toLowerCase())
+})
+
+test('LS5 (address). published vector: private key 1 is address 0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf', () => {
+  assert.equal(addressOf(1n), '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf')
 })
 
 test('LS5. published vector: private key 1 is address 0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf; its signature passes an independent textbook ECDSA check and recovers to it', {skip}, async () => {
@@ -81,10 +85,17 @@ test('LS5. published vector: private key 1 is address 0x7E5F4552091A69125d5DfCb7
   }
 })
 
-test('LS6. fixture keys are non-zero, below the curve order, and the library derives the same addresses from them', {skip}, () => {
+test('LS6 (range). fixture keys are non-zero and below the curve order; a scalar outside that range is refused', () => {
   for (const key of KEYS) {
     assert.ok(key.scalar > 0n && key.scalar < N)
     assert.equal(syntheticScalar(key.n), key.scalar)
+  }
+  assert.throws(() => addressOf(0n), /scalar out of range/)
+  assert.throws(() => addressOf(N), /scalar out of range/)
+})
+
+test('LS6. the library derives the same addresses from the fixture keys', {skip}, () => {
+  for (const key of KEYS) {
     const pub = noble.secp256k1.getPublicKey(scalarBytes(key.scalar), false)
     assert.equal(pub.length, 65)
     const fromLibrary = '0x' + hex(keccak256(pub.subarray(1)).subarray(12))
@@ -92,8 +103,6 @@ test('LS6. fixture keys are non-zero, below the curve order, and the library der
     const [x, y] = publicPoint(key.scalar)
     assert.equal(hex(pub.subarray(1)), x.toString(16).padStart(64, '0') + y.toString(16).padStart(64, '0'))
   }
-  assert.throws(() => addressOf(0n), /scalar out of range/)
-  assert.throws(() => addressOf(N), /scalar out of range/)
 })
 
 test('LS7 (extra). with the real verifier, the whole Worker flow issues a pass, and a signature by another key is refused', {skip}, async () => {

@@ -1,7 +1,8 @@
 // The holder-value round of the lab page: the link to the homepage line, term explanations, unambiguous result labels,
 // the example button, the holder headline, the exact break-even fall, the running-balance chart, the timeline basis,
 // the comparison without duplicates, exports in human units, the static locked-state sample and the holder section's
-// order. Pure checks plus one local build into a temporary folder (no network).
+// order. Pure checks plus one local build into a temporary folder (no network); with nothing installed, only the tests
+// of that build skip.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -9,6 +10,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { KEYS, world, THRESHOLD, cookieOf } from './lab-fixtures.mjs'
+import { LAB_BUILD, without } from './packages.mjs'
 
 const read = p => readFileSync(p, 'utf8')
 const code = p => read(p).replace(/\/\*[\s\S]*?\*\//g, '').replace(/<!--[\s\S]*?-->/g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1')
@@ -402,10 +404,11 @@ test('HV-F1. the stressed case: a planned payment of 9,000 and a 20% fall open o
 // ---- Gate and bundle -------------------------------------------------------------------------------------
 
 const out = mkdtempSync(join(tmpdir(), 'lab-hv1-'))
-const built = spawnSync(process.execPath, ['lab/build.mjs', out], {encoding: 'utf8', env: {...process.env, NO_COLOR: '1'}})
+const noBuild = without(LAB_BUILD)
+const built = noBuild ? null : spawnSync(process.execPath, ['lab/build.mjs', out], {encoding: 'utf8', env: {...process.env, NO_COLOR: '1'}})
 test.after(() => rmSync(out, {recursive: true, force: true}))
 
-test('HV-T15. no holder logic in the public bundle: the new markers and function names are only under premium/', () => {
+test('HV-T15. no holder logic in the public bundle: the new markers are only under premium/', {skip: noBuild}, () => {
   assert.equal(built.status, 0, built.stderr)
   const pub = readdirSync(join(out, 'assets')).map(f => read(join(out, 'assets', f))).join('\n') + read(join(out, 'index.html'))
   const timeline = read(join(out, 'premium/timeline.js')), compare = read(join(out, 'premium/compare.js'))
@@ -415,14 +418,32 @@ test('HV-T15. no holder logic in the public bundle: the new markers and function
   for (const m of ['tenorlock-lab-gated:insight', 'tenorlock-lab-gated:chart', 'survives a balance fall of up to', 'Planned payment (today)', 'break_even_bps'])
     assert.ok(timeline.includes(m), `timeline.js lacks ${m}`)
   assert.ok(compare.includes('At the break-even fall') && compare.includes('balance_shock_bps'))
+  assert.deepEqual(readdirSync(join(out, 'premium')).sort(), ['compare.js', 'timeline.js'])
+})
+
+test('HV-T15 (sources). no public source file uses a holder function or reaches premium/', () => {
   // Minified bundles keep no source names, so the names are checked in the public source files only, and no public
   // source file reaches premium/ by any import spelling (static, dynamic, relative or through ../).
   for (const name of ['breakEvenFall', 'fitsAtBps', 'factsOf', 'headlineOf', 'timelineFor', 'chartSvg', 'renderSample'])
     for (const f of walk('lab/src').filter(f => !f.includes('/premium/'))) assert.ok(!code(f).includes(name), `${f} uses ${name}`)
   for (const f of walk('lab/src').filter(f => !f.includes('/premium/')))
     assert.doesNotMatch(code(f), /(?:from|import)\s*\(?\s*['"`][^'"`]*\bpremium\//, f)
-  assert.deepEqual(readdirSync(join(out, 'premium')).sort(), ['compare.js', 'timeline.js'])
 })
+
+// The sample served from a file: an assets fake that knows only that file answers 404 otherwise, and the Worker's
+// headers lock the SVG down.
+async function checkSampleServed(file) {
+  const files = world({env: {ASSETS: {async fetch(request) {
+    const path = new URL(request.url).pathname
+    return path === '/sample.svg' ? new Response(read(file), {headers: {'content-type': 'image/svg+xml'}}) : new Response('missing', {status: 404})
+  }}}})
+  const sample = await files.call('/sample.svg', {method: 'GET'})
+  assert.equal(sample.status, 200)
+  assert.equal(await sample.text(), CHECKED_IN.svg)
+  assert.match(sample.headers.get('content-security-policy') ?? '', /default-src 'none'/)
+  assert.equal(sample.headers.get('x-content-type-options'), 'nosniff')
+  assert.equal((await files.call('/no-such-file.svg', {method: 'GET'})).status, 404)
+}
 
 test('HV-T16. both gated files are 404 without a pass and 200 with one; the sample is a public static file; no new route', async () => {
   const w = world()
@@ -433,22 +454,15 @@ test('HV-T16. both gated files are 404 without a pass and 200 with one; the samp
   const cookie = cookieOf(response)
   for (const p of ['/premium/compare.js', '/premium/timeline.js']) assert.equal((await w.call(p, {method: 'GET', headers: {cookie}})).status, 200, p)
   assert.equal((await w.call('/sample.svg', {method: 'GET'})).status, 200)
-  // The sample served from the real build: an assets fake that knows only the built files answers 404 otherwise,
-  // and the Worker's headers lock the SVG down.
-  const files = world({env: {ASSETS: {async fetch(request) {
-    const path = new URL(request.url).pathname
-    return path === '/sample.svg' ? new Response(read(join(out, 'sample.svg')), {headers: {'content-type': 'image/svg+xml'}}) : new Response('missing', {status: 404})
-  }}}})
-  const sample = await files.call('/sample.svg', {method: 'GET'})
-  assert.equal(sample.status, 200)
-  assert.equal(await sample.text(), CHECKED_IN.svg)
-  assert.match(sample.headers.get('content-security-policy') ?? '', /default-src 'none'/)
-  assert.equal(sample.headers.get('x-content-type-options'), 'nosniff')
-  assert.equal((await files.call('/no-such-file.svg', {method: 'GET'})).status, 404)
+  await checkSampleServed('lab/public/sample.svg')
   const worker = read('src/lab/worker.ts')
   const routes = /const ROUTES[^{]*\{([^}]*)\}/.exec(worker)[1]
   for (const m of routes.matchAll(/'([^']+)'\s*:/g)) assert.match(m[1], /^\/api\/lab\//)
   assert.match(read('lab/src/Premium.vue'), /const COMPARE_URL = '\/premium\/compare\.js'\nconst TIMELINE_URL = '\/premium\/timeline\.js'/)
+})
+
+test('HV-T16 (built sample). the sample of the real build is served as a public static file', {skip: noBuild}, async () => {
+  await checkSampleServed(join(out, 'sample.svg'))
 })
 
 test('HV-T17. the sample is static, holds no script, matches a fresh rendering of the checked-in files, and shows a crossing with its date and the break-even fall', async () => {
@@ -457,9 +471,6 @@ test('HV-T17. the sample is static, holds no script, matches a fresh rendering o
   // The checked-in files, read as they are: test builds go to a temporary folder and never rewrite them.
   assert.equal(CHECKED_IN.svg, fresh.svg, 'lab/public/sample.svg is stale: run npm run build:lab')
   assert.equal(CHECKED_IN.alt, sampleAltModule(fresh), 'lab/src/sample-alt.ts is stale: run npm run build:lab')
-  assert.equal(read('lab/public/sample.svg'), CHECKED_IN.svg, 'the test build rewrote the checked-in sample')
-  assert.equal(read('lab/src/sample-alt.ts'), CHECKED_IN.alt, 'the test build rewrote the checked-in alt text')
-  assert.equal(read(join(out, 'sample.svg')), CHECKED_IN.svg)
   assert.match(read('lab/build.mjs'), /if \(!process\.argv\[2\]\) \{\n  const sample = renderSample\(\)/)
   assert.doesNotMatch(fresh.svg, /<script|<foreignObject|\son[a-z]+=|javascript:|href=|style=|<style/i)
   // What it shows: with the what-if, the plan stops fitting on a marked date, and the break-even fall (3.24%) is
@@ -484,6 +495,12 @@ test('HV-T17. the sample is static, holds no script, matches a fresh rendering o
   for (const f of walk('lab/src')) if (!f.endsWith('premium/sample.ts')) assert.doesNotMatch(code(f), /sample\.ts/, f)
   const alt = await import('../lab/src/sample-alt.ts')
   assert.equal(alt.SAMPLE_ALT, fresh.alt)
+})
+
+test('HV-T17 (built sample). the build ships the checked-in sample and rewrites neither checked-in file', {skip: noBuild}, () => {
+  assert.equal(read('lab/public/sample.svg'), CHECKED_IN.svg, 'the test build rewrote the checked-in sample')
+  assert.equal(read('lab/src/sample-alt.ts'), CHECKED_IN.alt, 'the test build rewrote the checked-in alt text')
+  assert.equal(read(join(out, 'sample.svg')), CHECKED_IN.svg)
 })
 
 test('HV-T18. CSP and headers stay as they were: no relaxation in _headers or the Worker headers', () => {
@@ -525,12 +542,15 @@ test('HV-T20. copy fixes: "[Contract identification pending]", no "Official" any
 })
 
 const FORBIDDEN = /\b(metamask|coinbase|rabby|rainbow|phantom|trust ?wallet|ledger|trezor|walletconnect|zerion|okx|binance|uniswap|robinhood|pons|usdg|usdc|usdt|eth|ether|bitcoin|btc|audit(ed|s)?|partner(s|ship)?|buy|buying|invest(ment|ing)?|profit|guarantee[ds]?|yield|returns|price)\b/i
-test('HV-T21. wording scan of the new copy, the sample and the built lab: no ticker, token name, wallet brand, venue, buying or claim words; no em dash', () => {
+test('HV-T21. wording scan of the new copy and the sample: no ticker, token name, wallet brand, venue, buying or claim words; no em dash', () => {
   const words = [copy.HOMEPAGE_LINE, copy.INTRO.labLine, ...Object.values(copy.SIMULATOR.explain), copy.SIMULATOR.example, copy.SIMULATOR.exampleConfirm,
     copy.HOLDER.lede, ...copy.HOLDER.summary, copy.HOLDER.detailsLabel, copy.HOLDER.detailsHint, ...Object.values(copy.SAMPLE), insight.MARGIN_BASIS,
     insight.EXPORT_UNIT_NOTE, read('lab/public/sample.svg'), read('lab/src/sample-alt.ts')]
   for (const w of words) assert.doesNotMatch(w, FORBIDDEN, w)
   for (const f of [...walk('lab/src'), 'lab/public/sample.svg', 'lab/build.mjs']) assert.doesNotMatch(read(f), /\u2014/, f)
+})
+
+test('HV-T21 (built lab). wording scan of the gated modules and the sample as built', {skip: noBuild}, () => {
   const shipped = [join(out, 'premium/compare.js'), join(out, 'premium/timeline.js'), join(out, 'sample.svg')].map(read).join('\n')
   assert.doesNotMatch(shipped, /\b(robinhood|metamask|uniswap|buy now|audited|partnership)\b/i)
 })

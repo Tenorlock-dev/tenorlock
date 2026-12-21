@@ -1,24 +1,28 @@
 // The lab page's wallet flow: EIP-6963 discovery, the account request, the challenge, personal_sign and
 // verify, against the real lab Worker in process. Mock EIP-1193 providers only: they sign with the synthetic test
-// keys of test/lab-fixtures.mjs. No real wallet, no network.
+// keys of test/lab-fixtures.mjs. No real wallet, no network. Every flow that signs runs twice: with the fixtures' fake
+// signatures, which need no package, and with real signatures and recovery, which skip when nothing is installed.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { personalMessageDigest } from '../src/siwe.ts'
-import { nobleVerifier } from '../src/lab/signature.ts'
 import { discoverWallets, requestAccount, holderCheck, signOut, watchAccount, cleanInfo, checkFlow, labStatus } from '../lab/src/wallet.ts'
 import { STATE_TEXT } from '../lab/src/copy.ts'
-import { KEYS, world, THRESHOLD, ORIGIN } from './lab-fixtures.mjs'
+import { KEYS, world, THRESHOLD, ORIGIN, fakeVerifier } from './lab-fixtures.mjs'
+import { without, CURVES } from './packages.mjs'
+
+const noCurves = without(CURVES)
+const noble = noCurves ? null : await import('@noble/curves/secp256k1.js')
+const signature = noCurves ? null : await import('../src/lab/signature.ts')
 
 const hex = b => Buffer.from(b).toString('hex')
 function ethSign(key, text) {
-  const rec = secp256k1.sign(personalMessageDigest(text), Buffer.from(key.scalar.toString(16).padStart(64, '0'), 'hex'), {prehash: false, format: 'recovered'})
+  const rec = noble.secp256k1.sign(personalMessageDigest(text), Buffer.from(key.scalar.toString(16).padStart(64, '0'), 'hex'), {prehash: false, format: 'recovered'})
   return '0x' + hex(rec.slice(1)) + (27 + rec[0]).toString(16)
 }
-const realVerifier = {sign: ethSign, recoverPersonalSigner: nobleVerifier.recoverPersonalSigner}
+const realVerifier = () => ({sign: ethSign, recoverPersonalSigner: signature.nobleVerifier.recoverPersonalSigner})
 
 // A mock EIP-1193 wallet. `behaviour` decides refusals and account switches; every method asked is recorded.
-function mockWallet(key, behaviour = {}) {
+const walletFor = sign => function mockWallet(key, behaviour = {}) {
   const methods = [], listeners = new Map()
   let current = key
   const provider = {
@@ -34,7 +38,7 @@ function mockWallet(key, behaviour = {}) {
         const text = Buffer.from(params[0].slice(2), 'hex').toString('utf8')
         assert.equal(params[1].toLowerCase(), key.address.toLowerCase(), 'signs for the account it was asked about')
         if (behaviour.switchBeforeSign) current = behaviour.switchBeforeSign
-        const sig = ethSign(behaviour.signWith ?? current, text)
+        const sig = sign(behaviour.signWith ?? current, text)
         if (behaviour.switchAfterSign) current = behaviour.switchAfterSign
         return sig
       }
@@ -45,6 +49,14 @@ function mockWallet(key, behaviour = {}) {
     emit(event, ...args) { for (const [fn, e] of listeners) if (e === event) fn(...args) }
   }
   return {provider, methods, listeners}
+}
+// For the tests that must never reach a signature.
+const mockWallet = walletFor(() => { throw new Error('nothing signs in this test') })
+// A flow that signs, once per kind of signature. The check gets the verifier the Worker uses and wallets signing for it.
+function flow(name, check) {
+  const run = verifier => check({verifier, mockWallet: walletFor((key, text) => verifier.sign(key, text))})
+  test(`${name} (fake signatures)`, () => run(fakeVerifier()))
+  test(name, {skip: noCurves}, () => run(realVerifier()))
 }
 const fetcherFor = w => (path, init) => w.worker.fetch(new Request(ORIGIN + path, {...init, headers: {...init.headers, origin: ORIGIN, 'cf-connecting-ip': '203.0.113.9'}}), w.env)
 const announce = (target, info, provider) => target.addEventListener('eip6963:requestProvider', () =>
@@ -67,8 +79,8 @@ test('LT1. discovery: none, one, several (user picks), duplicates once; names ar
   assert.equal(cleanInfo({uuid: '55555555-5555-4555-8555-555555555555', name: 7}), null)
 })
 
-test('LT2. full flow with a mock wallet: account, challenge, personal_sign of the exact message, verify, pass; no chain switch, transaction or eth_sign', async () => {
-  const w = world({verifier: realVerifier})
+flow('LT2. full flow with a mock wallet: account, challenge, personal_sign of the exact message, verify, pass; no chain switch, transaction or eth_sign', async ({verifier, mockWallet}) => {
+  const w = world({verifier})
   w.rpc.hold(KEYS[0].address, THRESHOLD)
   const {provider, methods} = mockWallet(KEYS[0])
   const account = await requestAccount(provider)
@@ -83,10 +95,10 @@ test('LT2. full flow with a mock wallet: account, challenge, personal_sign of th
   assert.equal(await signOut(fetcher), true)
 })
 
-test('LT3. the user rejects the account request ("rejected") or the signature ("rejected_signature"), and no verify call is made', async () => {
+flow('LT3. the user rejects the account request ("rejected") or the signature ("rejected_signature"), and no verify call is made', async ({verifier, mockWallet}) => {
   await assert.rejects(requestAccount(mockWallet(KEYS[0], {rejectAccounts: true}).provider), e => e.state === 'rejected')
   await assert.rejects(requestAccount(mockWallet(KEYS[0], {noAccounts: true}).provider), e => e.state === 'no_account')
-  const w = world({verifier: realVerifier})
+  const w = world({verifier})
   w.rpc.hold(KEYS[0].address, THRESHOLD)
   const paths = []
   const fetcher = (path, init) => { paths.push(path); return fetcherFor(w)(path, init) }
@@ -100,8 +112,8 @@ test('LT3. the user rejects the account request ("rejected") or the signature ("
   assert.equal(w.db.raw.prepare('SELECT count(*) AS n FROM lab_challenge WHERE used_at IS NOT NULL').get().n, 0)
 })
 
-test('LT4. a wrong or changed account: switching during signing stops the flow; a signature by another key is refused by the Worker', async () => {
-  const w = world({verifier: realVerifier})
+flow('LT4. a wrong or changed account: switching during signing stops the flow; a signature by another key is refused by the Worker', async ({verifier, mockWallet}) => {
+  const w = world({verifier})
   for (const k of KEYS) w.rpc.hold(k.address, THRESHOLD)
   const switched = mockWallet(KEYS[0], {switchAfterSign: KEYS[1]})
   const paths = []
@@ -127,25 +139,25 @@ test('LT4. a wrong or changed account: switching during signing stops the flow; 
   assert.equal(changes, 2)
 })
 
-test('LT5. could_not_check, below_threshold, limit and unlock_off come back as distinct states', async () => {
+flow('LT5. could_not_check, below_threshold, limit and unlock_off come back as distinct states', async ({verifier, mockWallet}) => {
   const run = async (w, key = KEYS[0]) => holderCheck({provider: mockWallet(key).provider, account: key.address, turnstile: 't', fetcher: fetcherFor(w)})
-  const low = world({verifier: realVerifier}); low.rpc.hold(KEYS[0].address, THRESHOLD - 1n)
+  const low = world({verifier}); low.rpc.hold(KEYS[0].address, THRESHOLD - 1n)
   assert.equal(await run(low), 'below_threshold')
-  const down = world({verifier: realVerifier}); down.rpc.lab.finality = 'null'
+  const down = world({verifier}); down.rpc.lab.finality = 'null'
   assert.equal(await run(down), 'could_not_check')
-  const capped = world({verifier: realVerifier, settings: {FANOUT_PER_DAY: '1'}}); capped.rpc.hold(KEYS[0].address, THRESHOLD)
+  const capped = world({verifier, settings: {FANOUT_PER_DAY: '1'}}); capped.rpc.hold(KEYS[0].address, THRESHOLD)
   assert.equal(await run(capped), 'holder')
   assert.equal(await run(capped), 'limit')
   // The per-IP limit is its own state, worded apart from the daily pass limit.
-  const busy = world({verifier: realVerifier, ipLimit: 0}); busy.rpc.hold(KEYS[0].address, THRESHOLD)
+  const busy = world({verifier, ipLimit: 0}); busy.rpc.hold(KEYS[0].address, THRESHOLD)
   assert.equal(await run(busy), 'rate_limited')
   const { STATE_TEXT } = await import('../lab/src/copy.ts')
   assert.equal(STATE_TEXT.limit, 'Too many passes for this account today (UTC). Please try again tomorrow.')
   assert.match(STATE_TEXT.rate_limited, /^Too many checks from this connection in the last minute\. Nothing was unlocked\./)
   assert.doesNotMatch(STATE_TEXT.rate_limited, /account|today|tomorrow/)
-  const off = world({verifier: realVerifier, settings: {HOLDER_UNLOCK: 'off'}})
+  const off = world({verifier, settings: {HOLDER_UNLOCK: 'off'}})
   assert.equal(await run(off), 'unlock_off')
-  const turnstile = world({verifier: realVerifier}); turnstile.turnstile.reply = {success: false}
+  const turnstile = world({verifier}); turnstile.turnstile.reply = {success: false}
   assert.equal(await run(turnstile), 'turnstile_failed')
 })
 
@@ -194,8 +206,8 @@ test('LT7. the flow asks the lab first: with holder features off, unavailable or
   assert.deepEqual(wallet.methods, [])
 })
 
-test('LT8. the order is status, human check, discovery, account request, challenge, signature, verify; several wallets wait for the pick', async () => {
-  const w = world({verifier: realVerifier})
+flow('LT8. the order is status, human check, discovery, account request, challenge, signature, verify; several wallets wait for the pick', async ({verifier, mockWallet}) => {
+  const w = world({verifier})
   w.rpc.hold(KEYS[0].address, THRESHOLD)
   const order = []
   const a = mockWallet(KEYS[1]), b = mockWallet(KEYS[0])
@@ -217,7 +229,7 @@ test('LT8. the order is status, human check, discovery, account request, challen
   assert.deepEqual(a.methods, [], 'the wallet not picked is never asked')
 })
 
-test('LT9. after a signature, an unexpected or refused verify reply is "not_accepted" or the Worker state, never "nothing was signed"; invalid_message is known', async () => {
+flow('LT9. after a signature, an unexpected or refused verify reply is "not_accepted" or the Worker state, never "nothing was signed"; invalid_message is known', async ({mockWallet}) => {
   const key = KEYS[0]
   const run = async verify => holderCheck({provider: mockWallet(key).provider, account: key.address, turnstile: 't',
     fetcher: scripted({'/api/lab/challenge': CHALLENGE(key), '/api/lab/verify': verify}).fetcher})

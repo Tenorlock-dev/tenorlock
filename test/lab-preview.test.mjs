@@ -8,16 +8,22 @@ import { createServer, request } from 'node:http'
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { recoverPersonalSignerSync } from '../src/lab/signature.ts'
-import { makeAccounts, signPersonal, forwardHeaders, injectWallet, previewHandler, MARKER, BROWSER_ORIGIN, LAB_ORIGIN, PORT } from '../lab/preview.mjs'
 import { KEYS } from './lab-fixtures.mjs'
+import { CURVES, LAB_BUILD, curvesStandIn, without } from './packages.mjs'
+
+// Both modules load the curve library. With nothing installed, a stand-in that refuses every use lets them load, so
+// the parts that make no signature still run; the tests that sign or recover skip.
+const noCurves = without(CURVES)
+curvesStandIn()
+const { recoverPersonalSignerSync } = await import('../src/lab/signature.ts')
+const { makeAccounts, signPersonal, forwardHeaders, injectWallet, previewHandler, MARKER, BROWSER_ORIGIN, LAB_ORIGIN, PORT } = await import('../lab/preview.mjs')
 
 const walk = dir => readdirSync(dir, {withFileTypes: true}).flatMap(e => e.isDirectory() ? walk(`${dir}/${e.name}`) : [`${dir}/${e.name}`])
 const read = p => readFileSync(p, 'utf8')
 const tmp = mkdtempSync(join(tmpdir(), 'lab-preview-'))
 test.after(() => rmSync(tmp, {recursive: true, force: true}))
 
-test('LPV1. the synthetic wallet is not in the lab build: no marker, no /__preview/ path, and no lab source refers to it', () => {
+test('LPV1 (built lab). the synthetic wallet is not in the lab build: no marker and no /__preview/ path', {skip: without(LAB_BUILD)}, () => {
   const out = join(tmp, 'dist')
   const built = spawnSync(process.execPath, ['lab/build.mjs', out], {encoding: 'utf8'})
   assert.equal(built.status, 0, built.stderr)
@@ -26,12 +32,15 @@ test('LPV1. the synthetic wallet is not in the lab build: no marker, no /__previ
     assert.ok(!text.includes(MARKER), `${f} holds the preview marker`)
     assert.ok(!text.includes('__preview') && !text.includes('Synthetic test wallet'), f)
   }
+})
+
+test('LPV1. the synthetic wallet is marked, and no lab source refers to it', () => {
   assert.ok(read('lab/preview/wallet.js').includes(MARKER))
   for (const f of [...walk('lab/src'), 'lab/index.html', 'lab/vite.config.ts', 'lab/build.mjs', 'lab/public/_headers'])
     assert.doesNotMatch(read(f), /__preview|preview\/wallet|tenorlock-preview/, f)
 })
 
-test('LPV2. accounts: two, made at random each run (never the fixture keys); signatures recover to the account; only those two can sign', async () => {
+test('LPV2. accounts: two, made at random each run (never the fixture keys); signatures recover to the account; only those two can sign', {skip: noCurves}, async () => {
   const a = makeAccounts(), b = makeAccounts()
   assert.deepEqual(a.map(x => x.role), ['holder', 'below'])
   assert.notEqual(a[0].address, a[1].address)
@@ -43,6 +52,10 @@ test('LPV2. accounts: two, made at random each run (never the fixture keys); sig
   assert.equal(recoverPersonalSignerSync(text, sig)?.toLowerCase(), a[0].address.toLowerCase())
   assert.throws(() => signPersonal(a[0], 'not hex'))
   assert.throws(() => signPersonal(a[0], '0x' + '00'.repeat(2001)))
+})
+
+test('LPV2 (refused data). data that is not hex, or too long, is refused before any key is used', () => {
+  for (const data of ['not hex', '0x' + '00'.repeat(2001)]) assert.throws(() => signPersonal({secret: 'never read'}, data), /bad data/)
 })
 
 test('LPV3. headers and page: only the preview origin is rewritten to its https form; the wallet is linked once, as same-origin files', () => {
@@ -58,7 +71,8 @@ test('LPV3. headers and page: only the preview origin is rewritten to its https 
   assert.throws(() => injectWallet(html), /unexpected page/)
 })
 
-test('LPV4. the preview server: wallet files, accounts without keys, signing only for preview accounts, and a pass-through to the Worker', async () => {
+// The preview server for these accounts, in front of a fake Worker on a Unix socket that records what reaches it.
+async function withPreview(accounts, check) {
   const sock = join(tmp, 'up.sock')
   const seen = []
   const upstream = createServer((req, res) => {
@@ -67,7 +81,6 @@ test('LPV4. the preview server: wallet files, accounts without keys, signing onl
     res.writeHead(200, {'content-type': 'application/json', 'set-cookie': ['__Host-lab_pass=x; Secure; HttpOnly; Path=/; SameSite=Strict']})
     res.end('{"outcome":"ok"}')
   }).listen(sock)
-  const accounts = makeAccounts()
   const server = createServer(previewHandler({accounts, upstream: {socketPath: sock}})).listen(0, '127.0.0.1')
   await new Promise(r => server.once('listening', r))
   const port = server.address().port
@@ -75,7 +88,14 @@ test('LPV4. the preview server: wallet files, accounts without keys, signing onl
     const r = request({host: '127.0.0.1', port, path, method, headers}, res => { let t = ''; res.on('data', c => t += c); res.on('end', () => resolve({status: res.statusCode, headers: res.headers, text: t})) })
     r.on('error', reject); r.end(body)
   })
-  try {
+  try { await check(go, seen) } finally { server.close(); upstream.close() }
+}
+const data = '0x' + Buffer.from('hello').toString('hex')
+
+test('LPV4. the preview server: wallet files, accounts without keys, no signing for another account, and a pass-through to the Worker', async () => {
+  // Two accounts of the preview's own shape; the secret is a marker that must never be listed.
+  const accounts = [['holder', KEYS[1]], ['below', KEYS[2]]].map(([role, k]) => ({role, label: `Account ${role}`, address: k.address, secret: 'secret marker'}))
+  await withPreview(accounts, async (go, seen) => {
     const page = await go('/')
     assert.equal(page.status, 200)
     assert.match(page.text, /\/__preview\/wallet\.js/)
@@ -86,9 +106,6 @@ test('LPV4. the preview server: wallet files, accounts without keys, signing onl
     const list = JSON.parse((await go('/__preview/accounts')).text)
     assert.deepEqual(list.map(a => Object.keys(a).sort()), [['address', 'label', 'role'], ['address', 'label', 'role']])
     assert.doesNotMatch(JSON.stringify(list), /secret/)
-    const data = '0x' + Buffer.from('hello').toString('hex')
-    const ok = await go('/__preview/sign', {method: 'POST', body: JSON.stringify({address: accounts[1].address, data})})
-    assert.equal(recoverPersonalSignerSync('hello', JSON.parse(ok.text).signature)?.toLowerCase(), accounts[1].address.toLowerCase())
     assert.equal((await go('/__preview/sign', {method: 'POST', body: JSON.stringify({address: KEYS[0].address, data})})).status, 403)
     assert.equal((await go('/__preview/sign', {method: 'POST', body: '{'})).status, 400)
     assert.equal((await go('/__preview/nothing')).status, 404)
@@ -98,7 +115,20 @@ test('LPV4. the preview server: wallet files, accounts without keys, signing onl
     await go('/api/lab/challenge', {method: 'POST', headers: {origin: 'https://evil.example'}, body: '{}'})
     assert.deepEqual(seen.slice(1).map(s => [s.url, s.origin, s.enc]), [['/api/lab/challenge', LAB_ORIGIN, undefined], ['/api/lab/challenge', 'https://evil.example', undefined]])
     assert.ok(!seen.some(s => s.url.startsWith('/__preview')), 'preview routes never reach the Worker')
-  } finally { server.close(); upstream.close() }
+  })
+})
+
+test('LPV4 (real signatures). the accounts made for a run are listed without their keys, and only they can sign', {skip: noCurves}, async () => {
+  const accounts = makeAccounts()
+  await withPreview(accounts, async (go, seen) => {
+    const list = JSON.parse((await go('/__preview/accounts')).text)
+    assert.deepEqual(list.map(a => Object.keys(a).sort()), [['address', 'label', 'role'], ['address', 'label', 'role']])
+    assert.doesNotMatch(JSON.stringify(list), /secret/)
+    const ok = await go('/__preview/sign', {method: 'POST', body: JSON.stringify({address: accounts[1].address, data})})
+    assert.equal(recoverPersonalSignerSync('hello', JSON.parse(ok.text).signature)?.toLowerCase(), accounts[1].address.toLowerCase())
+    assert.equal((await go('/__preview/sign', {method: 'POST', body: JSON.stringify({address: KEYS[0].address, data})})).status, 403)
+    assert.deepEqual(seen, [], 'preview routes never reach the Worker')
+  })
 })
 
 test('LPV5. the runner: real Worker under wrangler --local in the isolated namespace, http on 127.0.0.1 only, its own state, allowlisted env, holder features on, stub only', () => {

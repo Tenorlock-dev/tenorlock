@@ -1,9 +1,12 @@
 // Isolation and scope guards for the public holder lab. Static checks of the source tree; no git.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync, existsSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { ALLOWED_HOSTS } from '../src/lab/config.ts'
+import { CURVES, LAB_BUILD, LAB_PACKAGES, curvesStandIn, installed, present, without } from './packages.mjs'
 
 const walk = dir => readdirSync(dir, {withFileTypes: true}).flatMap(e => e.isDirectory() ? walk(`${dir}/${e.name}`) : [`${dir}/${e.name}`])
 const SRC = walk('src')
@@ -103,13 +106,14 @@ const PAGE_FILES = ['lab/build.mjs', 'lab/dev.mjs', 'lab/fake-node.mjs', 'lab/in
   'lab/src/premium/sample.ts', 'lab/src/premium/timeline.ts', 'lab/src/sample-alt.ts', 'lab/src/style.css', 'lab/src/turnstile.ts',
   'lab/src/wallet.ts', 'lab/tsconfig.json', 'lab/tsconfig.tools.json', 'lab/vite.config.ts', 'lab/asset-gate.ts']
 
+const labTests = () => readdirSync('test').filter(f => f.startsWith('lab-')).sort()
+
 test('LG5. static allowlist: src/lab/, migrations-lab/, lab/ and test/lab-* hold exactly the planned files, plus wrangler.lab.jsonc', () => {
   const lab = readdirSync('src/lab').sort()
   for (const f of lab) assert.ok(LAB_FILES.includes(f) || f === 'erc1271.ts', `unexpected src/lab/${f}`)
   for (const f of LAB_FILES) assert.ok(lab.includes(f), `missing src/lab/${f}`)
-  if (lab.includes('signature.ts')) assert.ok(existsSync('node_modules/@noble/curves'), 'signature.ts without the approved dependency')
   assert.deepEqual(readdirSync('migrations-lab'), ['0001_lab.sql', '0002_lab_status.sql'])
-  const tests = readdirSync('test').filter(f => f.startsWith('lab-')).sort()
+  const tests = labTests()
   for (const f of tests) assert.ok(TEST_FILES.includes(f) || f === 'lab-erc1271.test.mjs', `unexpected test/${f}`)
   for (const f of TEST_FILES) assert.ok(tests.includes(f), `missing test/${f}`)
   // Build output (lab/dist and a build's own staging folder while it runs) is not source and is not listed. A staging
@@ -128,13 +132,64 @@ test('LG5. static allowlist: src/lab/, migrations-lab/, lab/ and test/lab-* hold
   assert.deepEqual(readdirSync('.').filter(f => /^wrangler\.lab/.test(f)), ['wrangler.lab.jsonc'])
 })
 
+test('LG5 (installed packages). when anything is installed, every package the lab tests need is: an incomplete install fails instead of hiding tests', {skip: without(LAB_PACKAGES)}, () => {
+  if (readdirSync('src/lab').includes('signature.ts')) assert.ok(existsSync('node_modules/@noble/curves'), 'signature.ts without the approved dependency')
+  for (const name of LAB_PACKAGES) assert.ok(present(name), `node_modules is there but ${name} is not: the install is incomplete (run npm ci)`)
+})
+
+test('LG7. a lab test skips only by the shared rule, when nothing is installed: an incomplete install never skips, and no lab test sets its own skip or catches an import or build error', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lab-packages-'))
+  try {
+    const missing = {none: join(root, 'none'), empty: join(root, 'empty'), dangling: join(root, 'dangling'), part: join(root, 'part')}
+    for (const dir of Object.values(missing)) mkdirSync(dir)
+    assert.equal(without(CURVES, missing.none), '@noble/curves not installed (run npm ci)')
+    assert.equal(without(LAB_BUILD, missing.none), 'vite, @vitejs/plugin-vue, vue not installed (run npm ci)')
+    mkdirSync(join(missing.empty, 'node_modules'))
+    symlinkSync(join(root, 'gone'), join(missing.dangling, 'node_modules'), 'dir')
+    mkdirSync(join(missing.part, 'node_modules/vite'), {recursive: true})
+    writeFileSync(join(missing.part, 'node_modules/vite/package.json'), '{}')
+    for (const kind of ['empty', 'dangling', 'part']) {
+      assert.equal(installed(missing[kind]), true, kind)
+      assert.equal(without(CURVES, missing[kind]), false, `${kind}: the test runs, and fails`)
+      assert.equal(present(CURVES, missing[kind]), false, kind)
+      assert.equal(curvesStandIn(missing[kind]), false, `${kind}: no stand-in`)
+    }
+    assert.equal(present('vite', missing.part), true)
+  } finally { rmSync(root, {recursive: true, force: true}) }
+  // In a lab test the word skip (or todo) may appear only as the shared rule's own value: `const x = without(...)` on a
+  // line of its own, and `{skip: x}`, `{skip}` or `{skip: without(...)}`. Any other use is refused, whatever it is called on.
+  const badSkips = source => {
+    const names = [...source.matchAll(/^const (\w+) = without\([^()\n]*\)$/gm)].map(m => m[1])
+    const rest = source.replace(/^const \w+ = without\([^()\n]*\)$/gm, '').replace(/\{skip: without\([^()\n]*\)\}/g, '{}')
+      .replace(/\{skip(?:: (\w+))?\}/g, (all, name = 'skip') => names.includes(name) ? '{}' : all).replace(/= skip \? null : await import\(/g, '')
+    return [...rest.matchAll(/.*\b(?:skip\w*|todo)\b.*/gi)].map(m => m[0].trim())
+  }
+  // Nor may an error of an import or a build be caught, which is how such an error would turn into a skip.
+  const caught = source => /\btry\s*\{(?:(?!\}\s*(?:catch|finally)\b)[\s\S])*?(?:\bimport\s*\(|\brequire\s*\(|build\.mjs)[\s\S]*?\}\s*catch\b|\bimport\s*\([^()\n]*\)\s*\)?\s*\.\s*(?:catch|then)\b/.test(source)
+  for (const sample of [`const skip = without('a')\ntest('x', {skip}, f)`, `const noBuild = without(['a', 'b'])\ntest('x', {skip: noBuild}, f)`, `test('x', {skip: without(A)}, f)`])
+    assert.deepEqual(badSkips(sample), [], sample)
+  for (const sample of [`test('x', {skip: !noble}, f)`, `const skip = without(A) || !noble`, `const noBuild = without(A)\ntest('x', {timeout: 9, skip: noBuild || 1}, f)`,
+    `const skip = noble ? false : 'not there'`, `test('x', {skip: without(A) || !noble}, f)`, `test('x', c => c.skip('no build'))`, `test.skip('x', f)`,
+    `import { skip as later } from 'node:test'`, `test('x', {skip: missing}, f)`, `test('x', {todo: true}, f)`, `t.todo()`]) assert.notDeepEqual(badSkips(sample), [], sample)
+  for (const sample of [`try { noble = await import('x') } catch { }`, `try { a() ; b = await import('x')\n} catch (e) { }`, `try { b = require('x') } catch { }`,
+    `const m = await import('x').catch(() => null)`, `const m = await (import('x')).catch(() => null)`]) assert.ok(caught(sample), sample)
+  assert.equal(caught(`const m = await import('x')\ntry { m.a() } finally { b() }`), false)
+  const files = labTests()
+  assert.ok(files.length >= TEST_FILES.length)
+  for (const f of files.filter(f => f !== 'lab-guards.test.mjs')) {
+    const source = code(`test/${f}`)
+    assert.deepEqual(badSkips(source), [], `${f} decides a skip by itself`)
+    assert.ok(!caught(source), `${f} catches an error of an import or a build`)
+  }
+})
+
 test('LG6. committed lab text carries no internal planning label, working-notes path or em dash: every lab source, page, build, deploy, migration and test file', () => {
   // Assembled from parts so this file does not match itself.
   const LABELS = new RegExp(['\\b(T' + 'L[0-9]+', 'H' + 'V1', 'C' + 'L[0-9]+', 'D[0-9]{2,3}', 'D' + 'S-[0-9]+', 'T4' + '-8)\\b', 'Pi' + 'lot', 'do' + 'cs/', '\\bP' + 'M\\b'].join('|'))
   for (const sample of ['T' + 'L6 item', 'see ' + 'do' + 'cs/x.md', 'D' + '108', 'P' + 'M asked']) assert.match(sample, LABELS, sample)
   for (const sample of ['LC12', 'LG4', 'HV-T27', '12 units', 'D1 database']) assert.doesNotMatch(sample, LABELS, sample)
-  const files = [...PAGE_FILES, ...LAB_FILES.map(f => `src/lab/${f}`), 'src/assets.ts', ...readdirSync('migrations-lab').map(f => `migrations-lab/${f}`),
-    ...readdirSync('deploy').filter(f => f.startsWith('lab')).map(f => `deploy/${f}`), ...TEST_FILES.map(f => `test/${f}`), 'wrangler.lab.jsonc']
+  const files = [...PAGE_FILES, ...readdirSync('src/lab').map(f => `src/lab/${f}`), 'src/assets.ts', ...readdirSync('migrations-lab').map(f => `migrations-lab/${f}`),
+    ...readdirSync('deploy').filter(f => f.startsWith('lab')).map(f => `deploy/${f}`), ...labTests().map(f => `test/${f}`), 'test/packages.mjs', 'wrangler.lab.jsonc']
   assert.ok(files.includes('lab/asset-gate.ts') && files.includes('deploy/lab-values.mjs') && files.includes('deploy/lab.production.template.jsonc'))
   for (const f of files) {
     const text = readFileSync(f, 'utf8')

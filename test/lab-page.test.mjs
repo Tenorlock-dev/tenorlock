@@ -1,15 +1,18 @@
 // The holder lab page (free simulator, comparison, timeline and export): the build keeps gated code out of the public bundle, the page loads
 // nothing from elsewhere, the draft copy keeps its rules, and the free simulator has no network code. Builds the
-// page into a temporary folder with lab/build.mjs (local Vite, no network).
+// page into a temporary folder with lab/build.mjs (local Vite, no network); with nothing installed, only the tests of
+// that build skip.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
+import { LAB_BUILD, without } from './packages.mjs'
 
 const out = mkdtempSync(join(tmpdir(), 'lab-build-'))
-const built = spawnSync(process.execPath, ['lab/build.mjs', out], {encoding: 'utf8', env: {...process.env, NO_COLOR: '1'}})
+const noBuild = without(LAB_BUILD)
+const built = noBuild ? null : spawnSync(process.execPath, ['lab/build.mjs', out], {encoding: 'utf8', env: {...process.env, NO_COLOR: '1'}})
 test.after(() => rmSync(out, {recursive: true, force: true}))
 const read = p => readFileSync(p, 'utf8')
 // Source without comments (// line comments, /* */ blocks and <!-- --> in templates).
@@ -22,7 +25,7 @@ const SRC = walk('lab/src')
 const publicFiles = () => [join(out, 'index.html'), ...readdirSync(join(out, 'assets')).map(f => join(out, 'assets', f))]
 const GATED_MARKERS = ['tenorlock-lab-gated', 'delta_available', 'left_after', 'scenario-lab.csv', 'Export CSV', 'Balance falls']
 
-test('LB1. the build puts the gated modules only under premium/, as lower-case single files, and none of their code in the public bundle', () => {
+test('LB1. the build puts the gated modules only under premium/, as lower-case single files, and none of their code in the public bundle', {skip: noBuild}, () => {
   assert.equal(built.status, 0, built.stderr)
   assert.deepEqual(readdirSync(join(out, 'premium')).sort(), ['compare.js', 'timeline.js'])
   const pub = publicFiles().map(read).join('\n')
@@ -36,7 +39,7 @@ test('LB1. the build puts the gated modules only under premium/, as lower-case s
   for (const p of [compare, timeline]) assert.doesNotMatch(p, /^import\s|from\s*["']/m, 'gated modules are self-contained')
 })
 
-test('LB2. the page has no inline script or style, no eval, no data: URL, and names no outside origin except the Turnstile widget', () => {
+test('LB2. the page has no inline script or style, no eval, no data: URL, and names no outside origin except the Turnstile widget', {skip: noBuild}, () => {
   const html = read(join(out, 'index.html'))
   assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i)
   assert.doesNotMatch(html, /<style|\sstyle=|\son[a-z]+=/i)
@@ -161,11 +164,10 @@ test('LB6. from app/, the lab imports only app/src/lib/scenarios.ts and app/src/
   assert.match(read('lab/src/Premium.vue'), /import\(\/\* @vite-ignore \*\/ COMPARE_URL\), import\(\/\* @vite-ignore \*\/ TIMELINE_URL\)/)
 })
 
-test('LB7. what the visitor can see or download names no asset or ticker: every amount message, both exports and the built bundles', async () => {
+test('LB7. what the visitor can see or download names no asset or ticker: every amount message and both exports', async () => {
   const { buildInput, labAmount, UNIT_LABEL } = await import('../lab/src/example.ts')
   const { AMOUNT_TEXT, EXPORT_NOTICE, SIMULATOR } = await import('../lab/src/copy.ts')
   const { labCsv, labJson } = await import('../lab/src/premium/timeline.ts')
-  const { HYPOTHETICAL_NOTICE } = await import('../app/src/lib/scenarios.ts')
   for (const [code, text] of Object.entries(AMOUNT_TEXT)) assert.doesNotMatch(text, FORBIDDEN, code)
   // Each engine refusal maps to the lab's own text.
   for (const [typed, code] of [['1.1234567', 'excess_precision'], ['-5', 'signed_amount'], ['1e5', 'exponent_not_allowed'],
@@ -197,6 +199,11 @@ test('LB7. what the visitor can see or download names no asset or ticker: every 
   assert.deepEqual(empty, {ok: false, field: 'reserve', message: SIMULATOR.noReserve})
   assert.equal(SIMULATOR.noReserve, 'Enter 0 if you keep no reserve.')
   assert.equal(buildInput({...form, reserve: '0'}, '2026-12-21T00:00:00Z').input.baseline.input.reserve, '0')
+  for (const f of SRC) assert.doesNotMatch(code(f), /(?<!\bT)\.notice\b|HYPOTHETICAL_NOTICE/, `${f} shows the engine notice`)
+})
+
+test('LB7 (built bundles). the built bundles name no asset or ticker', {skip: noBuild}, async () => {
+  const { HYPOTHETICAL_NOTICE } = await import('../app/src/lib/scenarios.ts')
   // The built bundles carry no asset table of the engine's: the lab build swaps in its own registry (units only).
   const bundles = [...readdirSync(join(out, 'assets')).filter(f => f.endsWith('.js')).map(f => join(out, 'assets', f)),
     join(out, 'premium/compare.js'), join(out, 'premium/timeline.js')]
@@ -210,7 +217,6 @@ test('LB7. what the visitor can see or download names no asset or ticker: every 
     // sit in a bundle but nowhere else.
     assert.doesNotMatch(text.split(HYPOTHETICAL_NOTICE).join(''), /of your records/, f)
   }
-  for (const f of SRC) assert.doesNotMatch(code(f), /(?<!\bT)\.notice\b|HYPOTHETICAL_NOTICE/, `${f} shows the engine notice`)
 })
 
 test('LB8. the comparison: every row carries the planned payment when there is one; without one, each row says whether the payments and reserve fit; no row repeats another', async () => {
@@ -241,19 +247,30 @@ test('LB8. the comparison: every row carries the planned payment when there is o
 })
 
 
-test('LB9. no real asset metadata in any built lab file: no symbol, asset id or contract address of the engine registry, in any letter case', async () => {
+// Fails on any built file that carries metadata of the engine's real registry.
+async function assertNoRealAsset(files) {
   const { ASSETS } = await import('../src/assets.ts')
   assert.equal(ASSETS.length, 2, 'the registry this test protects against')
   const markers = ['usdg', '0x7e955252e15c84f5768b83c41a71f9eba181802f', '7e955252e15c84f5768b83c41a71f9eba181802f', 'eip155', 'slip44', ':46630',
     ...ASSETS.flatMap(a => [a.assetId.toLowerCase(), ...(a.contract ? [a.contract.toLowerCase(), a.contract.slice(2).toLowerCase()] : [])])]
-  // The test's own fresh build, and the checked build in lab/dist when one exists (npm run build:lab).
-  const files = [...walk(out), ...(existsSync('lab/dist') ? walk('lab/dist') : [])]
-  assert.ok(files.some(f => f.endsWith('.js')) && files.some(f => f.includes('/premium/')), 'the build produced bundles')
   for (const f of files) {
     const lower = readFileSync(f).toString('latin1').toLowerCase()
     for (const m of markers) assert.ok(!lower.includes(m), `${f} carries ${m}`)
     for (const a of ASSETS) assert.doesNotMatch(lower, new RegExp(`\\b${a.symbol.toLowerCase()}\\b`), `${f} names ${a.symbol}`)
   }
+}
+
+test('LB9. no real asset metadata in any built lab file: no symbol, asset id or contract address of the engine registry, in any letter case', {skip: noBuild}, async () => {
+  // The test's own fresh build.
+  const files = walk(out)
+  assert.ok(files.some(f => f.endsWith('.js')) && files.some(f => f.includes('/premium/')), 'the build produced bundles')
+  await assertNoRealAsset(files)
+})
+
+test('LB9 (registry swap). the lab build swaps in its own registry and the engine keeps the real one; an existing lab/dist carries no real asset metadata', async () => {
+  const { ASSETS } = await import('../src/assets.ts')
+  // The checked build in lab/dist, when one exists (npm run build:lab): reading it needs no package.
+  await assertNoRealAsset(existsSync('lab/dist') ? walk('lab/dist') : [])
   // The swap is the lab build's, never the engine's: core still reads the real registry and the lab module mirrors its shape.
   const core = read('src/core.ts'), config = read('lab/vite.config.ts'), lab = await import('../lab/src/lab-assets.ts')
   assert.match(core, /^import \{ ASSETS, type Asset \} from '\.\/assets\.ts'$/m)
@@ -388,7 +405,7 @@ test('LB11. the build gate: a lab build whose output carries any real asset mark
   assert.match(read('lab/vite.config.ts'), /import \{ realAssetMarker \} from '\.\/asset-gate\.ts'/)
 })
 
-test('LB12. end to end: a real lab build whose public files carry a BigInt chain id fails, and its output folder keeps what it had', () => {
+test('LB12. end to end: a real lab build whose public files carry a BigInt chain id fails, and its output folder keeps what it had', {skip: noBuild}, () => {
   // A scratch copy of exactly what the build reads (lab without its output, the engine, the app helpers it imports),
   // with the dependencies linked, so a file can be planted without touching the repository.
   const root = mkdtempSync(join(tmpdir(), 'lab-e2e-'))

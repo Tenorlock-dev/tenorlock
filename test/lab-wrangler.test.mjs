@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
+import { curvesStandIn, without } from './packages.mjs'
 
 // JSONC: drops // and /* */ comments outside strings.
 function jsonc(text) {
@@ -81,7 +82,9 @@ test('LWR4. the scheduled cleanup: one hourly cron trigger in the local configur
   assert.deepEqual(CONFIG.triggers, {crons: ['5 * * * *']})
   const { createLabWorker } = await import('../src/lab/worker.ts')
   assert.equal(typeof createLabWorker({verifier: {recoverPersonalSigner: async () => null}}).scheduled, 'function')
-  // The production entry point the cron calls exports the same handler.
+  // The production entry point the cron calls exports the same handler. It loads the curve library, which only a
+  // signature check uses; with nothing installed, a stand-in that refuses every use lets it load.
+  curvesStandIn()
   const main = (await import('../src/lab/main.ts')).default
   assert.equal(typeof main.scheduled, 'function')
   assert.equal(typeof main.fetch, 'function')
@@ -286,10 +289,15 @@ test('LWR9. the value checker knows every ID and public host used by the other W
     assert.throws(() => checkLabValues('production', {...base, LAB_HOST: h}, {taken: ['example.test']}), /LAB_HOST/, h)
 })
 
-test('LWR10. the first-deploy path the lab relies on: required secrets refuse a first deploy without them, and deploy takes them from a piped JSON secrets file', () => {
+const VERIFIED_WRANGLER = '4.176.0', RECHECK = 'the documented order was verified against this Wrangler; re-check it after an upgrade'
+test('LWR10. the first-deploy path the lab relies on: the required secrets, and the Wrangler version it was verified against', () => {
   assert.deepEqual([...CONFIG.secrets.required].sort(), ['LAB_ADDRESS_KEY', 'LAB_PASS_KEYS', 'LAB_RPC_URL', 'TURNSTILE_SECRET'])
+  assert.equal(JSON.parse(readFileSync('package-lock.json', 'utf8')).packages['node_modules/wrangler'].version, VERIFIED_WRANGLER, RECHECK)
+})
+
+test('LWR10 (installed Wrangler). required secrets refuse a first deploy without them, and deploy takes them from a piped JSON secrets file', {skip: without('wrangler')}, () => {
   const version = JSON.parse(readFileSync('node_modules/wrangler/package.json', 'utf8')).version
-  assert.equal(version, '4.176.0', 'the documented order was verified against this Wrangler; re-check it after an upgrade')
+  assert.equal(version, VERIFIED_WRANGLER, RECHECK)
   const cli = readFileSync('node_modules/wrangler/wrangler-dist/cli.js', 'utf8')
   // A first deploy with secrets.required and the secrets missing is refused; secrets from --secrets-file count as present.
   assert.match(cli, /const inheritedSecrets = config\.secrets\.required\.filter\(\(secretName\) => !\(secretName in bindings\)\);/)
