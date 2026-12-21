@@ -114,10 +114,10 @@ onMounted(load)
         </div>
         <form v-if="editing === a.id" class="mt-4 grid gap-4 sm:grid-cols-2" @submit.prevent="saveGrants">
           <fieldset><legend class="label mb-1">Wallets it may read</legend>
-            <label v-for="w in activeWallets()" :key="w.id" class="block text-sm"><input v-model="wallets" type="checkbox" :value="w.id"> {{ w.label }}</label>
+            <label v-for="w in activeWallets()" :key="w.id" class="choice text-sm"><input v-model="wallets" type="checkbox" :value="w.id"> {{ w.label }}</label>
           </fieldset>
           <fieldset><legend class="label mb-1">Tools it may use (all read-only)</legend>
-            <label v-for="t in TOOLS" :key="t.id" class="block text-sm"><input v-model="tools" type="checkbox" :value="t.id"> {{ t.label }}</label>
+            <label v-for="t in TOOLS" :key="t.id" class="choice text-sm"><input v-model="tools" type="checkbox" :value="t.id"> {{ t.label }}</label>
           </fieldset>
           <div class="flex gap-2 sm:col-span-2"><button class="btn btn-primary" :disabled="state.busy">Save grants</button><button type="button" class="btn" @click="editing = null">Close</button></div>
         </form>

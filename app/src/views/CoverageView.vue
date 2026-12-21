@@ -22,11 +22,11 @@ onMounted(async () => { const r = await run(() => shared<Record<string, any>>('/
         <p class="text-sm">Open previews: {{ report.pending_previews }}. Unresolved conflicts: {{ report.pending_conflicts }}. Register last reviewed: {{ formatInstant(report.register_reviewed_at, 'never') }}.</p>
         <p class="text-sm">Not deducted: {{ Object.entries(report.excluded_by_reason).map(([k, n]) => `${n} ${codeText('excluded', k)}`).join(', ') || 'none' }}.</p>
       </div>
-      <div class="scroll card" tabindex="0" role="region" aria-label="Coverage by wallet and asset table"><table class="table">
+      <div class="scroll card card-compact" tabindex="0" role="region" aria-label="Coverage by wallet and asset table"><table class="table table-compact">
         <caption class="text-left font-semibold">Balance freshness</caption>
         <thead><tr><th scope="col">Wallet</th><th scope="col">Asset</th><th scope="col">Status</th><th scope="col">Freshness</th><th scope="col">Age</th></tr></thead>
         <tbody><tr v-for="f in report.freshness" :key="f.wallet_id + f.asset_id">
-          <td>{{ walletLabel(f.wallet_id) }}</td><td>{{ f.asset_id.endsWith('slip44:60') ? 'ETH' : 'USDG' }}</td><td>{{ observationText(f.status) }}</td><td><span class="pill">{{ codeText('freshness', f.freshness) }}</span></td>
+          <td>{{ walletLabel(f.wallet_id) }}</td><td>{{ f.asset_id.endsWith('slip44:60') ? 'ETH' : 'USDG' }}</td><td><span class="pill pill-wrap">{{ observationText(f.status) }}</span></td><td><span class="pill">{{ codeText('freshness', f.freshness) }}</span></td>
           <td>{{ durationText(f.observation_age_seconds) }}</td></tr></tbody>
       </table></div>
     </div>

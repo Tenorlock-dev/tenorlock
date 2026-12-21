@@ -214,7 +214,7 @@ test('K4 the dashboard is wired: uncertain changes in forms, the deletion check,
   assert.equal(store.match(/endSession\('deleted'/g)?.length, 1, 'only a confirmed deletion answer ends the session as deleted')
   assert.match(store, /else \{ state\.deletionUncertain = true; state\.error = DELETION_UNCERTAIN \}/)
   assert.doesNotMatch(store, /setTimeout|setInterval/, 'nothing is retried or polled')
-  assert.match(app, /v-if="state\.uncertain && screen === 'dashboard'"[^>]*@click="recheckRecords">Check the records/)
+  assert.match(app, /<div v-if="state\.uncertain && screen === 'dashboard'"[^>]*>\s*<p>\{\{ state\.uncertainText \}\}<\/p>\s*<button class="btn mt-2" :disabled="state\.busy" @click="recheckRecords">Check the records<\/button>\s*<\/div>/)
   assert.match(app, /state\.deletionUncertain && screen !== 'deleted'/)
   assert.match(ws, /:disabled="state\.busy \|\| state\.deletionUncertain">Delete workspace/, 'no second deletion until it is checked')
   assert.match(ws, /@click="checkDeletion">Check whether it was deleted/)

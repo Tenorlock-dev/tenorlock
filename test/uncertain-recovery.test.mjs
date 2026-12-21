@@ -132,8 +132,7 @@ test('U7. when the session ends while a change is unresolved, the ended page kee
 
 test('U8. the dashboard shows the unresolved warning and its check on every page, and only the re-check clears it', () => {
   const app = src('App.vue'), store = src('store.ts')
-  assert.match(app, /<p v-if="state\.uncertain && screen === 'dashboard'"[^>]*>\{\{ state\.uncertainText \}\}<\/p>/)
-  assert.match(app, /<button v-if="state\.uncertain && screen === 'dashboard'"[^>]*@click="recheckRecords">Check the records/)
+  assert.match(app, /<div v-if="state\.uncertain && screen === 'dashboard'"[^>]*>\s*<p>\{\{ state\.uncertainText \}\}<\/p>\s*<button class="btn mt-2" :disabled="state\.busy" @click="recheckRecords">Check the records<\/button>\s*<\/div>/, 'the warning and its check, together')
   assert.equal(store.match(/uncertain: false/g)?.length, 3, 'cleared only at start, by a successful re-check and when the session ends')
   assert.doesNotMatch(store, /setTimeout|setInterval/, 'nothing is retried')
 })

@@ -58,6 +58,8 @@
   /* The section links: 36 px targets, 44 px on touch screens (below). The height lives here, not in a utility on the
      link, because a utility would win over the touch rule. */
   .nav-link { @apply inline-block min-h-9; }
+  /* A checkbox or radio button with its text: the whole label toggles the control. 44 px tall on touch screens (below). */
+  .choice { @apply flex w-fit items-center gap-2; }
   .card { @apply rounded-xl border border-rule bg-surface p-4; }
   .scroll { @apply overflow-x-auto; }
   .table { @apply w-full border-collapse text-left text-sm; }
@@ -68,6 +70,16 @@
   .amount { @apply whitespace-nowrap tabular-nums; }
   /* Status values (Open, Settled, current, stale...): mono pills on a strong rule. */
   .pill { @apply inline-block whitespace-nowrap rounded-[7px] border border-rule-strong px-1.5 font-mono text-xs; }
+  /* A pill holding a sentence (a reading's status): it wraps inside its outline instead of widening the table. */
+  .pill-wrap { @apply max-w-full whitespace-normal leading-snug; }
+  /* A table whose cells hold sentences (Coverage's freshness table): on a phone it is set closer, so it fits its card
+     without scrolling. Text at the 13 px pill size, narrower gaps and pill insets, and a narrower card inset. Wider
+     screens are unchanged. */
+  .table-compact { @apply max-sm:text-xs; }
+  .table-compact th, .table-compact td { @apply max-sm:pr-2; }
+  .table-compact th:last-child, .table-compact td:last-child { @apply max-sm:pr-0; }
+  .table-compact .pill { @apply max-sm:px-1; }
+  .card.card-compact { @apply max-sm:px-2; }
   /* The breakdown bar on Explain (lib/bar.ts): owed, reserve and free, as on the website's Home, in quiet tones. The
      proposal sits inside free; what exceeds the balance is hatched past the end of the track. Illustration only. */
   .bar-owed { background: var(--tl-ink); }
@@ -76,6 +88,6 @@
   .bar-free { background: var(--tl-fits-bg); }
   .bar-over { background: repeating-linear-gradient(-45deg, var(--tl-short-ink) 0 5px, transparent 5px 9px); }
   @media (pointer: coarse) {
-    .btn, .field, .nav-link { @apply min-h-11; }
+    .btn, .field, .nav-link, .choice { @apply min-h-11; }
   }
 }

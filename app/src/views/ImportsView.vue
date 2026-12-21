@@ -156,8 +156,8 @@ onMounted(loadHistory)
     </details>
     <form class="card mb-6 space-y-4" novalidate @submit.prevent="makePreview">
       <fieldset class="flex gap-4"><legend class="label mb-1">File format</legend>
-        <label class="text-sm"><input v-model="format" type="radio" value="json"> JSON import document</label>
-        <label class="text-sm"><input v-model="format" type="radio" value="csv"> CSV</label>
+        <label class="choice text-sm"><input v-model="format" type="radio" value="json"> JSON import document</label>
+        <label class="choice text-sm"><input v-model="format" type="radio" value="csv"> CSV</label>
       </fieldset>
       <div v-if="format === 'csv'"><label class="label" for="imp-ns">Source namespace</label>
         <input id="imp-ns" v-model="namespace" class="field max-w-xs" required placeholder="acme-ap"

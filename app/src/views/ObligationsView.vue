@@ -99,7 +99,7 @@ onMounted(load)
             <tr v-for="r in g.rows" :key="r.id">
               <td>{{ r.label }}<span class="block text-xs text-muted">{{ codeText('category', r.category) }}, {{ codeText('funding', r.funding).toLowerCase() }}{{ r.counterparty ? ', to ' + r.counterparty : '' }}</span></td>
               <td>{{ walletLabel(r.wallet_id) }}</td>
-              <td><span class="pill">{{ codeText('status', r.status) }}</span><span v-if="overdue.has(r.id)" class="ml-1 whitespace-nowrap rounded bg-unknown-bg px-1.5 text-xs font-semibold text-unknown-ink">Past due</span></td>
+              <td><span class="whitespace-nowrap"><span class="pill">{{ codeText('status', r.status) }}</span><span v-if="overdue.has(r.id)" class="ml-1 whitespace-nowrap rounded bg-unknown-bg px-1.5 text-xs font-semibold text-unknown-ink">Past due</span></span></td>
               <td>{{ formatDue(r.due_at) }}</td>
               <td class="amount text-right">{{ show(r.outstanding, r.asset_id) }}</td>
               <td>{{ sourceText(r.source_ns, r.source_id) }}</td>

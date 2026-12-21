@@ -82,9 +82,11 @@ window.addEventListener('focus', recheck)
       <span v-if="state.status" :class="{success: 'text-fits-ink', info: 'text-ink', warning: 'font-medium text-unknown-ink'}[state.statusTone]">{{ state.status }}</span>
     </div>
     <div v-if="(state.error || state.uncertain && screen === 'dashboard') && screen !== 'signed_out'" role="alert" class="mb-4 space-y-2 text-sm">
-      <p v-if="state.uncertain && screen === 'dashboard'" class="rounded-md border border-unknown-line bg-unknown-bg p-3 text-unknown-ink">{{ state.uncertainText }}</p>
+      <div v-if="state.uncertain && screen === 'dashboard'" data-uncertain-panel class="rounded-md border border-unknown-line bg-unknown-bg p-3 text-unknown-ink">
+        <p>{{ state.uncertainText }}</p>
+        <button class="btn mt-2" :disabled="state.busy" @click="recheckRecords">Check the records</button>
+      </div>
       <p v-if="state.error" class="rounded-md border p-3" :class="deletionNotice ? 'border-unknown-line bg-unknown-bg text-unknown-ink' : 'border-danger bg-danger-bg text-danger'">{{ state.error }}</p>
-      <button v-if="state.uncertain && screen === 'dashboard'" class="btn mt-2" :disabled="state.busy" @click="recheckRecords">Check the records</button>
     </div>
     <p v-if="screen === 'checking'">Checking your sign-in.</p>
     <section v-else-if="ended" aria-labelledby="ended-h" class="card max-w-2xl space-y-3">

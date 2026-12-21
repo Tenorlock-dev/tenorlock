@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api, run, state, loadMe, deleteWorkspace, checkDeletion } from '../store.ts'
 import { formatInstant } from '../lib/display.ts'
 
 const confirmId = ref('')
+// The delete button is filled only once the typed ID matches (the same test remove() applies); until then it is an
+// outline, because the form on its own is not the confirmation.
+const confirmed = computed(() => !!state.me && confirmId.value.trim() === state.me.workspace.id)
 onMounted(loadMe)
 async function reviewed() { if (await run(() => api.put('/api/v1/workspace/reviewed', {}), 'Register marked as reviewed now.')) await loadMe() }
 async function exportAll() {
@@ -48,7 +51,7 @@ async function remove() {
       <label class="label" for="ws-confirm">Type the workspace ID to confirm</label>
       <input id="ws-confirm" v-model="confirmId" class="field mono max-w-md" autocomplete="off" spellcheck="false">
       <div class="flex flex-wrap gap-2">
-        <button class="btn btn-danger btn-danger-confirm" :disabled="state.busy || state.deletionUncertain">Delete workspace</button>
+        <button class="btn btn-danger" :class="{'btn-danger-confirm': confirmed || state.deletionUncertain}" :disabled="state.busy || state.deletionUncertain">Delete workspace</button>
         <button v-if="state.deletionUncertain" type="button" class="btn btn-primary" :disabled="state.busy" @click="checkDeletion">Check whether it was deleted</button>
       </div>
     </form>
