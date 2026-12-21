@@ -58,7 +58,7 @@ window.addEventListener('focus', recheck)
   <a href="#main" @click.prevent="skipToMain" class="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:bg-surface focus:p-2">Skip to content</a>
   <header class="border-b border-rule bg-surface">
     <div class="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-      <p class="text-lg font-bold tracking-wide">TENORLOCK</p>
+      <p class="flex items-center gap-2 text-lg font-bold tracking-[.14em]"><span class="mark block size-7 shrink-0 [&>svg]:size-full" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" rx="24" fill="#05353B"/><path d="M34.5 37.5V30a13.5 13.5 0 0 1 27 0v7.5" stroke="#9CC1C3" stroke-width="4.8" fill="none" stroke-linecap="round"/><path d="M24 39h48M48 39v22.5" stroke="#D6F05A" stroke-width="7.8" fill="none" stroke-linecap="round"/><circle cx="48" cy="73.5" r="5.7" fill="#fff"/></svg></span>TENORLOCK</p>
       <p v-if="screen === 'dashboard'" class="text-sm text-muted">
         {{ state.me!.operator.email }} · <a class="underline" href="/cdn-cgi/access/logout">Sign out</a>
       </p>

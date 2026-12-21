@@ -21,7 +21,9 @@ test('AP1. no Tailwind default palette class in the dashboard sources', () => {
   for (const file of SOURCES) assert.deepEqual(read(file).match(DEFAULT_CLASS) ?? [], [], file)
   // Nor a colour or opacity fade written by hand: disabled and busy controls keep readable text.
   for (const file of SOURCES.filter(f => f.endsWith('.vue') || f.endsWith('.html'))) {
-    assert.doesNotMatch(read(file), /#[0-9a-fA-F]{3,8}\b|rgba?\(|\bopacity-\d/, file)
+    // The inline brand mark is a fixed asset with its own colours (test/app-mark.test.mjs); the theme colour is a token.
+    const text = read(file).replace(/<span class="mark [^"]*" aria-hidden="true"><svg [^]*?<\/svg>/, '').replace(/<meta name="theme-color" content="#[0-9a-f]{6}">/, '')
+    assert.doesNotMatch(text, /#[0-9a-fA-F]{3,8}\b|rgba?\(|\bopacity-\d/, file)
   }
 })
 
