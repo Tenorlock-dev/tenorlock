@@ -60,6 +60,14 @@ export async function run<T>(fn: () => Promise<T>, done?: string, hint?: string)
   } finally { state.busy = false }
 }
 
+// A new page starts without the last page's messages: a confirmation or an error from one page must not be read as
+// the outcome of something on the next. A change of unknown outcome, or an unconfirmed deletion, stays reported until
+// it is checked, because leaving the page settles nothing.
+export function leavePage() {
+  state.status = ''
+  if (!state.uncertain && !state.deletionUncertain) state.error = ''
+}
+
 // Sets the status line with its tone. A warning or information line is not a confirmation.
 export function say(text: string, tone: 'success' | 'info' | 'warning') { state.status = text; state.statusTone = tone }
 

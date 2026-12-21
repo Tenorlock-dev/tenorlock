@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { checkSession, loadMe, loadWallets, recheck as recheckRecords, state } from './store.ts'
+import { checkSession, leavePage, loadMe, loadWallets, recheck as recheckRecords, state } from './store.ts'
 import { DELETION_UNCONFIRMED_TEXT, ENDED_TEXT, INTERRUPTED_CHANGED_TEXT, INTERRUPTED_TEXT, UNAVAILABLE_TEXT, screenFor, shouldRecheck } from './lib/session.ts'
 import ExplainView from './views/ExplainView.vue'
 import WalletsView from './views/WalletsView.vue'
@@ -29,7 +29,7 @@ const fromHash = () => views.find(v => '#' + v.id === location.hash)?.id ?? 'exp
 const current = ref(fromHash())
 // The hash is the router, so the skip link moves focus without changing it (a #main hash would switch tabs).
 function skipToMain() { document.getElementById('main')?.focus() }
-window.addEventListener('hashchange', () => { current.value = fromHash() })
+window.addEventListener('hashchange', () => { leavePage(); current.value = fromHash() })
 const view = computed(() => views.find(v => v.id === current.value)!)
 const loaded = ref(false)
 // What the page shows: the dashboard, or one dedicated state (checking, could not load, signed out, workspace
