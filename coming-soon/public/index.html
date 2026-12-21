@@ -4,65 +4,87 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>TENORLOCK · Coming soon</title>
-<meta name="description" content="A wallet balance only tells half the story. TENORLOCK is building the commitment layer for the agent economy.">
+<meta name="description" content="A wallet knows what your agent holds. It doesn't know what your agent owes. TENORLOCK is building the commitment layer for the agent economy.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="TENORLOCK">
+<meta property="og:url" content="https://tenorlock.com/">
+<meta property="og:title" content="TENORLOCK: Your agent looks rich. It isn't.">
+<meta property="og:description" content="A wallet knows what your agent holds. It doesn't know what your agent owes. TENORLOCK is building the commitment layer for the agent economy.">
+<meta property="og:image" content="https://tenorlock.com/og.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="TENORLOCK. Your agent looks rich. It isn't. A demo wallet shows a $1,000 balance with only $150 available to commit.">
+<meta name="twitter:card" content="summary_large_image">
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#03262a">
+<meta name="theme-color" content="#c6f36b">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/assets/site.css">
 <script src="/assets/demo.js" defer></script>
+<script src="/assets/motion.js" defer></script>
 </head>
 <body>
-<header>
+<header class="site-header">
+<div class="w">
 <span class="brand"><svg viewBox="0 0 96 96" aria-hidden="true"><rect width="96" height="96" rx="24" fill="#05353B"/><path d="M34.5 37.5V30a13.5 13.5 0 0 1 27 0v7.5" stroke="#9CC1C3" stroke-width="4.8" fill="none" stroke-linecap="round"/><path d="M24 39h48M48 39v22.5" stroke="#D6F05A" stroke-width="7.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/><circle cx="48" cy="73.5" r="5.7" fill="#FFFFFF"/></svg>TENORLOCK</span>
-<span class="status"><i aria-hidden="true"></i>In development<span> · prototype</span></span>
+<span class="status"><i aria-hidden="true"></i>Coming soon</span>
+</div>
 </header>
 
 <main>
 <section class="hero">
-<svg class="mark" viewBox="0 0 96 96" role="img" aria-label="TENORLOCK mark: a T built from a lock">
-<rect width="96" height="96" rx="24" fill="#05353B" stroke="rgb(156 193 195 / 0.25)"/>
-<path class="shackle" d="M34.5 37.5V30a13.5 13.5 0 0 1 27 0v7.5" stroke="#9CC1C3" stroke-width="4.8" fill="none" stroke-linecap="round"/>
-<path d="M24 39h48M48 39v22.5" stroke="#D6F05A" stroke-width="7.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-<circle class="keyhole" cx="48" cy="73.5" r="5.7" fill="#FFFFFF"/>
-</svg>
-
-<p class="eyebrow">Coming soon</p>
-<h1>TENORLOCK</h1>
-<p class="lead">A wallet balance only tells half the story.</p>
-<p class="tagline">The commitment layer for the agent economy</p>
-<p class="sub">AI agents already spend money for the people who run them: they buy compute, hire other agents and agree to pay later. TENORLOCK is building a way for agents, and their operators, to see what they can still afford.</p>
-<a class="button" href="#example">Try the example</a>
+<div class="w hero-grid">
+<div>
+<p class="label tagline">The commitment layer for the agent economy</p>
+<h1><span>Your agent</span> <span>looks rich.</span> <span class="twist">It isn't.</span></h1>
+<p class="lede"><span>A wallet knows what your agent holds.</span> <span>It doesn't know what your agent owes.</span></p>
+<a class="pill pill-dark" href="#example">Try the example</a>
+</div>
+<figure class="wallet">
+<figcaption class="label stamp">Demo</figcaption>
+<dl>
+<dt class="label">Wallet balance</dt>
+<dd class="big"><s>$1,000</s></dd>
+</dl>
+<div class="wbar" aria-hidden="true"><span class="seg seg-owed">$700 committed</span><span class="seg seg-reserve"></span><span class="seg seg-free"></span></div>
+<ul class="legend">
+<li class="k-owed">Committed $700</li>
+<li class="k-reserve">Reserve $150</li>
+<li class="k-free">Available $150</li>
+</ul>
+<dl class="left">
+<dt class="label">Available to commit</dt>
+<dd class="big"><mark>$150</mark></dd>
+</dl>
+</figure>
+</div>
 </section>
 
-<section class="section" id="example" aria-labelledby="example-title">
-<p class="kicker">Illustrative example</p>
-<h2 id="example-title">Your agent has $1,000. Can it spend $200?</h2>
-<p class="intro">The balance says yes. Here is what the balance does not show.</p>
-
+<section class="band example-band" id="example" aria-labelledby="example-title">
+<div class="w">
+<p class="kicker">The $200 question</p>
+<h2 id="example-title"><span>$1,000 in the wallet.</span> <span>Can it afford $200?</span></h2>
 <div class="example">
-<div class="panel">
-<table class="ledger">
-<caption>One fictional agent wallet</caption>
+<div class="card card-ink">
+<table class="ledger" aria-label="Demo wallet">
 <tbody>
-<tr class="balance"><th scope="row">Wallet balance</th><td>$1,000.00</td></tr>
-<tr><th scope="row"><span class="sw owes" aria-hidden="true"></span>Unpaid invoices</th><td>−$250.00</td></tr>
-<tr><th scope="row"><span class="sw promised" aria-hidden="true"></span>Reserved compute</th><td>−$300.00</td></tr>
-<tr><th scope="row"><span class="sw promised" aria-hidden="true"></span>Work hired from other agents</th><td>−$150.00</td></tr>
-<tr><th scope="row"><span class="sw reserve" aria-hidden="true"></span>Safety reserve</th><td>−$150.00</td></tr>
-<tr class="available"><th scope="row"><span class="sw available" aria-hidden="true"></span>Available to commit</th><td>$150.00</td></tr>
+<tr class="balance"><th scope="row">Wallet balance</th><td>$1,000</td></tr>
+<tr><th scope="row"><span class="sw owes" aria-hidden="true"></span>API bills</th><td>−$250</td></tr>
+<tr><th scope="row"><span class="sw promised" aria-hidden="true"></span>Reserved compute</th><td>−$300</td></tr>
+<tr><th scope="row"><span class="sw promised" aria-hidden="true"></span>Agent fees</th><td>−$150</td></tr>
+<tr><th scope="row"><span class="sw reserve" aria-hidden="true"></span>Safety reserve</th><td>−$150</td></tr>
+<tr class="available"><th scope="row"><span class="sw available" aria-hidden="true"></span>Available</th><td>$150</td></tr>
 </tbody>
 </table>
 </div>
 
-<div class="panel" id="check" data-balance="$1,000.00" data-available="$150.00" data-deductions="250.00 300.00 150.00 150.00">
-<p class="kicker">Where the $1,000 goes</p>
-<div class="bar" role="img" aria-label="Of $1,000: $250 owed now, $450 promised for later, $150 safety reserve, $150 available to commit">
+<div class="card" id="check" data-balance="$1,000.00" data-available="$150.00" data-deductions="250.00 300.00 150.00 150.00">
+<div class="bar" role="img" aria-label="Of $1,000: $250 owed now, $450 committed for later, $150 safety reserve, $150 available">
 <span class="owes"></span><span class="promised"></span><span class="reserve"></span><span class="available"></span>
 </div>
-<div class="bar-label" aria-hidden="true"><span>Owed $250 · Promised $450 · Reserve $150</span><span>Free $150</span></div>
 
 <div class="controls" data-controls hidden>
-<label for="amount">Try another amount</label>
+<label for="amount">Try an amount</label>
 <div class="field"><span aria-hidden="true">$</span><input id="amount" inputmode="decimal" autocomplete="off" spellcheck="false" maxlength="16" value="200" aria-describedby="example-note"></div>
 <div class="presets" role="group" aria-label="Example amounts">
 <button type="button" data-amount="50">$50</button>
@@ -74,50 +96,86 @@
 </div>
 
 <div class="result" data-result data-state="short" aria-live="polite">
-<p class="proposed" data-proposed>Proposed expense: $200.00</p>
-<p class="verdict" data-verdict><b>Short by $50.00.</b> The balance says yes. The commitments say no.</p>
+<p class="proposed" data-proposed>Proposed: $200</p>
+<p class="verdict" data-verdict><b>$50 short.</b> The balance says yes. The commitments say no.</p>
 </div>
-<p class="note" id="example-note">Illustrative example with synthetic figures. Nothing here reads, holds or moves real funds.</p>
+<p class="note" id="example-note">Simulated figures. No real funds involved.</p>
+</div>
 </div>
 </div>
 </section>
 
-<section class="section" aria-labelledby="why-title">
+<section class="band" aria-labelledby="why-title">
+<div class="w">
 <p class="kicker">Why it matters</p>
-<h2 id="why-title">Agents already act with money for the people who run them.</h2>
-<ul class="uses">
-<li><span>01</span>They buy compute.</li>
-<li><span>02</span>They pay for APIs.</li>
-<li><span>03</span>They hire other agents.</li>
-<li><span>04</span>They agree to pay later.</li>
+<h2 id="why-title">Agents make promises, too.</h2>
+<ul class="pics">
+<li><svg class="pic" viewBox="0 0 96 72" aria-hidden="true" focusable="false" fill="none" stroke="#0c2b28" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M36 4v8M48 4v8M60 4v8M36 60v8M48 60v8M60 60v8M16 24h8M16 36h8M16 48h8M72 24h8M72 36h8M72 48h8"/><rect x="24" y="12" width="48" height="48" rx="7" fill="#dcd5ff"/><rect x="36" y="24" width="24" height="24" rx="4" fill="#c6f36b"/><path d="M42 36h12M48 30v12"/></svg>Book compute.</li>
+<li><svg class="pic" viewBox="0 0 96 72" aria-hidden="true" focusable="false" fill="none" stroke="#0c2b28" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="6" width="80" height="60" rx="9" fill="#0c2b28"/><path d="M8 20h80" stroke="#ffffff"/><circle cx="18" cy="13" r="2.5" fill="#ff6a4d" stroke="none"/><circle cx="27" cy="13" r="2.5" fill="#c6f36b" stroke="none"/><circle cx="36" cy="13" r="2.5" fill="#ffffff" stroke="none"/><path d="M22 32l9 7-9 7M38 50h16" stroke="#c6f36b"/></svg>Use APIs.</li>
+<li><svg class="pic" viewBox="0 0 96 72" aria-hidden="true" focusable="false" fill="none" stroke="#0c2b28" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M22 18v-8M74 18v-8"/><circle cx="22" cy="8" r="3" fill="#ff6a4d"/><circle cx="74" cy="8" r="3" fill="#ff6a4d"/><rect x="6" y="18" width="32" height="28" rx="7" fill="#ffdcd2"/><rect x="58" y="18" width="32" height="28" rx="7" fill="#c6f36b"/><circle cx="16" cy="30" r="2.5" fill="#0c2b28"/><circle cx="28" cy="30" r="2.5" fill="#0c2b28"/><circle cx="68" cy="30" r="2.5" fill="#0c2b28"/><circle cx="80" cy="30" r="2.5" fill="#0c2b28"/><path d="M16 38h12M68 38h12M42 56h12M48 50l6 6-6 6M12 46v10h30M84 46v10h-30"/></svg>Hire agents.</li>
+<li><svg class="pic" viewBox="0 0 96 72" aria-hidden="true" focusable="false" fill="none" stroke="#0c2b28" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="12" width="54" height="50" rx="7" fill="#ffffff"/><path d="M8 26h54" /><path d="M8 19a7 7 0 0 1 7-7h40a7 7 0 0 1 7 7v7H8z" fill="#ff6a4d"/><path d="M20 6v10M50 6v10"/><path d="M18 36h6M30 36h6M42 36h6M18 46h6M30 46h6"/><path d="M54 30h30v34l-5-3-5 3-5-3-5 3-5-3-5 3z" fill="#ffdcd2"/><path d="M61 40h16M61 48h16M61 56h9"/></svg>Pay later.</li>
 </ul>
-<p class="punch"><b>Every commitment changes what an agent can afford next.</b> TENORLOCK is building the commitment layer behind those decisions.</p>
-</section>
-
-<section class="section" aria-labelledby="agents-title">
-<p class="kicker">Agent interface</p>
-<h2 id="agents-title">Built for agents. Visible to operators.</h2>
-<div class="chat">
-<p class="msg agent"><span class="who">Agent</span>Can I hire another research agent for $200?</p>
-<p class="msg reply"><span class="who">TENORLOCK</span>Your wallet holds $1,000.00. Unpaid invoices, existing commitments and the safety reserve already take $850.00, so $150.00 is free. Hiring for $200.00 would leave you $50.00 short.</p>
+<p class="punch big"><span>The money hasn't moved.</span> <span class="hot">The commitment already exists.</span></p>
 </div>
-<p class="note">Illustrative exchange with synthetic figures. TENORLOCK does not answer agents yet.</p>
-<ul class="chips" aria-label="Development status">
-<li>Commitment lab <b>· Prototype</b></li>
-<li>REST API <b>· Prototype</b></li>
-<li class="planned">MCP tools <b>· Planned</b></li>
-</ul>
 </section>
 
-<section class="section chain">
-<p><b>Built for Robinhood Chain.</b> The design is read-only: TENORLOCK will not sign transactions, hold funds or move money. Today it runs on synthetic data only.</p>
+<section class="band build-band" aria-labelledby="build-title">
+<div class="w">
+<p class="kicker">Introducing TENORLOCK</p>
+<h2 id="build-title">A memory for financial commitments.</h2>
+<p class="intro">TENORLOCK will combine wallet balances with commitments recorded by operators.</p>
+<ul class="tiles qs">
+<li><span>01 · Hold</span>What's in the wallet?</li>
+<li><span>02 · Owe</span>What's due?</li>
+<li><span>03 · Promise</span>What's committed for later?</li>
+<li><span>04 · Afford</span>What's still available?</li>
+</ul>
+<p class="note">Answers depend on the commitments recorded.</p>
+</div>
+</section>
+
+<section class="band agents-band" aria-labelledby="agents-title">
+<div class="w agents-grid">
+<div>
+<h2 id="agents-title"><span>Built for agents.</span> <span>Visible to operators.</span></h2>
+<p class="note">Simulated conversation. TENORLOCK does not answer agents publicly yet.</p>
+</div>
+<div class="chat">
+<p class="msg agent"><span class="who">Agent</span>Can I hire another agent for $200?</p>
+<p class="msg reply"><span class="who">TENORLOCK</span>You're $50 short. Only $150 is available.</p>
+<p class="msg agent"><span class="who">Agent</span>How about $100?</p>
+<p class="msg reply"><span class="who">TENORLOCK</span>That fits. You'll have $50 left.</p>
+</div>
+</div>
+</section>
+
+<section class="band chain" aria-labelledby="chain-title">
+<div class="w">
+<h2 id="chain-title">Built for Robinhood Chain.</h2>
+<p class="chain-line">On-chain balances. Off-chain commitments.</p>
+<ul class="badges">
+<li><b>Read-only</b>No signing.</li>
+<li><b>Non-custodial</b>Your funds stay yours.</li>
+<li><b>Advisory</b>Operators decide.</li>
+</ul>
+<p class="note">This preview uses synthetic data only.</p>
+</div>
+</section>
+
+<section class="band closing" aria-labelledby="closing-title">
+<div class="w">
+<p class="kicker">Coming soon</p>
+<h2 id="closing-title">Every agent will need to know what it owes.</h2>
+<p class="sign">A wallet balance only tells half the story.</p>
+</div>
 </section>
 </main>
 
-<footer>
-<span>© 2026 TENORLOCK</span>
-<p>TENORLOCK has no token and no token sale. Any token using the TENORLOCK name is not ours.</p>
+<footer class="site-footer">
+<div class="w">
+<p>© 2026 TENORLOCK</p>
 <p class="disclaimer">TENORLOCK is independent and not affiliated with or endorsed by Robinhood.</p>
+</div>
 </footer>
 </body>
 </html>

@@ -23,7 +23,9 @@
     var neg = v < 0n
     var a = neg ? -v : v
     var whole = (a / 100n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')
-    return (neg ? '−' : '') + '$' + whole + '.' + (a % 100n).toString().padStart(2, '0')
+    // Whole dollars show no cents ($50); anything else shows both places ($0.01).
+    var c = a % 100n
+    return (neg ? '−' : '') + '$' + whole + (c === 0n ? '' : '.' + c.toString().padStart(2, '0'))
   }
 
   // Accepts 200, 200.5, 200.50, $1,000 or 1000.00. At most two decimal places.
@@ -55,18 +57,20 @@
     }
     var v = parse(raw)
     if (v === null) {
-      proposed.textContent = 'Proposed expense: not a valid amount'
+      proposed.textContent = 'Proposed: not a valid amount'
       return say('invalid', 'Check the amount.', 'Use dollars with up to two decimal places, like 200 or 49.99.')
     }
     if (v === 0n) {
-      proposed.textContent = 'Proposed expense: $0.00'
+      proposed.textContent = 'Proposed: $0'
       return say('invalid', 'Enter an amount above zero.', '')
     }
-    proposed.textContent = 'Proposed expense: ' + money(v)
+    proposed.textContent = 'Proposed: ' + money(v)
     var left = available - v
-    if (left > 0n) return say('fits', 'Fits.', money(left) + ' left to commit after this.')
-    if (left === 0n) return say('exact', 'Fits exactly.', 'Nothing left to commit after this.')
-    return say('short', 'Short by ' + money(-left) + '.', 'The balance says yes. The commitments say no.')
+    if (left > 0n) return say('fits', 'Fits.', money(left) + ' left to commit.')
+    if (left === 0n) return say('exact', 'Fits exactly.', 'Nothing left to commit.')
+    // Above the balance itself the balance says no too, so "the balance says yes" would be wrong.
+    if (v > balance) return say('over', money(-left) + ' short.', 'That is more than the whole balance.')
+    return say('short', money(-left) + ' short.', 'The balance says yes. The commitments say no.')
   }
 
   input.addEventListener('input', render)
