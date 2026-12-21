@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { buildMessage } from '../src/siwe.ts'
 import { labConfig, STATEMENT } from '../src/lab/config.ts'
 import { turnstileOk } from '../src/lab/turnstile.ts'
-import { KEYS, world, settings, mainnetSettings, THRESHOLD, T0, HOST, ORIGIN, fakeTurnstile } from './lab-fixtures.mjs'
+import { KEYS, world, settings, mainnetSettings, THRESHOLD, T0, HOST, ORIGIN, fakeTurnstile, cookieOf } from './lab-fixtures.mjs'
 
 const nonceOf = message => /\nNonce: ([A-Za-z0-9]+)\n/.exec(message)[1]
 
@@ -120,4 +120,113 @@ test('LC6. retention: per-day pass counts (keyed address references) are deleted
   w.turnstile.reply = {success: false}
   assert.equal((await w.challenge(KEYS[0])).response.status, 403)
   assert.deepEqual(days(), ['2026-12-20', '2026-12-21'])
+})
+
+// ---- The scheduled cleanup (the Worker's cron handler) ------------------------------------------------------------
+const at = iso => Date.parse(iso)
+const DAYS = ['2026-12-18', '2026-12-19', '2026-12-20', '2026-12-21']
+function seed(w) {
+  const key = 'b'.repeat(64)
+  for (const day of DAYS) {
+    w.db.raw.prepare('INSERT INTO lab_issue (day, address_key, count) VALUES (?, ?, 1)').run(day, key)
+    w.db.raw.prepare('INSERT INTO lab_rpc_spend (day, used) VALUES (?, 3)').run(day)
+  }
+}
+const rows = (w, table, column) => w.db.raw.prepare(`SELECT ${column} AS v FROM ${table} ORDER BY ${column}`).all().map(r => r.v)
+const cron = w => w.worker.scheduled({cron: '5 * * * *', scheduledTime: w.clock.now}, w.env)
+
+test('LC7. scheduled cleanup at the UTC day boundary: 23:59:59 keeps the day and the two after it, 00:00:00 drops the oldest; challenges go a day after expiry', async () => {
+  const w = world()
+  seed(w)
+  w.clock.now = at('2026-12-21T23:59:59Z')
+  const keepExact = w.clock.now - 86_400_000, dropJust = keepExact - 1
+  const nonce = n => n.toString(16).padStart(64, '0')
+  w.db.raw.prepare('INSERT INTO lab_challenge (nonce_hash, expires_at, used_at) VALUES (?, ?, NULL)').run(nonce(1), keepExact)
+  w.db.raw.prepare('INSERT INTO lab_challenge (nonce_hash, expires_at, used_at) VALUES (?, ?, 5)').run(nonce(2), dropJust)
+  await cron(w)
+  assert.deepEqual(rows(w, 'lab_issue', 'day'), DAYS.slice(1))
+  assert.deepEqual(rows(w, 'lab_rpc_spend', 'day'), DAYS.slice(1))
+  assert.deepEqual(rows(w, 'lab_challenge', 'nonce_hash'), [nonce(1)])
+  w.clock.now = at('2026-12-22T00:00:00Z')
+  await cron(w)
+  assert.deepEqual(rows(w, 'lab_issue', 'day'), DAYS.slice(2))
+  assert.deepEqual(rows(w, 'lab_rpc_spend', 'day'), DAYS.slice(2))
+  assert.deepEqual(rows(w, 'lab_challenge', 'nonce_hash'), [])
+  const log = JSON.parse(w.logs.at(-1))
+  assert.deepEqual(log, {lab: 'cleanup', outcome: 'ok', challenges: 1, issues: 1, spend: 1})
+  assert.ok(!w.logs.join('\n').includes('b'.repeat(64)), 'no cleanup log line carries the seeded key')
+})
+
+test('LC8. scheduled cleanup is idempotent and safe on an empty database, and runs while the holder routes are off', async () => {
+  const empty = world({settings: {HOLDER_UNLOCK: 'off'}})
+  await cron(empty)
+  assert.deepEqual(JSON.parse(empty.logs.at(-1)), {lab: 'cleanup', outcome: 'ok', challenges: 0, issues: 0, spend: 0})
+  const w = world({settings: {HOLDER_UNLOCK: 'off'}})
+  seed(w)
+  w.clock.now = at('2026-12-22T12:00:00Z')
+  await cron(w)
+  const after = rows(w, 'lab_issue', 'day')
+  await cron(w)
+  await cron(w)
+  assert.deepEqual(rows(w, 'lab_issue', 'day'), after)
+  assert.deepEqual(after, DAYS.slice(2))
+  assert.ok(!w.logs.join('\n').includes('b'.repeat(64)), 'no cleanup log line carries the seeded key')
+  assert.deepEqual(JSON.parse(w.logs.at(-1)), {lab: 'cleanup', outcome: 'ok', challenges: 0, issues: 0, spend: 0})
+})
+
+test('LC9. scheduled cleanup is bounded: one run deletes at most PURGE_BATCH x PURGE_ROUNDS rows a table; the next run takes the rest', async () => {
+  const { PURGE_BATCH, PURGE_ROUNDS } = await import('../src/lab/challenge.ts')
+  const w = world()
+  const limit = PURGE_BATCH * PURGE_ROUNDS
+  const insert = w.db.raw.prepare('INSERT INTO lab_challenge (nonce_hash, expires_at, used_at) VALUES (?, ?, NULL)')
+  w.db.raw.exec('BEGIN')
+  for (let i = 0; i < limit + 7; i++) insert.run(i.toString(16).padStart(64, '0'), 1)
+  w.db.raw.exec('COMMIT')
+  await cron(w)
+  assert.equal(JSON.parse(w.logs.at(-1)).challenges, limit)
+  assert.equal(rows(w, 'lab_challenge', 'nonce_hash').length, 7)
+  await cron(w)
+  assert.equal(JSON.parse(w.logs.at(-1)).challenges, 7)
+  assert.equal(rows(w, 'lab_challenge', 'nonce_hash').length, 0)
+})
+
+test('LC10. a failed cleanup run is logged without any identifier and rethrown; the next run recovers', async () => {
+  const w = world()
+  seed(w)
+  w.clock.now = at('2026-12-22T12:00:00Z')
+  const real = w.env.LAB
+  w.env.LAB = {prepare() { throw new Error('D1 down: ' + 'b'.repeat(64)) }}
+  await assert.rejects(cron(w), /lab cleanup failed/)
+  assert.deepEqual(JSON.parse(w.logs.at(-1)), {lab: 'cleanup', outcome: 'failed', reason: 'database'})
+  assert.ok(!w.logs.join('\n').includes('bbbb'))
+  w.env.LAB = undefined
+  await assert.rejects(cron(w), /lab cleanup failed/)
+  assert.deepEqual(JSON.parse(w.logs.at(-1)), {lab: 'cleanup', outcome: 'failed', reason: 'no_database'})
+  assert.deepEqual(rows(w, 'lab_issue', 'day'), DAYS)
+  w.env.LAB = real
+  await cron(w)
+  assert.deepEqual(rows(w, 'lab_issue', 'day'), DAYS.slice(2))
+})
+
+test('LC11. the cleanup leaves live passes, open challenges and today\'s pass count alone', async () => {
+  const w = world()
+  w.rpc.hold(KEYS[0].address, THRESHOLD)
+  w.rpc.hold(KEYS[1].address, THRESHOLD)
+  const signed = await w.signIn(KEYS[0])
+  assert.equal(signed.response.status, 200, JSON.stringify(signed.body))
+  const cookie = cookieOf(signed.response)
+  const open = await w.challenge(KEYS[1])
+  assert.equal(open.response.status, 200)
+  const before = w.db.raw.prepare('SELECT day, address_key, count FROM lab_issue').all()
+  const challengesBefore = rows(w, 'lab_challenge', 'nonce_hash')
+  w.clock.now = T0 + 60_000
+  await cron(w)
+  assert.deepEqual(w.db.raw.prepare('SELECT day, address_key, count FROM lab_issue').all(), before)
+  assert.deepEqual(rows(w, 'lab_challenge', 'nonce_hash'), challengesBefore)
+  assert.equal((await w.call('/premium/compare.js', {method: 'GET', headers: {cookie}})).status, 200)
+  const r = await w.call('/api/lab/verify', {body: {message: open.body.message, signature: w.verifier.sign(KEYS[1], open.body.message)}})
+  assert.equal(r.status, 200)
+  // The replay protection survives the run: the used nonce is still refused.
+  const again = await w.call('/api/lab/verify', {body: {message: signed.message, signature: signed.signature}})
+  assert.equal((await again.json()).outcome, 'replayed')
 })

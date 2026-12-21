@@ -6,7 +6,7 @@ import { ref, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { discoverWallets, checkFlow, labStatus, signOut, watchAccount,
   type DiscoveredWallet, type HolderState, type Phase } from './wallet.ts'
 import { humanCheck } from './turnstile.ts'
-import { HOLDER as T, STATE_TEXT, SAMPLE } from './copy.ts'
+import { HOLDER as T, STATE_TEXT, SAMPLE, SITE_ORIGIN } from './copy.ts'
 import { SAMPLE_ALT, SAMPLE_WIDTH, SAMPLE_HEIGHT } from './sample-alt.ts'
 
 type View = 'idle' | Phase | 'result' | 'signed_out' | 'signout_failed'
@@ -107,7 +107,10 @@ const unlocked = () => (view.value === 'result' && state.value === 'holder') || 
         <p>{{ T.finality }}</p>
         <p>{{ T.cookie }}</p>
         <p>{{ T.token }}</p>
+        <p>{{ T.notBenefit }}</p>
+        <p>{{ T.identity }}</p>
         <ul class="placeholders">
+          <li v-for="l in T.links" :key="l.label">{{ l.label }}: <a v-if="SITE_ORIGIN" :href="SITE_ORIGIN + l.path">{{ SITE_ORIGIN + l.path }}</a><template v-else>{{ l.pending }}</template></li>
           <li v-for="p in T.placeholders" :key="p">{{ p }}</li>
         </ul>
       </details>

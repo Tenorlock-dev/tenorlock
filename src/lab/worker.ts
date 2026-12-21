@@ -24,7 +24,7 @@ import { checkAddress } from '../chain/address.ts'
 import type { Transport } from '../chain/rpc.ts'
 import { labConfig, holderUnlockOn, LabConfigError, type LabConfig, type LabSettings } from './config.ts'
 import { signatureParts, type SignatureVerifier } from './verifier.ts'
-import { issueChallenge, nonceState, consumeNonce } from './challenge.ts'
+import { issueChallenge, nonceState, consumeNonce, purgeExpired } from './challenge.ts'
 import { turnstileOk, LOCAL_STUB_TOKEN } from './turnstile.ts'
 import { withSecurityHeaders } from './headers.ts'
 import { reserveIssue, releaseIssue, rpcReservation, utcDay } from './limits.ts'
@@ -277,6 +277,21 @@ export function createLabWorker(deps: LabDeps) {
       }
       log(JSON.stringify({lab: label, status: response.status, outcome, reason}))
       return withSecurityHeaders(response)
+    },
+
+    // The cron trigger (wrangler.lab.jsonc): deletes expired challenge rows and per-day counts past their retention,
+    // whatever the traffic. It needs only the database, not the lab's settings, so it runs even while the holder
+    // routes are off. It logs counts only. A failure is logged and rethrown so the run shows as failed; the next run
+    // deletes whatever this one left, and the lazy purge in issueChallenge stays as a backstop.
+    async scheduled(_controller: unknown, env: LabEnv): Promise<void> {
+      try {
+        if (!env.LAB) throw new Error('no_database')
+        const counts = await purgeExpired(env.LAB, now())
+        log(JSON.stringify({lab: 'cleanup', outcome: 'ok', ...counts}))
+      } catch (error) {
+        log(JSON.stringify({lab: 'cleanup', outcome: 'failed', reason: error instanceof Error && error.message === 'no_database' ? 'no_database' : 'database'}))
+        throw new Error('lab cleanup failed')
+      }
     }
   }
 }

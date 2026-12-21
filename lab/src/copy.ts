@@ -5,6 +5,9 @@ import type { HolderState } from './wallet.ts'
 
 export const DRAFT = '[Draft wording, pending the final copy and legal review]'
 export const TOKEN = 'the holder token [name pending]'
+// The public website's origin, for the links to its token and privacy pages. Empty until the site's address is
+// decided: the links then show as pending markers, never as a guessed URL.
+export const SITE_ORIGIN = ''
 
 // The homepage line, word for word (a test compares it with the homepage's description).
 export const HOMEPAGE_LINE = 'A wallet knows what your agent holds. It doesn\'t know what your agent owes. TENORLOCK is building the commitment layer for the agent economy.'
@@ -64,11 +67,15 @@ export const HOLDER = {
   detailsHint: 'The full privacy note and what holding means are under "How checking works, privacy and what holding means" below.',
   how: 'Checking takes one signature of a plain-text message in your browser wallet. It is not a transaction, moves nothing and needs no network fee.',
   safety: 'Signing grants no permission to spend or move anything. TENORLOCK never asks for your recovery phrase or private key.',
-  placeholders: ['[Token and risk disclosure pending legal review]', '[Contract identification pending]',
-    '[How holders get the token: wording pending]'],
-  finality: 'Holdings are read at the chain’s latest finalized block. A recent purchase counts only once it is finalized, which can take a while.',
-  privacy: 'TENORLOCK does not store your wallet address. To check a holding, the address is sent to the blockchain data provider that reads the balance [provider and privacy notice pending].',
-  cookie: 'A successful check sets a cookie for at most a day; it unlocks these features in this browser and nothing else.',
+  links: [{label: 'Risks and terms', path: '/token', pending: '[Token and risk disclosure pending legal review]'},
+    {label: 'Token identification', path: '/token', pending: '[Contract identification pending]'},
+    {label: 'Privacy', path: '/privacy', pending: '[Privacy page link pending]'}],
+  placeholders: ['[How holders get the token: wording pending]'],
+  notBenefit: 'Holding gives no share, profit, vote or special treatment, and changes no figure.',
+  identity: 'Token: network [fact pending: network and chain ID], contract [fact pending: address]. [legal review pending]',
+  finality: 'Holdings are read at the chain’s latest finalized block. A recent transfer counts only once it is finalized, which can take a while.',
+  privacy: `To check a holding, your wallet address is sent to TENORLOCK's lab server, which prepares the message you sign, and after you sign, to [fact pending: provider name], the blockchain data provider that reads the balance. TENORLOCK keeps a keyed code made from the address, not the address itself, and an hourly cleanup deletes it from the third day after the check. Details: [privacy page link].`,
+  cookie: 'A successful check sets one strictly necessary cookie for at most a day. It carries the keyed code, never your address, and unlocks these features in this browser and nothing else.',
   start: 'Check my holding',
   checking: 'Checking whether the holder check is available…',
   human: 'Running a quick human check…',
@@ -88,7 +95,7 @@ export const HOLDER = {
 
 export const STATE_TEXT: Record<HolderState, string> = {
   holder: HOLDER.unlocked,
-  below_threshold: `This account holds less than the required amount of ${TOKEN} at the latest finalized block. A recent purchase counts only once it is finalized.`,
+  below_threshold: `This account holds less than the required amount of ${TOKEN} at the latest finalized block. A recent transfer counts only once it is finalized.`,
   could_not_check: 'We could not check the holding right now. This says nothing about your balance. Please try again later.',
   limit: 'Too many passes for this account today (UTC). Please try again tomorrow.',
   rate_limited: 'Too many checks from this connection in the last minute. Nothing was unlocked. Please wait a minute and try again.',

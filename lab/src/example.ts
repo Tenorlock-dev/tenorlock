@@ -53,7 +53,9 @@ export function buildInput(form: Form, asOf: string): {ok: true, input: LabInput
   const obligations = []
   for (const [i, row] of form.rows.entries()) {
     const a = amount(row.amount, `row-${i}-amount`, false); if ('error' in a) return a.error!
-    if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(row.due) || Number.isNaN(Date.parse(row.due + 'T00:00:00Z')))
+    // The date must exist: Date.parse rolls an impossible day such as 2027-02-30 over, so it must read back the same.
+    const dueMs = Date.parse(row.due + 'T00:00:00Z')
+    if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(row.due) || Number.isNaN(dueMs) || new Date(dueMs).toISOString().slice(0, 10) !== row.due)
       return {ok: false, field: `row-${i}-due`, message: 'Choose a due date.'}
     // A typed due date means the end of that UTC day, as core reads a date-only value, so a payment due today is
     // not overdue.

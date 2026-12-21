@@ -11,6 +11,9 @@
   // before anything is served, so no spelling of /premium can reach a gated file without the pass check. Static
   // headers for the page are in lab/public/_headers; the Worker adds the same ones to everything it returns.
   "assets": {"directory": "./lab/dist", "binding": "ASSETS", "run_worker_first": true},
+  // The scheduled cleanup, hourly at minute 5: deletes expired challenge rows and per-day counts past their
+  // retention even with no traffic. Local configuration only, like everything here.
+  "triggers": {"crons": ["5 * * * *"]},
   "workers_dev": false,
   "preview_urls": false,
   "d1_databases": [

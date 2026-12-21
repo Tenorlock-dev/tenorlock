@@ -55,13 +55,24 @@ const COPY_FILES = SRC.filter(f => /\/(copy\.ts|[A-Z][A-Za-z]+\.vue)$/.test(f) |
 test('LB3. the draft copy: no wallet brand, venue, token name or ticker, no audit, partnership or buying claim; finality stated; placeholders marked', () => {
   const text = COPY_FILES.map(shown).join('\n')
   assert.ok(text.length > 3000, 'copy extracted')
-  for (const f of COPY_FILES) assert.doesNotMatch(shown(f), FORBIDDEN, f)
-  assert.match(text, /A recent purchase counts only once it is finalized/)
+  // The one approved disclaimer that names a forbidden word is removed only when it is a whole string, never a part.
+  const NOT_A_BENEFIT = 'Holding gives no share, profit, vote or special treatment, and changes no figure.'
+  const strip = t => t.split('\n').filter(line => line !== NOT_A_BENEFIT).join('\n')
+  assert.ok(text.split('\n').includes(NOT_A_BENEFIT), 'not-a-benefit line present')
+  for (const f of COPY_FILES) assert.doesNotMatch(strip(shown(f)), FORBIDDEN, f)
+  assert.match(text, /A recent transfer counts only once it is finalized/)
+  assert.doesNotMatch(text, /recent purchase/)
   assert.match(text, /\[Draft wording, pending the final copy and legal review\]/)
   assert.match(text, /\[name pending\]/)
-  for (const p of ['[Token and risk disclosure pending legal review]', '[Contract identification pending]',
-    '[How holders get the token: wording pending]', '[provider and privacy notice pending]']) assert.ok(text.includes(p), p)
-  assert.ok(text.includes('TENORLOCK does not store your wallet address. To check a holding, the address is sent to the blockchain data provider that reads the balance [provider and privacy notice pending].'))
+  for (const p of ['[Token and risk disclosure pending legal review]', '[Contract identification pending]', '[Privacy page link pending]',
+    '[How holders get the token: wording pending]', '[fact pending: provider name]',
+    '[fact pending: network and chain ID]', '[fact pending: address]']) assert.ok(text.includes(p), p)
+  // The privacy short form names both legs (the lab server first) and never claims the address is not stored.
+  assert.ok(text.includes('To check a holding, your wallet address is sent to TENORLOCK\'s lab server, which prepares the message you sign, and after you sign, to [fact pending: provider name], the blockchain data provider that reads the balance. TENORLOCK keeps a keyed code made from the address, not the address itself, and an hourly cleanup deletes it from the third day after the check. Details: [privacy page link].'))
+  assert.ok(text.includes('A successful check sets one strictly necessary cookie for at most a day. It carries the keyed code, never your address, and unlocks these features in this browser and nothing else.'))
+  assert.doesNotMatch(text, /does not store your (wallet )?address/i)
+  // The site links stay markers until the site's address is decided: no guessed URL.
+  assert.match(code('lab/src/copy.ts'), /export const SITE_ORIGIN = ''\n/)
   assert.ok(text.includes('Signing grants no permission to spend or move anything.'))
   assert.ok(text.includes('TENORLOCK never asks for your recovery phrase or private key.'))
   assert.ok(text.includes('The simulator runs in this browser: the numbers you type are not sent anywhere.'))
@@ -71,6 +82,7 @@ test('LB3. the draft copy: no wallet brand, venue, token name or ticker, no audi
   assert.match(holder, /T\.placeholders/)
   assert.match(holder, /T\.safety/)
   assert.match(holder, /T\.privacy/)
+  for (const s of ['T.links', 'T.notBenefit', 'T.identity', ':href="SITE_ORIGIN + l.path"']) assert.ok(holder.includes(s), s)
   assert.doesNotMatch(text, /\u2014/, 'no em dash')
   assert.doesNotMatch(text, /\bD[0-9]{2,3}\b|docs\//, 'no decision numbers or plan paths')
 })
@@ -161,7 +173,9 @@ test('LB7. what the visitor can see or download names no asset or ticker: every 
     let assetFields = 0
     const text = read(f).replace(/symbol:\s*[`'"][A-Z]{2,6}[`'"]/g, () => { assetFields++; return 'symbol:""' })
     assert.equal(assetFields, 2, `${f}: only the engine's two-entry asset table carries symbols`)
-    assert.doesNotMatch(text, FORBIDDEN, f)
+    // The approved not-a-benefit disclaimer is removed only as a whole quoted string, never as part of one.
+    const NOT_A_BENEFIT = 'Holding gives no share, profit, vote or special treatment, and changes no figure.'
+    assert.doesNotMatch(['`', '"', "'"].reduce((t, q) => t.split(q + NOT_A_BENEFIT + q).join('""'), text), FORBIDDEN, f)
     // The engine attaches its dashboard notice to every result; the lab never reads that field, so the literal may
     // sit in a bundle but nowhere else.
     assert.doesNotMatch(text.split(HYPOTHETICAL_NOTICE).join(''), /of your records/, f)

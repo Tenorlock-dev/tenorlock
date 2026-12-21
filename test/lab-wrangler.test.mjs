@@ -76,3 +76,13 @@ test('LWR3. the local run script keeps wrangler off the network and off any remo
   assert.equal(pkg.scripts['deploy:dev'], 'SITE_TARGET=dev wrangler deploy --env dev')
   assert.equal(Object.keys(pkg.scripts).filter(k => /lab/.test(k)).length, 2)
 })
+
+test('LWR4. the scheduled cleanup: one hourly cron trigger in the local configuration, and the Worker has a scheduled handler', async () => {
+  assert.deepEqual(CONFIG.triggers, {crons: ['5 * * * *']})
+  const { createLabWorker } = await import('../src/lab/worker.ts')
+  assert.equal(typeof createLabWorker({verifier: {recoverPersonalSigner: async () => null}}).scheduled, 'function')
+  // The production entry point the cron calls exports the same handler.
+  const main = (await import('../src/lab/main.ts')).default
+  assert.equal(typeof main.scheduled, 'function')
+  assert.equal(typeof main.fetch, 'function')
+})

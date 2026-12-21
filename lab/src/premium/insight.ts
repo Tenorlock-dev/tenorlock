@@ -141,7 +141,8 @@ export function headlineOf(facts: Facts, breakEven: BreakEven, options: Headline
 // The start sentence with its arithmetic, on the chosen basis.
 export function startSentence(t: Timeline, decimals: number): string {
   const f = (b: string) => shown(b, decimals)
-  const from = t.fallBps > 0 ? `${f(t.balance)} (${f(t.balanceEntered)} after a ${bpsPercent(t.fallBps)} fall)` : f(t.balance)
+  // The fall is written as the comparison writes it: whole percents without ".00".
+  const from = t.fallBps > 0 ? `${f(t.balance)} (your ${f(t.balanceEntered)} balance less a ${bpsPercent(t.fallBps).replace('.00%', '%')} fall)` : f(t.balance)
   const parts = [`Starting from ${from} minus the ${f(t.reserve)} reserve = ${f(t.start)}.`,
     t.fallBps > 0 ? 'Your balance fall is applied.' : 'No balance fall applied.',
     t.plannedIncluded ? 'The planned payment is included as a payment due today.' : 'The planned payment is not included.',

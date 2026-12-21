@@ -210,7 +210,7 @@ test('HV-T10. the timeline basis: "As entered" is dueTimeline on the baseline; "
   assert.equal(insight.startSentence(insight.timelineFor(ex, 'as_entered'), 6),
     'Starting from 18,500 minus the 1,500 reserve = 17,000. No balance fall applied. The planned payment is not included. No income assumed.')
   assert.equal(insight.startSentence(insight.timelineFor(ex, 'with_whatif'), 6),
-    'Starting from 16,650 (18,500 after a 10.00% fall) minus the 1,500 reserve = 15,150. Your balance fall is applied. The planned payment is included as a payment due today. No income assumed.')
+    'Starting from 16,650 (your 18,500 balance less a 10% fall) minus the 1,500 reserve = 15,150. Your balance fall is applied. The planned payment is included as a payment due today. No income assumed.')
   for (const basis of ['as_entered', 'with_whatif']) {
     const t = insight.timelineFor(ex, basis)
     assert.equal(BigInt(t.balance) - BigInt(t.reserve), BigInt(t.start))
@@ -252,8 +252,9 @@ test('HV-T11. the chart is built with DOM APIs, has role img, a title and a desc
     assert.ok(texts.includes(`Reserve ${fmt(t.reserve)}`) && texts.includes('Reserve 500'))
     assert.ok(texts.includes('Balance 5,000') && texts.includes('Zero'))
     assert.ok(texts.includes('Below the reserve on 2027-01-20') && texts.includes('Below zero on 2027-02-01'))
-    for (const n of texts) for (const figure of n.match(/[0-9][0-9,]*(\.[0-9]+)?/g) ?? [])
-      assert.ok([t.balance, t.reserve, ...t.points.map(p => p.balance_after)].map(fmt).includes(figure) || /^\d{4}$|^\d{2}$/.test(figure) || /^20\d\d$/.test(figure), `${figure} in "${n}"`)
+    // Dates are removed first, so every remaining figure must be one of the exact formatted amounts.
+    for (const n of texts) for (const figure of n.replace(/\b\d{4}-\d{2}-\d{2}\b/g, '').match(/[0-9][0-9,]*(\.[0-9]+)?/g) ?? [])
+      assert.ok([t.balance, t.reserve, ...t.points.map(p => p.balance_after)].map(fmt).includes(figure), `${figure} in "${n}"`)
     assert.equal(all.filter(n => n.name === 'circle').length, 2, 'the reserve and zero crossings are marked')
     // The page's figure format and this one agree.
     for (const b of ['0', '1', '-1500000000', '18500000000', '1234567890123', '500000']) assert.equal(fmt(b), units(b))
@@ -414,12 +415,12 @@ test('HV-T15. no holder logic in the public bundle: the new markers and function
   for (const m of ['tenorlock-lab-gated:insight', 'tenorlock-lab-gated:chart', 'survives a balance fall of up to', 'Planned payment (today)', 'break_even_bps'])
     assert.ok(timeline.includes(m), `timeline.js lacks ${m}`)
   assert.ok(compare.includes('At the break-even fall') && compare.includes('balance_shock_bps'))
-  // Function names (as written in the source) never appear in a public source file or bundle.
-  for (const name of ['breakEvenFall', 'fitsAtBps', 'factsOf', 'headlineOf', 'timelineFor', 'chartSvg', 'renderSample']) {
-    assert.ok(!pub.includes(name), name)
+  // Minified bundles keep no source names, so the names are checked in the public source files only, and no public
+  // source file reaches premium/ by any import spelling (static, dynamic, relative or through ../).
+  for (const name of ['breakEvenFall', 'fitsAtBps', 'factsOf', 'headlineOf', 'timelineFor', 'chartSvg', 'renderSample'])
     for (const f of walk('lab/src').filter(f => !f.includes('/premium/'))) assert.ok(!code(f).includes(name), `${f} uses ${name}`)
-  }
-  for (const f of walk('lab/src').filter(f => !f.includes('/premium/'))) assert.doesNotMatch(code(f), /from ['"]\.\/premium\//, f)
+  for (const f of walk('lab/src').filter(f => !f.includes('/premium/')))
+    assert.doesNotMatch(code(f), /(?:from|import)\s*\(?\s*['"`][^'"`]*\bpremium\//, f)
   assert.deepEqual(readdirSync(join(out, 'premium')).sort(), ['compare.js', 'timeline.js'])
 })
 
@@ -432,6 +433,18 @@ test('HV-T16. both gated files are 404 without a pass and 200 with one; the samp
   const cookie = cookieOf(response)
   for (const p of ['/premium/compare.js', '/premium/timeline.js']) assert.equal((await w.call(p, {method: 'GET', headers: {cookie}})).status, 200, p)
   assert.equal((await w.call('/sample.svg', {method: 'GET'})).status, 200)
+  // The sample served from the real build: an assets fake that knows only the built files answers 404 otherwise,
+  // and the Worker's headers lock the SVG down.
+  const files = world({env: {ASSETS: {async fetch(request) {
+    const path = new URL(request.url).pathname
+    return path === '/sample.svg' ? new Response(read(join(out, 'sample.svg')), {headers: {'content-type': 'image/svg+xml'}}) : new Response('missing', {status: 404})
+  }}}})
+  const sample = await files.call('/sample.svg', {method: 'GET'})
+  assert.equal(sample.status, 200)
+  assert.equal(await sample.text(), CHECKED_IN.svg)
+  assert.match(sample.headers.get('content-security-policy') ?? '', /default-src 'none'/)
+  assert.equal(sample.headers.get('x-content-type-options'), 'nosniff')
+  assert.equal((await files.call('/no-such-file.svg', {method: 'GET'})).status, 404)
   const worker = read('src/lab/worker.ts')
   const routes = /const ROUTES[^{]*\{([^}]*)\}/.exec(worker)[1]
   for (const m of routes.matchAll(/'([^']+)'\s*:/g)) assert.match(m[1], /^\/api\/lab\//)
@@ -488,9 +501,9 @@ test('HV-T19. the locked holder section: lede, sample, summary, the safety sente
   assert.deepEqual([...order].sort((a, b) => a - b), order)
   const details = t.slice(at('<details'), at('</details>'))
   assert.equal(t.split('<details').length, 2, 'one details element')
-  for (const s of ['T.privacy', 'T.placeholders', 'T.how', 'T.finality', 'T.cookie']) assert.ok(details.includes(s), s)
+  for (const s of ['T.privacy', 'T.placeholders', 'T.links', 'T.notBenefit', 'T.identity', 'T.how', 'T.finality', 'T.cookie']) assert.ok(details.includes(s), s)
   const outside = t.replace(details, '')
-  assert.ok(!outside.includes('T.privacy') && !outside.includes('T.placeholders'))
+  assert.ok(!outside.includes('T.privacy') && !outside.includes('T.placeholders') && !outside.includes('T.links'))
   assert.ok(outside.indexOf('<p><strong>{{ T.safety }}</strong></p>') >= 0, 'safety visible without opening')
   assert.equal(copy.HOLDER.lede, 'Holders can see when a plan stops fitting, how large a fall it survives, and a chart of the balance over time, plus an export.')
   assert.deepEqual(copy.HOLDER.summary, ['Checking asks for one signature of a plain-text message. It moves nothing.',
@@ -501,7 +514,7 @@ test('HV-T19. the locked holder section: lede, sample, summary, the safety sente
 })
 
 test('HV-T20. copy fixes: "[Contract identification pending]", no "Official" anywhere in the lab, the limit text says passes', () => {
-  assert.ok(copy.HOLDER.placeholders.includes('[Contract identification pending]'))
+  assert.ok(copy.HOLDER.links.some(l => l.pending === '[Contract identification pending]'))
   for (const f of [...walk('lab/src'), 'lab/index.html']) assert.doesNotMatch(read(f), /Official/i, f)
   assert.equal(copy.STATE_TEXT.limit, 'Too many passes for this account today (UTC). Please try again tomorrow.')
 })
@@ -532,4 +545,23 @@ test('HV-T23 to HV-T25 (static part). under 560 px tables stack into labelled ro
   assert.match(css, /\.chart \{ display: block; width: 100%; height: auto;/)
   assert.match(read('lab/src/premium/dom.ts'), /el\('td', \{'data-label': head\[i \+ 1\]\}, c\)/)
   for (const col of ['T.without', 'T.withWhatIf', 'T.difference']) assert.match(template('lab/src/Simulator.vue'), new RegExp(`:data-label="${col.replace('.', '\\.')}"`))
+})
+
+test('HV-A6. an impossible due date is refused at the form, so the engine never receives one', () => {
+  const base = {...EXAMPLE_FIXED, rows: [{amount: '100', due: '2027-02-30', kind: 'promise'}]}
+  for (const due of ['2027-02-30', '2027-04-31', '2027-13-01', '2027-00-10', '2026-02-29']) {
+    const r = buildInput({...base, rows: [{...base.rows[0], due}]}, '2027-01-04T00:00:00Z')
+    assert.deepEqual([r.ok, r.field, r.message], [false, 'row-0-due', 'Choose a due date.'], due)
+  }
+  assert.equal(buildInput({...base, rows: [{...base.rows[0], due: '2028-02-29'}]}, '2027-01-04T00:00:00Z').ok, true, 'a real leap day')
+})
+
+test('HV-T25. the reserve label sits at the left end of its line, away from crossing marks at the right', () => {
+  const src = read('lab/src/premium/chart.ts')
+  assert.match(src, /text\('chart-label', \[LEFT \+ 2, reserveY - 4\], `Reserve \$\{words\.fmt\(t\.reserve\)\}`, 'start', HOT\)/)
+  const svg = CHECKED_IN.svg
+  const label = /<text class="chart-label" x="([0-9.]+)"[^>]*>Reserve 1,500<\/text>/.exec(svg)
+  const mark = /<circle class="chart-mark" cx="([0-9.]+)"/.exec(svg)
+  assert.ok(label && mark, 'label and crossing mark present')
+  assert.ok(Number(label[1]) + 90 < Number(mark[1]), 'the label ends well before the crossing mark')
 })
