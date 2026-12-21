@@ -1,7 +1,7 @@
 // Shared dashboard state: the operator, the wallets, and one status line that screen readers announce.
 import { reactive } from 'vue'
 import { ApiError, createApi, messageFor } from './lib/api.ts'
-import { endLife, fromWrite, guardApi, identityOf, isWorkspaceMismatch, newLife, sameIdentity, type Ended } from './lib/session.ts'
+import { endLife, fromWrite, guardApi, identityOf, isSignInUnverified, isWorkspaceMismatch, newLife, sameIdentity, type Ended } from './lib/session.ts'
 import { uncertainWriteText } from './lib/pending.ts'
 
 type Row = Record<string, any>
@@ -113,6 +113,8 @@ export async function deleteWorkspace(workspaceId: string): Promise<boolean> {
     if (error instanceof ApiError && error.status === 401) endSession('signed_out', 0)
     // The browser is signed in to another workspace now: the server refused the deletion before doing anything.
     else if (isWorkspaceMismatch(error)) endSession('changed', 0)
+    // An answer that was not the app's: whether the deletion happened is unknown, and nothing private stays shown.
+    else if (isSignInUnverified(error)) { state.deletionUncertain = true; endSession('unverified', 0) }
     else if (!state.ended) {
       const uncertain = uncertainWriteText(error)
       if (uncertain === null) state.error = messageFor(error)

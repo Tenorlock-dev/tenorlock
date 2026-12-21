@@ -23,6 +23,10 @@ type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 // returned to the page, whatever its status.
 export const WORKSPACE_HEADER = 'x-tenorlock-workspace'
 export const WORKSPACE_MISMATCH = 'workspace_mismatch'
+// An edge redirect, reported as a refused sign-in (401) with this reason.
+export const EDGE_SIGNIN = 'edge_signin'
+// A success status whose body is not the app's JSON: the sign-in could not be confirmed.
+export const SIGNIN_UNVERIFIED = 'signin_unverified'
 export function createApi(fetchFn: Fetch, workspace: () => string | null = () => null) {
   async function request<T>(method: string, path: string, body?: unknown, raw?: string): Promise<T> {
     const headers: Record<string, string> = {accept: 'application/json'}
@@ -31,9 +35,15 @@ export function createApi(fetchFn: Fetch, workspace: () => string | null = () =>
     if (bound) headers[WORKSPACE_HEADER] = bound
     let response: Response
     try {
-      response = await fetchFn(path, {method, headers, credentials: 'same-origin', cache: 'no-store',
+      // Redirects are not followed: an API path is never redirected by the app itself, so a redirect can only come
+      // from the edge (Access sending an ended sign-in to its login page), and following it would hide that.
+      response = await fetchFn(path, {method, headers, credentials: 'same-origin', cache: 'no-store', redirect: 'manual',
         body: method === 'GET' ? undefined : raw ?? JSON.stringify(body ?? {})})
     } catch { throw new ApiError(0, 'network') }
+    // A browser reports an unfollowed redirect as an opaque answer with status 0; other fetch implementations pass
+    // the 3xx through. Either way the request was refused at the edge before the app saw it: nothing was applied.
+    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400))
+      throw new ApiError(401, 'unauthenticated', EDGE_SIGNIN)
     const answeredFor = response.headers.get(WORKSPACE_HEADER)
     if (bound && answeredFor && answeredFor !== bound) throw new ApiError(409, WORKSPACE_MISMATCH)
     let data: unknown = null
@@ -42,7 +52,9 @@ export function createApi(fetchFn: Fetch, workspace: () => string | null = () =>
       const e = (data ?? {}) as {error?: string, reason?: string, field?: string}
       throw new ApiError(response.status, e.error ?? 'unexpected_response', e.reason ?? null, e.field ?? null)
     }
-    if (data === null) throw new ApiError(response.status, 'unexpected_response')
+    // A success answer that is not the app's JSON (for example an HTML sign-in page served in its place) cannot be
+    // told apart from an ended sign-in, so the page treats it as an unconfirmed sign-in, never as data.
+    if (data === null) throw new ApiError(response.status, SIGNIN_UNVERIFIED)
     return data as T
   }
   return {
@@ -73,6 +85,7 @@ const CODES: Record<string, string> = {
   chain_unavailable: 'The chain reader is unavailable.',
   internal_error: 'Something went wrong. Nothing was changed.',
   unexpected_response: 'The app answered unexpectedly. Nothing is shown.',
+  signin_unverified: 'Your sign-in could not be confirmed. Nothing from the workspace is shown.',
   workspace_mismatch: 'This page belongs to a different workspace from the one this browser is now signed in to. Nothing was changed. Reload the page.',
   workspace_required: 'The request did not say which workspace it was for, so it was refused. Nothing was changed. Reload the page.'
 }

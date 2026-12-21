@@ -5,10 +5,13 @@
 // A 401 ends a session as signed out, and a workspace mismatch (the request or its answer names another
 // workspace than this tab's) ends it as changed. A 403 (this account may not do that), a 503 (sign-in cannot be checked
 // right now), a lost connection or any other failure is reported as it is and leaves the session open.
+// An edge redirect arrives as a 401 (see api.ts) and ends the session as signed out. A success status whose body is
+// not the app's JSON (an HTML page served in its place) ends it as "unverified": nothing private stays on screen, and
+// the page does not claim a sign-out it cannot confirm.
 // No Vue import, so the dependency-free tests can run it.
-import { ApiError, WORKSPACE_MISMATCH, type Api } from './api.ts'
+import { ApiError, SIGNIN_UNVERIFIED, WORKSPACE_MISMATCH, type Api } from './api.ts'
 
-export type Ended = '' | 'signed_out' | 'deleted' | 'changed'
+export type Ended = '' | 'signed_out' | 'deleted' | 'changed' | 'unverified'
 export type Life = {ended: Ended, epoch: number, writesInFlight: number, interruptedWrite: boolean}
 export type Screen = 'checking' | 'unavailable' | 'dashboard' | Exclude<Ended, ''>
 
@@ -20,6 +23,8 @@ export const isSessionEnded = (error: unknown) => error instanceof ApiError && e
 export const isSessionRejection = (error: unknown) => error instanceof ApiError && error.status === 401
 // The browser is signed in to another workspace now: the server refused the request, or its answer named another one.
 export const isWorkspaceMismatch = (error: unknown) => error instanceof ApiError && error.code === WORKSPACE_MISMATCH
+// The answer was not the app's: the sign-in can be neither confirmed nor ruled out.
+export const isSignInUnverified = (error: unknown) => error instanceof ApiError && error.code === SIGNIN_UNVERIFIED
 
 // Ends the session. The first end wins, except that a confirmed deletion replaces any other: a read refused while
 // the deletion was in flight must not hide that the workspace is gone. `otherWrites` counts writes still waiting for
@@ -42,7 +47,7 @@ const WRITE = Symbol('write')
 // Whether a failure came from a request that could change records, so its outcome may be uncertain.
 export const fromWrite = (error: unknown) => !!error && typeof error === 'object' && (error as {[WRITE]?: boolean})[WRITE] === true
 
-export function guardApi(base: Api, life: Life, end: (reason: 'signed_out' | 'changed', otherWrites: number) => void): Api {
+export function guardApi(base: Api, life: Life, end: (reason: 'signed_out' | 'changed' | 'unverified', otherWrites: number) => void): Api {
   function wrap<A extends unknown[], T>(writes: boolean, call: (...args: A) => Promise<T>) {
     return async (...args: A): Promise<T> => {
       const write = writes && !READ_ONLY_POSTS.has(String(args[0]).split('?')[0])
@@ -58,6 +63,8 @@ export function guardApi(base: Api, life: Life, end: (reason: 'signed_out' | 'ch
         if (epoch !== life.epoch) throw new ApiError(0, SESSION_ENDED)
         if (isSessionRejection(error)) end('signed_out', life.writesInFlight - (write ? 1 : 0))
         else if (isWorkspaceMismatch(error)) end('changed', life.writesInFlight - (write ? 1 : 0))
+        // A write answered this way may or may not have reached the app, so it counts among the unanswered ones.
+        else if (isSignInUnverified(error)) end('unverified', life.writesInFlight)
         if (write && error && typeof error === 'object') Object.defineProperty(error, WRITE, {value: true})
         throw error
       } finally { if (write) life.writesInFlight-- }
@@ -106,6 +113,12 @@ export const ENDED_TEXT: Record<Exclude<Ended, ''>, {title: string, body: string
   changed: {
     title: 'The signed-in account changed',
     body: ['This browser is now signed in to a different account or workspace, for example from another tab. Nothing from the earlier workspace is shown.'],
+    action: 'Reload'
+  },
+  unverified: {
+    title: 'Your sign-in could not be confirmed',
+    body: ['The app answered with a page instead of your records. This happens when a sign-in has ended, but also for other reasons, ' +
+      'such as a network sign-in page. Nothing from the workspace is shown.'],
     action: 'Reload'
   }
 }
