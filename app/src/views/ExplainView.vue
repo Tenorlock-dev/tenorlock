@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { api, run, state, activeWallets } from '../store.ts'
 import { ASSET_CHOICES, toBaseUnits } from '../lib/amounts.ts'
 import { explain, compareReplay } from '../lib/explain.ts'
@@ -18,6 +18,12 @@ onMounted(async () => {
   const r = await shared<{obligations: Record<string, any>[]}>('/api/v1/obligations').catch(() => null)
   if (r) labels.value = Object.fromEntries(r.obligations.map(o => [o.id, o.label]))
 })
+// The answer is the page's main point: after Explain (or a replay), focus moves to it, so it is read first.
+const headline = ref<HTMLElement | null>(null)
+// Scrolled as well as focused: the heading may already have focus from an earlier result, and focusing it again
+// does not scroll.
+async function showAnswer() { await nextTick(); headline.value?.focus(); headline.value?.parentElement?.scrollIntoView({block: 'nearest'}) }
+const walletLabel = (id: string) => state.wallets.find(w => w.id === id)?.label ?? 'a removed wallet'
 const model = computed(() => result.value ? explain(result.value, labels.value) : null)
 const comparison = computed(() => result.value && replay.value ? compareReplay(result.value, replay.value.replayed) : null)
 
@@ -34,6 +40,7 @@ async function assess() {
   const q = new URLSearchParams({wallet: walletId.value, asset: asset.value, ...(atomic ? {proposal: atomic} : {})})
   const r = await run(() => api.get<Record<string, any>>('/api/v1/assess?' + q), 'Explanation ready.')
   if (r) { result.value = r; if (r.reliability !== 'unavailable') markAssessed() }
+  if (r) await showAnswer()
 }
 // Journey step 10: a receipt an agent received (or any earlier one) is replayed here by the operator.
 const pasted = ref('')
@@ -42,6 +49,7 @@ async function replayPasted() {
   const receipt = pasted.value.trim()
   const r = await run(() => api.post<Record<string, any>>('/api/v1/assess/replay', {receipt}), 'Receipt replayed.')
   if (r) { result.value = {...r.replayed, replay_receipt: receipt}; replay.value = r; fromPaste.value = true }
+  if (r) await showAnswer()
 }
 async function replayReceipt() {
   const r = await run(() => api.post<Record<string, any>>('/api/v1/assess/replay', {receipt: result.value!.replay_receipt}), 'Receipt replayed.')
@@ -88,16 +96,11 @@ const changes = computed(() => {
       <div class="flex items-end"><button class="btn btn-primary" :disabled="state.busy">Explain</button></div>
     </form>
 
-    <form class="card mb-6 space-y-2" @submit.prevent="replayPasted">
-      <label class="label" for="ex-receipt">Replay a receipt, for example one an agent received</label>
-      <textarea id="ex-receipt" v-model="pasted" class="field mono h-16" required spellcheck="false"></textarea>
-      <button class="btn" :disabled="state.busy">Replay</button>
-    </form>
-
     <p v-if="fromPaste && result" class="mb-2 text-sm">Replayed from the receipt, as of {{ formatInstant(result.as_of) }}: the figures below are recomputed from the inputs the receipt names.</p>
     <article v-if="model && result" class="space-y-6" aria-labelledby="ex-headline">
-      <div class="card" :class="{'border-green-700': model.tone === 'ok', 'border-amber-700': model.tone === 'short', 'border-stone-500': model.tone === 'unknown'}">
-        <h2 id="ex-headline" class="text-xl font-semibold">{{ model.headline }}</h2>
+      <div class="card border-l-4" :class="{'border-l-green-700': model.tone === 'ok', 'border-l-amber-700': model.tone === 'short', 'border-l-stone-500': model.tone === 'unknown'}">
+        <p class="text-sm font-semibold text-stone-700">{{ walletLabel(result.wallet_id) }}, {{ result.asset }}</p>
+        <h2 id="ex-headline" ref="headline" tabindex="-1" class="mt-1 text-2xl font-bold outline-none">{{ model.headline }}</h2>
         <p class="mt-1 text-sm">Ownership unverified · {{ result.reliability === 'determinate' ? 'Determinate' : result.reliability === 'indeterminate' ? 'Indeterminate' : 'Unavailable' }} · {{ result.asset }} on Robinhood Chain Testnet ({{ result.chain_id }})</p>
         <div v-if="model.fixes.length && !fromPaste" class="mt-3">
           <h3 class="text-sm font-semibold">{{ model.tone === 'unknown' ? 'Why there is no result' : 'Why this result is uncertain' }}</h3>
@@ -148,5 +151,16 @@ const changes = computed(() => {
         </div>
       </div>
     </article>
+
+    <!-- Secondary: replaying a receipt pasted from elsewhere, below the result and closed by default. -->
+    <details id="ex-replay" class="card mt-6">
+      <summary class="cursor-pointer font-semibold">Replay a receipt an agent received</summary>
+      <form class="mt-3 space-y-2" @submit.prevent="replayPasted">
+        <label class="label" for="ex-receipt">Paste the receipt</label>
+        <textarea id="ex-receipt" v-model="pasted" class="field mono h-16" required spellcheck="false"></textarea>
+        <p class="text-sm text-stone-700">The figures are recomputed from the inputs it names; later changes are listed separately.</p>
+        <button class="btn" :disabled="state.busy">Replay</button>
+      </form>
+    </details>
   </section>
 </template>

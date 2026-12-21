@@ -4,6 +4,7 @@
 import { computed, onMounted, watch } from 'vue'
 import { state } from '../store.ts'
 import { setup, refreshSetup, setupModel } from '../setup.ts'
+import { PURPOSE_TEXT } from '../lib/onboarding.ts'
 
 const props = defineProps<{ view: string }>()
 const model = computed(() => setup.loaded ? setupModel() : null)
@@ -19,6 +20,7 @@ watch(() => [props.view, state.wallets.length], () => { void refreshSetup() })
     <summary class="cursor-pointer font-semibold">
       Setup {{ model.done }} of {{ model.steps.length }} · Next: {{ model.next.title }}
     </summary>
+    <p class="mt-3 text-sm">{{ PURPOSE_TEXT }}</p>
     <ol class="mt-3 space-y-2">
       <li v-for="(s, i) in model.steps" :key="s.id" class="grid grid-cols-[1.5rem_1fr] gap-x-2 text-sm sm:grid-cols-[1.5rem_1fr_auto]"
           :aria-current="s.id === model.next.id ? 'step' : undefined">

@@ -18,6 +18,9 @@ export type SetupInput = {
   assessed: boolean
 }
 
+// What the reader gets, said once while setup is under way. It claims nothing beyond the arithmetic.
+export const PURPOSE_TEXT = 'TENORLOCK shows how much of a wallet\'s balance is still free once the obligations and reserve you record are set aside, with a signed receipt you can replay. It only watches addresses: no keys, signatures or funds are needed.'
+
 const UNKNOWN = 'Could not be checked right now.'
 
 export function setupSteps(i: SetupInput): { steps: Step[], done: number, next: Step | null } {
