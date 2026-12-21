@@ -16,7 +16,7 @@
     "dev:site": "ASTRO_TELEMETRY_DISABLED=1 astro dev",
     "preview": "wrangler dev --local",
     "test:site": "npm run build && node --test site/tests/*.test.mjs",
-    "deploy:dev": "wrangler deploy --env dev",
+    "deploy:dev": "SITE_TARGET=dev wrangler deploy --env dev",
     "build:app": "vite build --config app/vite.config.ts",
     "build:lab": "vue-tsc --noEmit -p lab && node lab/build.mjs",
     "dev:lab": "node lab/dev.mjs"
