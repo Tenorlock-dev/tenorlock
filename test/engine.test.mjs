@@ -1,4 +1,4 @@
-// P3 domain engine. Pure functions only: no Worker, no database, no npm packages.
+// The domain engine. Pure functions only: no Worker, no database, no npm packages.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -359,13 +359,24 @@ test('coverage report: sources, freshness, gaps; unknown stays unknown and nothi
 
 test('core stays pure: no I/O, clock or platform APIs', async () => {
   const {readFileSync} = await import('node:fs')
-  // The address checks (P6) are pure too, so import.ts may use them.
-  const allowed = {'src/core.ts': [], 'src/import.ts': ['./core.ts', './chain/address.ts'], 'src/chain/address.ts': ['../core.ts', './keccak.ts'], 'src/chain/keccak.ts': []}
+  // The address checks are pure too, so import.ts may use them.
+  // core reads its asset registry from src/assets.ts (data only), which is held to the same rules.
+  // Every way a module can be pulled in: from with any quote, a bare import, a dynamic import and require.
+  const SPECS = /\bfrom\s*['"`]([^'"`]+)['"`]|\bimport\s*['"`]([^'"`]+)['"`]|\b((?:import|require)\s*(?:\/\*[\s\S]*?\*\/\s*)*\()/g
+  const probe = t => [...t.matchAll(SPECS)].map(m => m[1] ?? m[2] ?? 'dynamic')
+  assert.deepEqual(probe(`import { a } from "./x.ts"`), ['./x.ts'])
+  assert.deepEqual(probe("import './side.ts'"), ['./side.ts'])
+  assert.deepEqual(probe('const m = await import(`./y.ts`)'), ['dynamic'])
+  assert.deepEqual(probe("const z = require('node:fs')"), ['dynamic'])
+  assert.deepEqual(probe("const w = await import /* lazy */ ('node:fs')"), ['dynamic'])
+  const allowed = {'src/core.ts': ['./assets.ts'], 'src/assets.ts': [], 'src/import.ts': ['./core.ts', './chain/address.ts'], 'src/chain/address.ts': ['../core.ts', './keccak.ts'], 'src/chain/keccak.ts': []}
   for (const [file, imports] of Object.entries(allowed)) {
     const source = readFileSync(file, 'utf8')
     for (const banned of [/\bfetch\(/, /Date\.now/, /new Date\(\)/, /Math\.random/, /\bprocess\./, /\bcrypto\./, /from 'node:/, /cloudflare:/, /\benv\./])
       assert.doesNotMatch(source, banned, `${file} ${banned}`)
-    assert.deepEqual([...source.matchAll(/from '([^']+)'/g)].map(m => m[1]).filter(m => !imports.includes(m)), [], file)
+    const found = [...source.matchAll(SPECS)]
+    assert.deepEqual(found.filter(m => m[3] !== undefined).map(m => m[0]), [], `${file}: dynamic import or require`)
+    assert.deepEqual(found.map(m => m[1] ?? m[2]).filter(m => m !== undefined && !imports.includes(m)), [], file)
   }
 })
 

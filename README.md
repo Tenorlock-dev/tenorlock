@@ -52,6 +52,7 @@ Open http://127.0.0.1:8788. With the stack running, `node scripts/p7-journey.mjs
 | Path | What it is |
 |---|---|
 | `src/core.ts` | The pure domain engine: exact fixed-point amounts, the two-asset registry (testnet ETH, testnet USDG), obligations, assessment, freshness, the schedule and the coverage report |
+| `src/assets.ts` | The asset registry as data only, read and re-exported by `src/core.ts`; the public lab build swaps in its own one-asset table |
 | `src/import.ts`, `src/csv.ts` | Import validation and the preview diff, for JSON and CSV. Pure |
 | `src/app/` | The private app Worker: Access JWT checks, workspace-scoped storage, agent tokens and grants, the register, imports, signed replay receipts, the RPC ceiling, log pseudonyms, export and deletion, and restore safeguards |
 | `src/checkpoint/` | The `tenorlock-checkpoint` Worker: one SQLite Durable Object holding the recovery checkpoint, with no public route |

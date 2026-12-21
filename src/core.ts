@@ -1,3 +1,5 @@
+// The asset registry is data only (src/assets.ts): core reads it and re-exports it below.
+import { ASSETS, type Asset } from './assets.ts'
 // Synthetic asset. 1 DEMO = 1,000,000 atomic units. Never use floating point.
 export function units(value: unknown): bigint {
   if (typeof value !== 'string' || !/^(0|[1-9][0-9]{0,35})$/.test(value))
@@ -100,17 +102,10 @@ export class DomainError extends Error {
   }
 }
 
-// Asset registry: the two MVP assets only. Arbitrary tokens cannot be added.
-export const CHAIN_ID = 46630
-export type Asset = {
-  readonly assetId: string, readonly chainId: number, readonly kind: 'native' | 'erc20',
-  readonly contract: string | null, readonly symbol: string, readonly decimals: number
-}
-const USDG_TESTNET = '0x7E955252E15c84f5768B83c41a71F9eba181802F'
-export const ASSETS: readonly Asset[] = Object.freeze([
-  Object.freeze({assetId: 'eip155:46630/slip44:60', chainId: CHAIN_ID, kind: 'native', contract: null, symbol: 'ETH', decimals: 18} as const),
-  Object.freeze({assetId: `eip155:46630/erc20:${USDG_TESTNET}`, chainId: CHAIN_ID, kind: 'erc20', contract: USDG_TESTNET, symbol: 'USDG', decimals: 6} as const)
-])
+// Asset registry: the two supported assets only, kept as data in src/assets.ts and re-exported here unchanged, so every
+// importer of core keeps working. Arbitrary tokens cannot be added.
+export { ASSETS, CHAIN_ID } from './assets.ts'
+export type { Asset } from './assets.ts'
 // Looks an asset up by its CAIP-19 id (address case ignored) or its exact symbol.
 export function findAsset(ref: unknown): Asset {
   if (typeof ref === 'string') {
