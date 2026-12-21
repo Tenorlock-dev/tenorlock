@@ -1,0 +1,43 @@
+// Single-use sign-in challenges for the holder lab. The message is a standard ERC-4361 text built by src/siwe.ts;
+// the holder signs it in their own wallet (personal_sign, off chain, no transaction). Only the SHA-256 of the
+// nonce is stored, with its expiry. Looking a nonce up never writes; consuming it is one conditional UPDATE, so
+// two concurrent verifies of the same message cannot both succeed.
+import { buildMessage } from '../siwe.ts'
+import { randomHex, sha256Hex } from '../app/util.ts'
+import { toChecksumAddress } from '../chain/address.ts'
+import type { LabConfig } from './config.ts'
+import { utcDay } from './limits.ts'
+
+export type NonceState = 'open' | 'expired' | 'replayed'
+export const ISSUE_KEEP_DAYS = 2
+
+export async function issueChallenge(db: D1Database, config: Pick<LabConfig, 'siwe'>, address: string, nowMs: number): Promise<string> {
+  const issuedAtMs = Math.floor(nowMs / 1000) * 1000
+  const nonce = randomHex(16)
+  const message = buildMessage(config.siwe, {address: toChecksumAddress(address), nonce, issuedAtMs})
+  const expiresAt = issuedAtMs + config.siwe.maxLifetimeMs
+  await db.batch([
+    // Keeps the table small: rows a day past expiry are of no further use.
+    db.prepare('DELETE FROM lab_challenge WHERE expires_at < ?').bind(nowMs - 86_400_000),
+    // The per-day pass counts carry a keyed address reference: kept only for the current UTC day and the two
+    // before it (ISSUE_KEEP_DAYS), then deleted.
+    db.prepare('DELETE FROM lab_issue WHERE day < ?').bind(utcDay(nowMs - ISSUE_KEEP_DAYS * 86_400_000)),
+    db.prepare('INSERT INTO lab_challenge (nonce_hash, expires_at, used_at) VALUES (?, ?, NULL)').bind(await sha256Hex(nonce), expiresAt)
+  ])
+  return message
+}
+
+export async function nonceState(db: D1Database, nonce: string, nowMs: number): Promise<NonceState> {
+  const row = await db.prepare('SELECT expires_at, used_at FROM lab_challenge WHERE nonce_hash = ?').bind(await sha256Hex(nonce))
+    .first<{expires_at: number, used_at: number | null}>()
+  if (!row) return 'expired'          // never issued here, or already pruned
+  if (row.used_at !== null) return 'replayed'
+  if (row.expires_at <= nowMs) return 'expired'
+  return 'open'
+}
+
+export async function consumeNonce(db: D1Database, nonce: string, nowMs: number): Promise<boolean> {
+  const r = await db.prepare('UPDATE lab_challenge SET used_at = ? WHERE nonce_hash = ? AND used_at IS NULL AND expires_at > ?')
+    .bind(nowMs, await sha256Hex(nonce), nowMs).run()
+  return r.meta.changes === 1
+}

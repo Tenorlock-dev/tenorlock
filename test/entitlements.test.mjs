@@ -1,7 +1,7 @@
 // The pure entitlement resolver. No dependencies, no I/O.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { resolveEntitlements, PLACEHOLDER_BASE, CAPACITY_DIMENSIONS, FEATURES, SAFETY_LIMIT_NAMES } from '../src/entitlements.ts'
 
 const NOW = Date.parse('2026-12-20T12:00:00Z')
@@ -89,9 +89,11 @@ test('EN8. deterministic and side-effect free: inputs are not changed and order 
   assert.throws(() => resolveEntitlements([base], Number.NaN))
 })
 
-test('EN9. no permissions and no effect on figures: the module imports nothing; core, auth and scope never import entitlement or membership code', () => {
+test('EN9. no permissions and no effect on figures: the module imports nothing; core, auth, scope, agent and MCP never import entitlement, membership or siwe code, and the public lab never imports entitlement or membership code', () => {
   const own = readFileSync(new URL('../src/entitlements.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(own, /^\s*import\s/m)
   for (const file of ['../src/core.ts', '../src/app/auth.ts', '../src/app/scope.ts', '../src/app/agent.ts', '../src/app/mcp.ts'])
     assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), 'utf8'), /entitlements|membership|siwe/, file)
+  for (const e of readdirSync(new URL('../src/lab/', import.meta.url)))
+    assert.doesNotMatch(readFileSync(new URL(`../src/lab/${e}`, import.meta.url), 'utf8'), /entitlements|membership/, `src/lab/${e}`)
 })

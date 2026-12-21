@@ -1,7 +1,7 @@
 // ERC-4361 message builder and strict parser. Pure, offline.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { buildMessage, parseMessage, personalMessageDigest, checkConfig, SiweError, MAX_LIFETIME_MS } from '../src/siwe.ts'
 
 // EIP-55 example addresses (from the EIP text).
@@ -75,9 +75,15 @@ test('S7. the EIP-191 personal_sign digest matches the well-known vector', () =>
   assert.equal(personalMessageDigest(msg()).length, 32)
 })
 
-test('S8. no signature recovery is implemented here, and nothing in the request path uses the module', () => {
+test('S8. src/siwe.ts recovers nothing and fetches nothing; signature recovery exists only in src/lab/signature.ts; the private app request path never uses siwe or lab code', () => {
   const own = readFileSync(new URL('../src/siwe.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(own, /recover|secp256k1|ecrecover|fetch\(/)
   for (const file of ['../src/app/app.ts', '../src/app/auth.ts', '../src/worker.ts', '../src/mcp.ts'])
-    assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), 'utf8'), /siwe/, file)
+    assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), 'utf8'), /siwe|\/lab\//, file)
+  const files = []
+  const walk = dir => { for (const e of readdirSync(dir, {withFileTypes: true})) e.isDirectory() ? walk(`${dir}/${e.name}`) : files.push(`${dir}/${e.name}`) }
+  walk('src')
+  for (const file of files.filter(f => f !== 'src/lab/signature.ts'))
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /secp256k1|ecrecover|@noble\/curves|recoverPublicKey|recoverAddress|verifyMessage/,
+      `${file}: recovery belongs in src/lab/signature.ts`)
 })

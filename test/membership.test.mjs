@@ -1,7 +1,7 @@
 // The pure membership state machine (mixed verification model). Deterministic, no I/O.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import {
   DEFAULT_POLICY, MembershipError, checkPolicy, tierFor, emptyRegistry, enroll, observe, unlink, effectiveTier,
   renewClaims, forgetWorkspace, purgeRegistry, scheduleRound, planRetry, combineRound, applyRound, utcDay, utcPeriod,
@@ -315,11 +315,13 @@ test('M22. regression: one balance across N workspaces with one shared check tim
   assert.ok(maxEstablished <= 1, `established at once: ${maxEstablished}`)
 })
 
-test('M23. the module imports nothing and nothing in the request path imports it', () => {
+test('M23. the module imports nothing, and nothing in the request path or the public lab imports it', () => {
   const own = readFileSync(new URL('../src/membership.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(own, /^\s*import\s/m)
   for (const file of ['../src/core.ts', '../src/app/app.ts', '../src/app/auth.ts', '../src/app/store.ts', '../src/worker.ts'])
     assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), 'utf8'), /membership|entitlements|siwe/, file)
+  for (const e of readdirSync(new URL('../src/lab/', import.meta.url)))
+    assert.doesNotMatch(readFileSync(new URL(`../src/lab/${e}`, import.meta.url), 'utf8'), /membership/, `src/lab/${e}`)
 })
 
 // ---- Outage compensation for provisional windows, recovery rounds and failure classes -------------------

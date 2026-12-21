@@ -214,16 +214,24 @@ test('C13. endpoint allowlist: off when unset, the public testnet RPC, loopback 
     assert.throws(() => rpcEndpoint(bad), /chain_misconfigured/, bad)
 })
 
-test('C14. config lint: no mainnet chain ID, mainnet USDG address or RPC setting anywhere in src/ or the app config', () => {
+test('C14. config lint: chain 4663 (decimal, 0x1237 or as a BigInt literal), the mainnet USDG address and any RPC or provider host other than the public testnet appear nowhere in src/ outside src/lab/, nor in the app config; inside src/lab/ they appear only in src/lab/config.ts', () => {
   const files = []
   const walk = dir => { for (const e of readdirSync(dir, {withFileTypes: true})) e.isDirectory() ? walk(`${dir}/${e.name}`) : files.push(`${dir}/${e.name}`) }
   walk('src')
-  for (const file of [...files, 'wrangler.app.jsonc']) {
+  const lab = f => f.startsWith('src/lab/')
+  const MAINNET = /\b4663n?\b|\b0x1237n?\b/i
+  for (const file of [...files.filter(f => !lab(f)), 'wrangler.app.jsonc']) {
     const text = readFileSync(file, 'utf8')
-    assert.doesNotMatch(text, /\b4663\b|0x1217\b/, `${file}: mainnet chain ID`)
-    assert.doesNotMatch(text, /0x5fc5360D/i, `${file}: the mainnet USDG address`)
+    assert.doesNotMatch(text, MAINNET, `${file}: mainnet chain ID`)
     assert.doesNotMatch(text, /https:\/\/rpc\.(?!testnet\.chain\.robinhood\.com)[a-z0-9.-]+/i, `${file}: another RPC host`)
+    assert.doesNotMatch(text, /alchemy\.com/i, `${file}: a provider host`)
   }
+  for (const file of files.filter(f => lab(f) && f !== 'src/lab/config.ts')) {
+    const text = readFileSync(file, 'utf8')
+    assert.doesNotMatch(text, MAINNET, `${file}: the chain belongs in src/lab/config.ts`)
+    assert.doesNotMatch(text, /alchemy\.com|https:\/\/rpc\./i, `${file}: hosts belong in src/lab/config.ts`)
+  }
+  for (const file of files) assert.doesNotMatch(readFileSync(file, 'utf8'), /0x5fc5360D/i, `${file}: the mainnet USDG address`)
   assert.doesNotMatch(readFileSync('wrangler.app.jsonc', 'utf8'), /CHAIN_RPC_URL/, 'chain reads stay off in the checked-in config')
 })
 
