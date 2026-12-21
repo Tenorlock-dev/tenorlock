@@ -98,14 +98,15 @@ const changes = computed(() => {
 
     <p v-if="fromPaste && result" class="mb-2 text-sm">Replayed from the receipt, as of {{ formatInstant(result.as_of) }}: the figures below are recomputed from the inputs the receipt names.</p>
     <article v-if="model && result" class="space-y-6" aria-labelledby="ex-headline">
-      <div class="card border-l-4" :class="{'border-l-fits-ink': model.tone === 'ok', 'border-l-short-ink': model.tone === 'short', 'border-l-unknown-line': model.tone === 'unknown'}">
-        <p class="text-sm font-semibold text-muted">{{ walletLabel(result.wallet_id) }}, {{ result.asset }}</p>
+      <div class="card border-l-4" :class="{'border-l-fits-ink bg-fits-bg text-fits-ink': model.look === 'fits', 'border-l-short-ink bg-short-bg text-short-ink': model.look === 'short',
+        'border-unknown-line': model.look === 'uncertain', 'border-unknown-line bg-unknown-bg text-unknown-ink': model.look === 'none'}">
+        <p class="text-sm font-semibold" :class="{'text-unknown-ink': model.look === 'uncertain'}">{{ walletLabel(result.wallet_id) }}, {{ result.asset }}</p>
         <h2 id="ex-headline" ref="headline" tabindex="-1" class="mt-1 text-2xl font-bold outline-none">{{ model.headline }}</h2>
         <p class="mt-1 text-sm">Ownership unverified · {{ result.reliability === 'determinate' ? 'Determinate' : result.reliability === 'indeterminate' ? 'Indeterminate' : 'Unavailable' }} · {{ result.asset }} on Robinhood Chain Testnet ({{ result.chain_id }})</p>
         <div v-if="model.fixes.length && !fromPaste" class="mt-3">
-          <h3 class="text-sm font-semibold">{{ model.tone === 'unknown' ? 'Why there is no result' : 'Why this result is uncertain' }}</h3>
+          <h3 class="text-sm font-semibold" :class="{'text-unknown-ink': model.look === 'uncertain'}">{{ model.tone === 'unknown' ? 'Why there is no result' : 'Why this result is uncertain' }}</h3>
           <ul class="mt-1 space-y-1 text-sm">
-            <li v-for="f in model.fixes" :key="f.reason">{{ f.text }} <a v-if="f.href" :href="f.href" class="font-semibold text-link underline">{{ f.action }}</a></li>
+            <li v-for="f in model.fixes" :key="f.reason">{{ f.text }} <a v-if="f.href" :href="f.href" class="font-semibold underline" :class="model.look === 'none' ? 'text-unknown-ink' : 'text-link'">{{ f.action }}</a></li>
           </ul>
         </div>
       </div>

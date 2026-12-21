@@ -71,6 +71,14 @@ export function unavailableHeadline(reasons: string[]): string {
   return 'No result: a required input is missing or invalid.'
 }
 
+// How the answer looks: colours only, from the reliability first and the arithmetic second. Nothing that produces
+// words reads it, so restyling a state never changes what it says. Indeterminate is never drawn as fits or short,
+// and never like unavailable.
+export type Look = 'fits' | 'short' | 'uncertain' | 'none'
+export function lookOf(a: Row): Look {
+  return a.reliability === 'unavailable' ? 'none' : a.reliability === 'indeterminate' ? 'uncertain' : a.arithmetic_result === 'fits' ? 'fits' : 'short'
+}
+
 // labels: obligation ID to its label, from the obligation list. Presentation only; an unknown ID keeps its source.
 export function explain(a: Row, labels: Record<string, string> = {}) {
   const asset = a.asset_id as string
@@ -82,6 +90,7 @@ export function explain(a: Row, labels: Record<string, string> = {}) {
       : a.arithmetic_result === 'fits' ? `The proposal of ${amt(a.proposal)} fits. ${amt(a.remaining)} would remain.`
         : `The proposal of ${amt(a.proposal)} does not fit. It is short by ${amt(a.shortfall)}.`
   const tone: 'ok' | 'short' | 'unknown' = unavailable ? 'unknown' : a.arithmetic_result === 'fits' ? 'ok' : 'short'
+  const look = lookOf(a)
   const lines: Line[] = [
     {label: 'Observed balance', amount: amt(a.balance), sign: ''},
     ...(a.included as Row[]).map(o => ({label: labels[o.id] ?? `Obligation (${sourceText(o.source_ns, o.source_id)})`, amount: amt(o.outstanding), sign: '−' as const,
@@ -108,7 +117,7 @@ export function explain(a: Row, labels: Record<string, string> = {}) {
     ...((a.warnings as string[]).includes('clock_skew') ? [{term: 'Clock', detail: "The block time is slightly ahead of this server's clock, within the 5 s tolerance."}] : []),
     ...(a.last_known ? [{term: 'Last good reading', detail: `${amt(a.last_known.balance)} at block ${a.last_known.block_number}, ${durationText(a.last_known.age_seconds)} old. Context only: it is not used in the figures.`}] : [])
   ]
-  return {headline, tone, lines, excluded, facts, fixes: fixesFor(a.reasons as string[]), notice: a.notice as string, executionAuthorized: a.execution_authorized === true}
+  return {headline, tone, look, lines, excluded, facts, fixes: fixesFor(a.reasons as string[]), notice: a.notice as string, executionAuthorized: a.execution_authorized === true}
 }
 
 // Replay: the replayed figures must equal the original, field by field.
