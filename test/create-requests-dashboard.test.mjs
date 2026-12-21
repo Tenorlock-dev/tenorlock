@@ -208,7 +208,7 @@ test('KD4. server-rendered: the Obligations page fills its form in once after an
   assert.match(flying, /<button class="btn btn-primary" disabled>Record<\/button>/)
   assert.match(flying, /has not been answered yet\./)
   const agents = await render('views/AgentsView.vue')
-  assert.match(agents, /<button class="btn btn-primary" disabled>Create agent<\/button>/)
+  assert.match(agents, /<button class="(?:btn btn-primary|btn-primary btn)" disabled>Create agent<\/button>/)
   assert.match(agents, /has not been answered yet\./)
   forgetCreateForms()
 })

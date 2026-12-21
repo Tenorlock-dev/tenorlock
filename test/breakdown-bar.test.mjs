@@ -118,7 +118,7 @@ test('BB12. rounding: uneven floors still sum to exactly 1000, leftovers go to t
     const bar = breakdownBar(a({balance: String(b), owed: [String(o)], reserve: String((b - o) / 2n), proposal: String((b - o) / 3n)}))
     wellFormed(bar)
   }
-  assert.equal(overflowWidth({segments: [], overflow: 333}), '33.3%')
+  assert.equal(overflowWidth({segments: [], overflow: 333, overflowTiny: false}), '33.3%')
 })
 
 test('BB13. exact arithmetic only, malformed amounts draw nothing, and the bar on Explain carries no figure', () => {
@@ -133,4 +133,17 @@ test('BB13. exact arithmetic only, malformed amounts draw nothing, and the bar o
   const el = view.slice(view.indexOf('<div v-if="bar"'), view.indexOf('</div>', view.indexOf('</div>', view.indexOf('<div v-if="bar"')) + 1) + 6)
   assert.match(el, /^<div v-if="bar" [^>]*aria-hidden="true"/)
   assert.doesNotMatch(el, /\{\{|title=|aria-label/, 'no number, label or tooltip')
+})
+
+test('BB14. an excess under one thousandth is drawn past the track at the 2 px minimum, never hidden; none, none drawn', () => {
+  const bar = breakdownBar(a({balance: '1000000', owed: ['999999'], reserve: '2'}))
+  wellFormed(bar)
+  assert.deepEqual([bar.overflow, bar.overflowTiny], [0, true])
+  assert.equal(overflowWidth(bar), '2px')
+  const exact = breakdownBar(a({balance: '1000', owed: ['1000']}))
+  assert.deepEqual([exact.overflow, exact.overflowTiny], [0, false])
+  const big = breakdownBar(a({balance: '1000', owed: ['1100']}))
+  assert.deepEqual([big.overflow, big.overflowTiny, overflowWidth(big)], [100, false, '10.0%'])
+  const view = readFileSync(new URL('../app/src/views/ExplainView.vue', import.meta.url), 'utf8')
+  assert.match(view, /<span v-if="bar\.overflow \|\| bar\.overflowTiny" class="bar-over /)
 })

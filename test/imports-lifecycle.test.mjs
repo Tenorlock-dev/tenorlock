@@ -180,6 +180,7 @@ test('C7 the Imports page is wired to these rules', () => {
   }
   // Decisions and Apply wait for the comparison.
   assert.match(view, /:disabled="[^"]*review\(r\)\.blocked/)
-  assert.match(view, /v-if="preview\.status === 'previewed' && !block"/)
+  assert.match(view, /const applyOffered = computed\(\(\) => preview\.value\?\.status === 'previewed' && !block\.value\)/)
+  assert.match(view, /v-if="applyOffered"/)
   for (const text of [view, src('lib/importReview.ts')]) assert.doesNotMatch(text, /\u2014/)
 })

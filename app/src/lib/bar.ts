@@ -7,8 +7,9 @@ type Row = Record<string, any>
 export type SegmentKind = 'owed' | 'reserve' | 'proposal' | 'free'
 export type Segment = { kind: SegmentKind, share: number, tiny: boolean }
 // segments fill the track (their shares sum to exactly 1000). overflow is what the commitments, or the proposal,
-// exceed the balance by, in thousandths of the track, drawn past its end and capped at a third.
-export type Bar = { segments: Segment[], overflow: number }
+// exceed the balance by, in thousandths of the track, drawn past its end and capped at a third; overflowTiny marks
+// a positive excess under one thousandth, which is drawn at the minimum width rather than hidden.
+export type Bar = { segments: Segment[], overflow: number, overflowTiny: boolean }
 
 export const TRACK = 1000n
 export const OVERFLOW_CAP = 333
@@ -53,9 +54,9 @@ export function breakdownBar(a: Row): Bar | null {
   let overflow = 0
   if (excess > 0n) {
     const share = (excess * TRACK) / balance
-    overflow = share > BigInt(OVERFLOW_CAP) ? OVERFLOW_CAP : Math.max(1, Number(share))
+    overflow = share > BigInt(OVERFLOW_CAP) ? OVERFLOW_CAP : Number(share)
   }
-  return {segments, overflow}
+  return {segments, overflow, overflowTiny: excess > 0n && overflow === 0}
 }
 
 // CSS widths, made from the integers only at the end. A non-zero segment under one thousandth is drawn 2 px wide
@@ -68,5 +69,5 @@ export function segmentWidths(bar: Bar): string[] {
   return bar.segments.map((s, i) => s.tiny ? `${MIN_PX}px`
     : i === largest && tiny ? `calc(${percent(s.share)} - ${tiny * MIN_PX}px)` : percent(s.share))
 }
-// The overflow's width, as a share of the track it is drawn after.
-export const overflowWidth = (bar: Bar) => percent(bar.overflow)
+// The overflow's width, as a share of the track it is drawn after; a tiny one gets the same minimum as a segment.
+export const overflowWidth = (bar: Bar) => bar.overflowTiny ? `${MIN_PX}px` : percent(bar.overflow)

@@ -121,7 +121,7 @@ defineExpose({open})
         <input id="oe-out" v-model="form.outstanding" class="field" :readonly="busy || phase === 'uncertain' || phase === 'blocked'" inputmode="decimal" required></div>
       <div v-if="form.funding !== 'unfunded'"><label class="label" for="oe-esc">Amount in escrow ({{ assetOf(row.asset_id).symbol }})</label>
         <input id="oe-esc" v-model="form.escrow" class="field" :readonly="busy || phase === 'uncertain' || phase === 'blocked'" inputmode="decimal" required></div>
-      <p v-if="error" role="alert" class="text-sm text-danger sm:col-span-2">{{ error }}</p>
+      <p v-if="error" role="alert" class="text-sm sm:col-span-2" :class="phase === 'uncertain' ? 'text-unknown-ink' : 'text-danger'">{{ error }}</p>
       <p role="status" class="text-sm sm:col-span-2" :class="busy ? '' : 'sr-only'">{{ phase === 'working' ? 'Saving. Keep this open until it finishes.' : phase === 'slow' ? SLOW_TEXT : '' }}</p>
       <div class="flex flex-wrap justify-end gap-2 sm:col-span-2">
         <!-- aria-disabled, not disabled, so keyboard focus stays on the button while the request runs. -->

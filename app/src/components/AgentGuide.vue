@@ -62,7 +62,7 @@ async function copy(key: keyof typeof examples) {
         <summary class="cursor-pointer font-semibold">MCP configuration</summary>
         <div class="mt-2 space-y-2">
           <p>Use an MCP client that supports a remote <strong>Streamable HTTP</strong> server with custom headers, and that runs outside a browser. Endpoint: <span class="mono">https://&lt;your-tenorlock-host&gt;/mcp</span> (POST only). A common configuration shape follows; field names vary by client, and support by any particular client is not verified here. If your client can read values from environment variables, use that instead of writing secrets into a file.</p>
-          <pre class="scroll rounded bg-paper p-2 font-mono text-xs" tabindex="0" role="region" aria-label="MCP configuration example">{{ examples.mcp }}</pre>
+          <pre class="scroll rounded bg-info-bg p-2 font-mono text-xs" tabindex="0" role="region" aria-label="MCP configuration example">{{ examples.mcp }}</pre>
           <button type="button" class="btn" @click="copy('mcp')">Copy MCP example</button>
         </div>
       </details>
@@ -76,10 +76,10 @@ async function copy(key: keyof typeof examples) {
             <thead><tr><th scope="col">Tool</th><th scope="col">REST route</th><th scope="col">Arguments</th><th scope="col">Reads the chain</th></tr></thead>
             <tbody><tr v-for="t in AGENT_TOOLS" :key="t.id"><th scope="row" class="mono font-normal">{{ t.id }}</th><td class="mono">{{ t.rest }}</td><td>{{ t.args }}</td><td>{{ t.chain ? 'When the stored balance is over 60 s old' : 'No' }}</td></tr></tbody>
           </table></div>
-          <pre class="scroll rounded bg-paper p-2 font-mono text-xs" tabindex="0" role="region" aria-label="REST examples">{{ examples.rest }}</pre>
+          <pre class="scroll rounded bg-info-bg p-2 font-mono text-xs" tabindex="0" role="region" aria-label="REST examples">{{ examples.rest }}</pre>
           <button type="button" class="btn" @click="copy('rest')">Copy REST examples</button>
           <p>The same check as one raw MCP call:</p>
-          <pre class="scroll rounded bg-paper p-2 font-mono text-xs" tabindex="0" role="region" aria-label="Raw MCP call example">{{ examples.call }}</pre>
+          <pre class="scroll rounded bg-info-bg p-2 font-mono text-xs" tabindex="0" role="region" aria-label="Raw MCP call example">{{ examples.call }}</pre>
           <button type="button" class="btn" @click="copy('call')">Copy MCP call</button>
         </div>
       </details>
@@ -98,7 +98,7 @@ async function copy(key: keyof typeof examples) {
         <summary class="cursor-pointer font-semibold">Reading the response</summary>
         <div class="mt-2 space-y-2">
           <p>REST returns the assessment as JSON. MCP returns the same object as structured content, plus one line of text such as:</p>
-          <p class="mono rounded bg-paper p-2">{{ SUMMARY_EXAMPLE }}</p>
+          <p class="mono rounded bg-info-bg p-2">{{ SUMMARY_EXAMPLE }}</p>
           <dl class="grid gap-1 sm:grid-cols-[14rem_1fr]">
             <template v-for="f in RESPONSE_FIELDS" :key="f.field"><dt class="mono">{{ f.field }}</dt><dd>{{ f.meaning }}</dd></template>
           </dl>

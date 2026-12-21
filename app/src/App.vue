@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { checkSession, leavePage, loadMe, loadWallets, recheck as recheckRecords, state } from './store.ts'
+import { DELETION_UNCERTAIN, checkSession, leavePage, loadMe, loadWallets, recheck as recheckRecords, state } from './store.ts'
 import { DELETION_UNCONFIRMED_TEXT, ENDED_TEXT, INTERRUPTED_CHANGED_TEXT, INTERRUPTED_TEXT, UNAVAILABLE_TEXT, screenFor, shouldRecheck } from './lib/session.ts'
 import ExplainView from './views/ExplainView.vue'
 import WalletsView from './views/WalletsView.vue'
@@ -80,7 +80,7 @@ window.addEventListener('focus', recheck)
     </div>
     <div v-if="(state.error || state.uncertain && screen === 'dashboard') && screen !== 'signed_out'" role="alert" class="mb-4 space-y-2 text-sm">
       <p v-if="state.uncertain && screen === 'dashboard'" class="rounded-md border border-unknown-line bg-unknown-bg p-3 text-unknown-ink">{{ state.uncertainText }}</p>
-      <p v-if="state.error" class="rounded-md border border-danger bg-danger-bg p-3 text-danger">{{ state.error }}</p>
+      <p v-if="state.error" class="rounded-md border p-3" :class="state.error === DELETION_UNCERTAIN ? 'border-unknown-line bg-unknown-bg text-unknown-ink' : 'border-danger bg-danger-bg text-danger'">{{ state.error }}</p>
       <button v-if="state.uncertain && screen === 'dashboard'" class="btn mt-2" :disabled="state.busy" @click="recheckRecords">Check the records</button>
     </div>
     <p v-if="screen === 'checking'">Checking your sign-in.</p>

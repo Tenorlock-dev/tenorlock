@@ -35,6 +35,8 @@ const review = (r: Row): RowReview => reviews.value[r.row_no] ?? {lines: [], not
 // Why Apply is not offered for the shown open preview; null when it is.
 const block = computed(() => !preview.value || preview.value.status !== 'previewed' ? null
   : comparing.value ? 'Reading the register to compare it with this preview.' : applyBlock(preview.value, basis.value))
+// Apply is offered once a preview waits and nothing blocks it; it is then the page's one primary action.
+const applyOffered = computed(() => preview.value?.status === 'previewed' && !block.value)
 // After a refused send, the messages follow what is typed, so a corrected field clears its own message.
 watch([format, namespace, text], () => { if (errors.value.namespace || errors.value.text) errors.value = formErrors(format.value, namespace.value, text.value) })
 // The example uses the operator's first watched wallet, so it previews as new rows instead of unknown wallets.
@@ -167,7 +169,7 @@ onMounted(loadHistory)
         :aria-invalid="errors.text ? 'true' : undefined" :aria-describedby="errors.text ? 'imp-text-err' : undefined"></textarea>
         <p v-if="errors.text" id="imp-text-err" class="mt-1 text-sm font-semibold text-danger">{{ errors.text }}</p></div>
       <div class="flex flex-wrap gap-2">
-        <button class="btn btn-primary" :disabled="state.busy">Preview</button>
+        <button class="btn" :class="{'btn-primary': !applyOffered}" :disabled="state.busy">Preview</button>
         <button type="button" class="btn" :disabled="state.busy" @click="useExample">Fill in an example</button>
       </div>
       <p class="text-sm text-muted">A preview changes nothing. Amounts in files are in human units, such as 1250.50.</p>
@@ -213,7 +215,7 @@ onMounted(loadHistory)
           </tr>
         </tbody>
       </table></div>
-      <div v-if="preview.status === 'previewed' && !block" class="flex gap-2">
+      <div v-if="applyOffered" class="flex gap-2">
         <button class="btn btn-primary" :disabled="state.busy" @click="apply">Apply {{ conflicts.length ? `with ${conflicts.length} decision(s)` : '' }}</button>
         <button class="btn" :disabled="state.busy" @click="discard">Discard</button>
       </div>

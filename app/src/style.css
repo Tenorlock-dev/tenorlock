@@ -34,16 +34,25 @@
 @layer base {
   :focus-visible { outline: 3px solid var(--tl-focus); outline-offset: 2px; }
   button, input, select, textarea { font: inherit; }
+  /* Checkboxes and radio buttons: styled in the ink colour, at least 20 px. */
+  input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; accent-color: var(--tl-ink); vertical-align: middle; }
 }
 @layer components {
   /* Controls: 36 px targets, 44 px on touch screens. A disabled control keeps readable text: no opacity. */
-  .btn { @apply inline-flex min-h-9 items-center justify-center rounded-[7px] border border-control bg-surface px-3 py-1.5 text-sm font-medium text-ink hover:bg-paper disabled:cursor-not-allowed disabled:border-control disabled:bg-surface disabled:text-muted; }
-  .btn-primary { @apply border-ink bg-ink text-paper hover:bg-ink hover:underline; }
-  .btn-danger { @apply border-danger bg-surface text-danger hover:bg-danger-bg; }
+  .btn { @apply inline-flex min-h-9 items-center justify-center rounded-[7px] border border-control bg-surface px-3 py-1.5 text-sm font-medium text-ink; }
+  .btn-primary { @apply border-ink bg-ink text-paper; }
+  .btn-danger { @apply border-danger bg-surface text-danger; }
   /* A destructive action is filled only in the step that confirms it. */
-  .btn-danger-confirm { @apply border-danger bg-danger text-surface hover:bg-danger hover:underline; }
-  /* A button kept focusable while its request runs (aria-disabled): the same look as a disabled one. */
-  .btn-busy { @apply cursor-not-allowed border-control bg-surface text-muted hover:bg-surface hover:no-underline; }
+  .btn-danger-confirm { @apply border-danger bg-danger text-surface; }
+  /* A disabled button, or one kept focusable while its request runs (aria-disabled), looks the same, and hovering
+     never changes it: the hover rules below apply to usable buttons only. */
+  .btn:disabled, .btn-busy { @apply cursor-not-allowed border-control bg-surface text-muted; }
+  @media (hover: hover) {
+    .btn:hover:not(:disabled, [aria-disabled="true"]) { background-color: var(--tl-paper); }
+    .btn-primary:hover:not(:disabled, [aria-disabled="true"]) { background-color: var(--tl-ink); text-decoration-line: underline; }
+    .btn-danger:hover:not(:disabled, [aria-disabled="true"]) { background-color: var(--tl-danger-bg); }
+    .btn-danger-confirm:hover:not(:disabled, [aria-disabled="true"]) { background-color: var(--tl-danger); text-decoration-line: underline; }
+  }
   .field { @apply block min-h-9 w-full rounded-[7px] border border-control bg-surface px-2 py-1.5 text-sm text-ink; }
   .label { @apply block text-sm font-medium text-ink; }
   .card { @apply rounded-xl border border-rule bg-surface p-4; }
@@ -64,6 +73,6 @@
   .bar-free { background: var(--tl-fits-bg); }
   .bar-over { background: repeating-linear-gradient(-45deg, var(--tl-short-ink) 0 5px, transparent 5px 9px); }
   @media (pointer: coarse) {
-    .btn, .field { @apply min-h-11; }
+    .btn, .field, nav a { @apply min-h-11; }
   }
 }

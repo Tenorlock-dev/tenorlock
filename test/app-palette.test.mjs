@@ -39,13 +39,22 @@ test('AP2. the stylesheet loads exactly the two token files and switches the def
 let viteSkip = false
 try { await import('vite'); await import('@tailwindcss/vite') } catch { viteSkip = 'Vite not installed (run npm ci)' }
 
-test('AP3. the built CSS has no default palette variable and no colour outside the token values', {skip: viteSkip}, async () => {
+// The app's stylesheet as Vite and Tailwind build it, once for the tests that read it.
+let built = null
+async function builtCss() {
+  if (built) return built
   const { build } = await import('vite')
   const out = mkdtempSync(join(tmpdir(), 'tenorlock-app-css-'))
   try {
     await build({configFile: new URL('../app/vite.config.ts', import.meta.url).pathname, logLevel: 'silent', build: {outDir: out, emptyOutDir: true}})
     const assets = readdirSync(join(out, 'assets'))
-    const css = assets.filter(f => f.endsWith('.css')).map(f => readFileSync(join(out, 'assets', f), 'utf8')).join('\n')
+    return (built = assets.filter(f => f.endsWith('.css')).map(f => readFileSync(join(out, 'assets', f), 'utf8')).join('\n'))
+  } finally { rmSync(out, {recursive: true, force: true}) }
+}
+
+test('AP3. the built CSS has no default palette variable and no colour outside the token values', {skip: viteSkip}, async () => {
+  {
+    const css = await builtCss()
     assert.ok(css.length > 1000)
     assert.doesNotMatch(css, new RegExp(`--color-(?:${PALETTE}|white|black)\\b`), 'a default palette variable')
     assert.doesNotMatch(css, /oklch\(/, 'a default palette value')
@@ -59,5 +68,39 @@ test('AP3. the built CSS has no default palette variable and no colour outside t
       ['bg-surface', 'background-color', 'tl-surface'], ['text-danger', 'color', 'tl-danger'], ['bg-danger-bg', 'background-color', 'tl-danger-bg'],
       ['bg-unknown-bg', 'background-color', 'tl-unknown-bg'], ['text-unknown-ink', 'color', 'tl-unknown-ink'], ['text-link', 'color', 'tl-link']])
       assert.ok(css.includes(`.${cls}{${prop}:var(--${token})}`), cls)
-  } finally { rmSync(out, {recursive: true, force: true}) }
+  }
+})
+
+// Contrast of the pairs the dashboard uses that the shared token test does not list yet. The token test stays as it
+// is; these pairs move there at the next coordinated token change.
+const tokenValue = name => norm(TOKEN_FILES.map(read).join('\n').match(new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{3,6})`))[1])
+const luminance = hex => {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+const ratio = (a, b) => { const [x, y] = [luminance(tokenValue(a)), luminance(tokenValue(b))].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05) }
+
+test('AP4. the dashboard\'s own colour pairs: text at 4.5:1, the bar track edge at 3:1', () => {
+  for (const [fg, bg] of [['tl-surface', 'tl-danger'], ['tl-unknown-ink', 'tl-paper'], ['tl-muted', 'tl-unknown-bg']])
+    assert.ok(ratio(fg, bg) >= 4.5, `--${fg} on --${bg} is ${ratio(fg, bg).toFixed(2)}:1`)
+  // The filled destructive button: white text on the danger fill.
+  assert.match(read('app/src/style.css'), /\.btn-danger-confirm \{ @apply border-danger bg-danger text-surface; \}/)
+  // The breakdown bar's track shows where the balance ends with a control-line edge, which holds 3:1 on the white
+  // card and on paper (the free segment's own fill is too pale to mark it).
+  for (const bg of ['tl-surface', 'tl-paper']) assert.ok(ratio('tl-control-line', bg) >= 3, `edge on --${bg}`)
+  assert.ok(ratio('tl-fits-bg', 'tl-surface') < 3, 'why the edge is needed')
+  assert.match(read('app/src/views/ExplainView.vue'), /<div v-if="bar"[^>]*>\s*<div class="flex h-4 overflow-hidden rounded-\[7px\] border border-control">/)
+})
+
+test('AP5. a disabled or busy button keeps its readable look on hover; touch targets and checkboxes are sized', {skip: viteSkip}, async () => {
+  const css = await builtCss()
+  const hovers = [...css.matchAll(/([^{}]*\.btn[\w-]*:hover[^{]*)\{/g)].map(m => m[1].trim())
+  assert.ok(hovers.length >= 4, 'hover rules for the buttons')
+  for (const sel of hovers) for (const part of sel.split(/,(?![^(]*\))/))
+    assert.match(part, /:not\(:disabled,\s*\[aria-disabled=["']?true["']?\]\)/, `hover rule without the disabled guard: ${part}`)
+  assert.match(css, /\.btn:disabled,\s*\.btn-busy\{cursor:not-allowed;border-color:var\(--tl-control-line\);background-color:var\(--tl-surface\);color:var\(--tl-muted\)\}/)
+  // Coarse pointers: buttons, fields and the section links are 44 px; checkboxes and radio buttons 20 px in ink.
+  const coarse = css.slice(css.indexOf('@media (pointer:coarse)'))
+  assert.match(coarse, /^@media \(pointer:coarse\)\{\.btn,\.field,nav a\{min-height:calc\(var\(--spacing\) \* 11\)\}\}/)
+  assert.match(css, /input\[type=checkbox\],\s*input\[type=radio\]\{width:20px;height:20px;accent-color:var\(--tl-ink\)/)
 })

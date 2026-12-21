@@ -118,10 +118,10 @@ const changes = computed(() => {
       <div class="card">
         <h2 class="mb-2 text-lg font-semibold">How it adds up</h2>
         <div v-if="bar" class="relative mb-3 w-3/4" aria-hidden="true" data-bar>
-          <div class="flex h-4 overflow-hidden rounded-[7px] border border-rule-strong">
+          <div class="flex h-4 overflow-hidden rounded-[7px] border border-control">
             <span v-for="(s, i) in bar.segments" :key="s.kind" class="block h-full shrink-0" :class="'bar-' + s.kind" :style="{width: barWidths[i]}"></span>
           </div>
-          <span v-if="bar.overflow" class="bar-over absolute left-full top-0 block h-4" :style="{width: overflowWidth(bar)}"></span>
+          <span v-if="bar.overflow || bar.overflowTiny" class="bar-over absolute left-full top-0 block h-4" :style="{width: overflowWidth(bar)}"></span>
         </div>
         <div class="scroll" tabindex="0" role="region" aria-label="How it adds up table"><table class="table">
           <caption class="sr-only">Balance, deductions, reserve and result</caption>

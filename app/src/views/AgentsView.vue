@@ -82,7 +82,7 @@ onMounted(load)
       <div><label class="label" for="ag-name">Agent name</label><input id="ag-name" v-model="name" class="field" required maxlength="60"></div>
       <div><label class="label" for="ag-days">Expires after</label>
         <select id="ag-days" v-model="days" class="field"><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option></select></div>
-      <button class="btn btn-primary" :disabled="state.busy || inFlight">Create agent</button>
+      <button class="btn" :class="{'btn-primary': editing === null}" :disabled="state.busy || inFlight">Create agent</button>
       <p v-if="inFlight" class="text-sm">{{ IN_FLIGHT_TEXT }}</p>
     </form>
 

@@ -144,7 +144,7 @@ defineExpose({open})
       </div>
       <!-- Always present while open, so screen readers announce each change of state. -->
       <p role="status" class="text-sm" :class="busy ? '' : 'sr-only'">{{ phase === 'working' ? 'Working on it. Keep this open until it finishes.' : phase === 'slow' ? SLOW_TEXT : '' }}</p>
-      <p v-if="phase === 'failed' || phase === 'uncertain' || phase === 'blocked'" role="alert" class="text-sm text-danger">{{ outcomeText }}</p>
+      <p v-if="phase === 'failed' || phase === 'uncertain' || phase === 'blocked'" role="alert" class="text-sm" :class="phase === 'uncertain' ? 'text-unknown-ink' : 'text-danger'">{{ outcomeText }}</p>
       <div class="flex flex-wrap justify-end gap-2">
         <!-- aria-disabled, not disabled, so keyboard focus stays on the button while the request runs. -->
         <button type="button" class="btn" :class="busy ? 'btn-busy' : ''" :aria-disabled="busy ? 'true' : undefined" @click="dismiss">{{ phase === 'uncertain' || phase === 'blocked' ? 'Close and check' : ask.dismiss ?? 'Cancel' }}</button>

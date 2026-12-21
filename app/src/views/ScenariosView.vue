@@ -197,7 +197,7 @@ function download(kindOf: 'csv' | 'json') {
         </table></div>
         <h3 class="mt-4 text-sm font-semibold">Due soon in this scenario</h3>
         <ul class="text-sm">
-          <li v-for="s in result.schedules" :key="s.days">Within {{ s.days }} day{{ s.days === 1 ? '' : 's' }} (including overdue): {{ show(s.near_term, asset) }}</li>
+          <li v-for="s in result.schedules" :key="s.days">Within {{ s.days }} day{{ s.days === 1 ? '' : 's' }} (including overdue): <span class="whitespace-nowrap">{{ show(s.near_term, asset) }}</span></li>
         </ul>
       </article>
 
@@ -215,7 +215,7 @@ function download(kindOf: 'csv' | 'json') {
           </table></div>
         </div>
         <ol v-if="timeline" class="mb-4 text-sm">
-          <li v-for="p in timeline.points" :key="p.id">{{ p.due_at }}{{ p.overdue ? ' (overdue)' : '' }}: {{ p.id }}, left after {{ signed(p.left_after) }}</li>
+          <li v-for="p in timeline.points" :key="p.id">{{ p.due_at }}{{ p.overdue ? ' (overdue)' : '' }}: {{ p.id }}, left after <span class="whitespace-nowrap">{{ signed(p.left_after) }}</span></li>
         </ol>
         <div v-if="features.has('scenario_export')" class="flex gap-2">
           <button class="btn" type="button" @click="download('csv')">Download CSV</button>
