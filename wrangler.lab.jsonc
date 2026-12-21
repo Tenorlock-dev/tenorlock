@@ -1,0 +1,34 @@
+// The public holder lab Worker, tenorlock-holder-lab. LOCAL CONFIGURATION ONLY: there are no routes, no custom
+// domain and no workers.dev URL, the database ID is an all-zero placeholder (the database is not created), and the
+// token, threshold and origin are empty, so every holder route fails closed (503) until they are set. Creating the
+// database, the rate-limit namespace, any secret or a deploy each need the owner's explicit approval.
+// Local use: npm run dev:lab (lab/dev.mjs), which builds nothing and talks to no network: see that file.
+{
+  "name": "tenorlock-holder-lab",
+  "main": "src/lab/main.ts",
+  "compatibility_date": "2025-10-01",
+  // The page, built with `npm run build:lab`. The Worker runs first for every request: it canonicalizes the path
+  // before anything is served, so no spelling of /premium can reach a gated file without the pass check. Static
+  // headers for the page are in lab/public/_headers; the Worker adds the same ones to everything it returns.
+  "assets": {"directory": "./lab/dist", "binding": "ASSETS", "run_worker_first": true},
+  "workers_dev": false,
+  "preview_urls": false,
+  "d1_databases": [
+    // Placeholder: this database does not exist. Local runs use the emulated one under .wrangler/state.
+    {"binding": "LAB", "database_name": "tenorlock-holder-lab", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations-lab"}
+  ],
+  // Per IP, approximate and per location. Keys: "lab:<ip>" for challenges, "lab-verify:<ip>" for verifies.
+  "ratelimits": [{"name": "LAB_RATE_LIMIT", "namespace_id": "4701", "simple": {"limit": 20, "period": 60}}],
+  // Empty values fail closed. LAB_CHAIN_ID is the testnet for every local run. HOLDER_UNLOCK stays "off" here:
+  // only the exact value "on" turns the holder routes on (lab/dev.mjs sets it for a local run).
+  "vars": {
+    "LAB_ORIGIN": "", "LAB_CHAIN_ID": "46630", "TOKEN_ADDRESS": "", "TOKEN_DECIMALS": "", "HOLDER_THRESHOLD": "",
+    "PASS_TTL_S": "86400", "FANOUT_PER_DAY": "5", "RPC_DAILY_CAP": "1000", "HOLDER_UNLOCK": "off", "TURNSTILE_MODE": ""
+  },
+  // Worker secrets: never in this file, a command argument or a log. lab/dev.mjs generates synthetic ones per run.
+  "secrets": {"required": ["LAB_RPC_URL", "LAB_PASS_KEYS", "LAB_ADDRESS_KEY", "TURNSTILE_SECRET"]},
+  // Only the lab's own allow-listed log line (route, status, outcome): Cloudflare's automatic invocation logs stay
+  // off, query strings are redacted, traces and error grouping are off.
+  "observability": {"logs": {"enabled": true, "invocation_logs": false, "head_sampling_rate": 1}, "traces": {"enabled": false},
+    "issues": {"enabled": false}, "redact_query_string": true}
+}

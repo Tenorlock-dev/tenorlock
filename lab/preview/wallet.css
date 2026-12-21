@@ -1,0 +1,18 @@
+/* The synthetic test wallet's panel (local preview only). Deliberately unlike the lab's own look: grey and dashed,
+   so it reads as a stand-in for a wallet's window, not part of the page. */
+.pw { position: fixed; right: 12px; bottom: 12px; z-index: 50; width: min(340px, calc(100vw - 24px)); max-height: calc(100vh - 24px);
+  overflow: auto; background: #f1f1f1; color: #111; border: 2px dashed #555; border-radius: 10px; padding: 12px;
+  font: 14px/1.4 system-ui, sans-serif; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); }
+.pw p { margin: 0 0 8px; }
+.pw-title { font-weight: 700; }
+.pw label { display: block; font-weight: 600; margin-bottom: 4px; }
+.pw select, .pw button { font: inherit; min-height: 44px; border: 2px solid #333; border-radius: 6px; background: #fff; color: #111; padding: 6px 10px; }
+.pw select { width: 100%; margin-bottom: 6px; }
+.pw button { cursor: pointer; margin: 4px 8px 0 0; }
+.pw .pw-yes { background: #111; color: #fff; }
+.pw-mono { font: 12px ui-monospace, monospace; word-break: break-all; }
+.pw-prompt { border-top: 1px solid #888; margin-top: 8px; padding-top: 8px; }
+.pw-prompt pre { white-space: pre-wrap; word-break: break-word; font: 12px ui-monospace, monospace; background: #fff; border: 1px solid #888;
+  padding: 8px; max-height: 220px; overflow: auto; }
+.pw-ask { font-weight: 700; }
+.pw button:focus-visible, .pw select:focus-visible { outline: 3px solid #b8341a; outline-offset: 2px; }
