@@ -4,6 +4,11 @@
   "workers_dev": false,
   "preview_urls": false,
   "routes": [{ "pattern": "tenorlock.com", "custom_domain": true }],
+  "build": {
+    // The release check, found from whichever folder inside coming-soon/ wrangler starts in (wrangler runs the build
+    // command there). It refuses the deploy on any failure.
+    "command": "node -e \"const f=require('fs'),p=require('path');let d=process.cwd();for(;;){if(f.existsSync(p.join(d,'wrangler.jsonc'))&&f.existsSync(p.join(d,'scripts','release-check.mjs')))break;const u=p.dirname(d);if(u===d){console.error('release check: no scripts/release-check.mjs above '+process.cwd()+', FAILED, do not deploy');process.exit(1)}d=u}import(require('url').pathToFileURL(p.join(d,'scripts','release-check.mjs'))).then(m=>m.main([]),e=>{console.error(e);process.exit(1)})\""
+  },
   "assets": {
     "directory": "./public",
     "not_found_handling": "404-page",

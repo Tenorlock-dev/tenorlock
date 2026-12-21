@@ -7,7 +7,9 @@
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "dev": "wrangler dev --local --port 8790",
-    "check:deploy": "wrangler deploy --dry-run"
+    "check:deploy": "node scripts/release-check.mjs && wrangler deploy --dry-run",
+    "deploy": "node scripts/release-check.mjs && wrangler deploy",
+    "release:check": "node scripts/release-check.mjs"
   },
   "devDependencies": {"wrangler": "^4.176.0"}
 }

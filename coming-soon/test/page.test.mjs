@@ -6,10 +6,63 @@
 // Run: node --test test/*.test.mjs (from coming-soon/)
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync } from 'node:fs'
+// An em dash (or the two- and three-em dashes) as a character, an HTML reference with or without ';' (151 is the
+// legacy Windows-1252 code browsers map to it), a CSS escape or a JavaScript escape.
+const EM_DASH = /[\u2014\u2e3a\u2e3b]|&mdash;?|&#0*(?:8212|151|11834|11835)(?![0-9])|&#x0*(?:2014|97|2e3a|2e3b)(?![0-9a-f])|\\0*(?:2014|2e3a|2e3b)(?![0-9a-f])|\\u(?:2014|2e3a|2e3b)|\\u\{0*(?:2014|2e3a|2e3b)\}/i
+import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const root = new URL('../', import.meta.url)
 const read = path => readFileSync(new URL(path, root), 'utf8')
+// Comments, tags and entities read the way a browser reads them: "<!-->" and "--!>" end comments, quoted attribute
+// values may hold ">", unquoted ones may hold an apostrophe, and entities decode with or without ';'.
+const stripComments = html => html.replace(/<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<[!?](?!--)[^>]*>/g, '')
+const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', shy: '', sol: '/', period: '.', colon: ':', num: '#' }
+const decodeText = t => t.replace(/&#(x[0-9a-f]+|[0-9]+);?|&([a-z][a-z0-9]*)(;?)/gi, (e, num, name, semi) => {
+  if (num) { const c = /^x/i.test(num) ? parseInt(num.slice(1), 16) : parseInt(num, 10); return c > 0 && c <= 0x10ffff ? String.fromCodePoint(c) : ' ' }
+  const key = name.toLowerCase()
+  if (semi && key in NAMED) return NAMED[key]
+  const prefix = ['nbsp', 'shy', 'amp', 'quot', 'lt', 'gt'].find(l => key.startsWith(l))
+  return prefix ? NAMED[prefix] + name.slice(prefix.length) + semi : (semi ? ' ' : e)
+}).replace(/[\p{Default_Ignorable_Code_Point}\u0000]/gu, '')
+function parseTags (html) {
+  html = stripComments(html)
+  const out = []
+  const re = /<(\/?)([a-z][^\s/>]*)/gi
+  let m
+  while ((m = re.exec(html))) {
+    let i = m.index + m[0].length
+    const attrs = []
+    while (i < html.length) {
+      while (i < html.length && /[\s/]/.test(html[i])) i++
+      if (i >= html.length || html[i] === '>') break
+      let name = html[i++]
+      while (i < html.length && !/[\s/>=]/.test(html[i])) name += html[i++]
+      while (i < html.length && /\s/.test(html[i])) i++
+      let value = ''
+      if (html[i] === '=') {
+        i++
+        while (i < html.length && /\s/.test(html[i])) i++
+        if (html[i] === '"' || html[i] === "'") { const q = html[i++]; const end = html.indexOf(q, i); value = html.slice(i, end < 0 ? html.length : end); i = end < 0 ? html.length : end + 1 }
+        else while (i < html.length && !/[\s>]/.test(html[i])) value += html[i++]
+      }
+      attrs.push([name.toLowerCase(), decodeText(value).trim()])
+    }
+    out.push({ start: m.index, end: Math.min(i + 1, html.length), name: m[2].toLowerCase(), attrs })
+    re.lastIndex = i
+  }
+  return { html, tags: out }
+}
+// Every reference a page makes, in any quoting, entity-decoded.
+const references = html => parseTags(html).tags.flatMap(t => [
+  ...t.attrs.filter(([n]) => ['href', 'src', 'action', 'formaction', 'data', 'poster'].includes(n.replace(/^[a-z-]+:/, ''))).map(([, v]) => v),
+  ...t.attrs.filter(([n]) => n === 'srcset' || n === 'imagesrcset').flatMap(([, v]) => v.split(',').map(c => c.trim().split(/\s+/)[0]).filter(Boolean)),
+  ...(t.name === 'meta' && t.attrs.some(([n, v]) => n === 'http-equiv' && v.toLowerCase() === 'refresh')
+    ? t.attrs.filter(([n]) => n === 'content').map(([, v]) => (/^[\s0-9.]+[;,\s]*(?:url\s*=\s*)?['"]?([^'"]*)/i.exec(v) ?? [])[1] ?? '') : [])
+])
+// The text with every tag removed and entities decoded, joined with no white space, so a word split by tags reads whole.
+const flatText = html => { const t = parseTags(html); let out = ''; let at = 0; for (const g of t.tags) { out += t.html.slice(at, g.start); at = g.end } return decodeText(out + t.html.slice(at)).replace(/\s+/g, '') }
 const pages = ['public/index.html', 'public/404.html']
 // The lock-shaped T from tenorlock.com (owner-approved asset reuse, 2026-12-18).
 const TENORLOCK_MARK = 'M34.5 37.5V30a13.5 13.5 0 0 1 27 0v7.5'
@@ -22,9 +75,47 @@ const cents = s => {
   return m[1] ? -v : v
 }
 
+// Released: the holder token page is served. Home and 404 then carry the footer link list, exactly this one, and
+// only there may the lab link and "Holder token" appear. Before the release neither page has it.
+// The build step: node runs the release check directly, found from whichever folder inside the site wrangler starts in.
+const RELEASE_CHECK_BUILD = `node -e "const f=require('fs'),p=require('path');let d=process.cwd();for(;;){if(f.existsSync(p.join(d,'wrangler.jsonc'))&&f.existsSync(p.join(d,'scripts','release-check.mjs')))break;const u=p.dirname(d);if(u===d){console.error('release check: no scripts/release-check.mjs above '+process.cwd()+', FAILED, do not deploy');process.exit(1)}d=u}import(require('url').pathToFileURL(p.join(d,'scripts','release-check.mjs'))).then(m=>m.main([]),e=>{console.error(e);process.exit(1)})"`
+const RELEASED = ['public/token.html', 'public/token/index.html'].some(p => existsSync(new URL(p, root)))
+const FOOTER_LIST = /<ul class="links" aria-label="More">\n<li><a href="(https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+\/)">Scenario lab<\/a><\/li>\n<li><a href="\/token">Holder token<\/a><\/li>\n<li><a href="\/privacy">Privacy<\/a><\/li>\n<li><a href="\/terms">Terms<\/a><\/li>\n<\/ul>\n(?=<p>© 2026 TENORLOCK<\/p>)/
+// A served file for a local path; an extensionless path serves x.html or x/index.html.
+const served = url => {
+  const file = url === '/' ? 'public/index.html' : `public${url}`
+  if (existsSync(new URL(file, root))) return true
+  return !/\.[a-z0-9]+$/i.test(url) && [`${file}.html`, `${file}/index.html`].some(f => existsSync(new URL(f, root)))
+}
+
 for (const page of pages) {
-  const html = read(page)
+  const full = read(page)
+  const list = FOOTER_LIST.exec(full)
+  // The page with the footer list taken out: every rule below applies to it unchanged.
+  const html = list ? full.replace(list[0], '') : full
   const words = text(html)
+
+  test(`${page}: no holder link outside the footer list`, () => {
+    for (const ref of references(html)) {
+      let url
+      try { url = new URL(ref, `https://tenorlock.com/${page === 'public/index.html' ? '' : '404'}`) } catch { assert.fail(`unreadable reference ${ref}`) }
+      let path = url.pathname
+      try { path = decodeURIComponent(path) } catch {}
+      path = path.toLowerCase().replace(/\/+$/, '').replace(/(\/index)?\.html?$/, '')
+      if (url.origin === 'https://tenorlock.com') assert.doesNotMatch(path, /^\/(token|token\.json|privacy|terms|holder)(\/|$)/, `holder link ${ref}`)
+      if (list) assert.notEqual(url.origin, new URL(list[1]).origin, `lab link ${ref} outside the list`)
+    }
+  })
+
+  test(`${page}: the footer link list is there exactly when the holder pages are`, () => {
+    assert.equal(Boolean(list), RELEASED, RELEASED ? 'the release adds the list just before the copyright line' : 'no list before the release')
+    assert.doesNotMatch(html, /class="links"|Holder token|Scenario lab/, 'nothing of the list outside its one exact place')
+    if (list) {
+      assert.ok(full.indexOf(list[0]) > full.indexOf('<footer class="site-footer">'), 'the list is in the footer')
+      assert.doesNotMatch(list[1], /\.invalid\/$|tenorlock\.com\/$/, 'the lab link is the real lab, not a placeholder or this site')
+      for (const path of ['/token', '/privacy', '/terms']) assert.ok(served(path), `${path} is served`)
+    }
+  })
 
   test(`${page}: basic document structure`, () => {
     assert.match(html, /^<!doctype html>/i)
@@ -46,7 +137,7 @@ for (const page of pages) {
     for (const banned of [/<style/i, /<script(?![^>]*\bsrc="\/assets\/(demo|motion)\.js")/i, /<form/i, /<textarea/i, /<select/i, /<iframe/i, /mailto:/i, /\bon[a-z]+=/i, /turnstile/i, /<(input|button)[^>]*\bname="/i, /type="email"/i]) {
       assert.doesNotMatch(html, banned)
     }
-    for (const [, url] of html.matchAll(/(?:href|src)="([^"]*)"/g)) {
+    for (const url of references(html)) {
       assert.match(url, /^(\/(?!\/)|#[a-z][\w-]*$)/, `non-local URL: ${url}`)
     }
     // Link previews need absolute URLs; they may point only at tenorlock.com, and only from these meta tags.
@@ -55,15 +146,16 @@ for (const page of pages) {
   })
 
   test(`${page}: no em dashes or emoji in copy`, () => {
-    assert.doesNotMatch(html, /—|&mdash;|&#8212;|&#x2014;/i)
+    for (const probe of ['\u2014', '&mdash;', '&mdash', '&#8212;', '&#8212', '&#x2014;', '&#x2014', '&#X2014', '&#151;', '&#x97;']) assert.match(probe, EM_DASH, probe)
+    assert.doesNotMatch('&#82120; &#x20140', EM_DASH)
+    assert.doesNotMatch(html, EM_DASH)
     assert.doesNotMatch(words.replaceAll('©', ''), /\p{Extended_Pictographic}/u)
   })
 
   test(`${page}: local links and anchors resolve`, () => {
-    for (const [, url] of html.matchAll(/(?:href|src)="([^"]*)"/g)) {
+    for (const url of references(html)) {
       if (url.startsWith('#')) { assert.match(html, new RegExp(`id="${url.slice(1)}"`), `missing anchor ${url}`); continue }
-      const file = url === '/' ? 'public/index.html' : `public${url}`
-      assert.ok(existsSync(new URL(file, root)), `missing target for ${url}`)
+      assert.ok(served(url), `missing target for ${url}`)
     }
   })
 
@@ -90,8 +182,20 @@ for (const page of pages) {
     const body = words.replace('© 2026 TENORLOCK', '')
     assert.doesNotMatch(body, /solven|guarantee|verified|audited|trusted by|customers|\busers\b|launch(es|ing)? (on|in)|live on|mainnet|countdown|\b20\d\d\b|\bQ[1-4]\b/i)
     assert.doesNotMatch(body, /\btokens?\b|\bairdrop|\bpresale|\binvest|waitlist|sign up|connect (your )?wallet/i)
+    // Also on the text read whole: entities decoded and words split by tags joined.
+    assert.doesNotMatch(flatText(html).replace('©2026TENORLOCK', ''), /token|airdrop|presale|invest|waitlist|signup|connect(your)?wallet/i)
   })
 }
+
+test('every served text file: no em dash in any spelling', () => {
+  for (const probe of ['\u2014', '\u2e3a', '&#x2E3A;', '&#11834', '\\2014', '\\002014 ', '\\u2014', '\\u{2014}', '&#151', '&mdash']) assert.match(probe, EM_DASH, probe)
+  assert.doesNotMatch('&#82120; \\20140 \\u2013', EM_DASH)
+  const dir = fileURLToPath(new URL('public/', root))
+  const walk = d => readdirSync(d).flatMap(f => statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : [join(d, f)])
+  const files = walk(dir).filter(f => /\.(html?|css|m?js|json|webmanifest|txt|svg|xml)$|\/_(headers|redirects)$/.test(f))
+  assert.ok(files.some(f => f.endsWith('.css')) && files.some(f => f.endsWith('.js')))
+  for (const f of files) assert.doesNotMatch(readFileSync(f, 'utf8'), EM_DASH, relative(dir, f))
+})
 
 test('index.html: approved narration and network line', () => {
   const words = text(read('public/index.html'))
@@ -239,8 +343,23 @@ test('_headers: strict CSP with same-origin CSS and script only', () => {
   }
 })
 
+test('no other wrangler config where wrangler would look', () => {
+  // wrangler.json and wrangler.toml take precedence over wrangler.jsonc, a second wrangler.jsonc in a subfolder wins
+  // when wrangler starts there, and .wrangler/deploy/config.json redirects to another config. With either, wrangler would never run this config's release check, so the suite refuses them
+  // anywhere in this folder tree and in its parents up to the repository root.
+  const site = fileURLToPath(root)
+  const found = []
+  const walk = d => { for (const f of readdirSync(d)) { const p = join(d, f); if (f === 'node_modules') continue; if (statSync(p).isDirectory()) { if (f === '.wrangler' && existsSync(join(p, 'deploy', 'config.json'))) found.push(join(p, 'deploy', 'config.json')); walk(p) } else if (f === 'wrangler.json' || f === 'wrangler.toml' || (f === 'wrangler.jsonc' && p !== join(site, 'wrangler.jsonc'))) found.push(p) } }
+  walk(site)
+  for (let d = join(site, '..'); ; d = join(d, '..')) {
+    for (const f of ['wrangler.json', 'wrangler.toml', join('.wrangler', 'deploy', 'config.json')]) if (existsSync(join(d, f))) found.push(join(d, f))
+    if (existsSync(join(d, '.git')) || join(d, '..') === d) break
+  }
+  assert.deepEqual(found, [])
+})
+
 test('wrangler.jsonc: static assets only, no bindings, no public preview URLs', () => {
-  const config = JSON.parse(read('wrangler.jsonc'))
+  const config = JSON.parse(read('wrangler.jsonc').replace(/^\s*\/\/.*$/gm, ''))
   assert.equal(config.name, 'tenorlock-soon')
   assert.deepEqual(config.routes, [{ pattern: 'tenorlock.com', custom_domain: true }])
   assert.equal(config.main, undefined, 'no Worker script')
@@ -248,7 +367,9 @@ test('wrangler.jsonc: static assets only, no bindings, no public preview URLs', 
   assert.equal(config.preview_urls, false)
   assert.equal(config.assets.directory, './public')
   assert.equal(config.assets.not_found_handling, '404-page')
-  const allowed = new Set(['name', 'compatibility_date', 'workers_dev', 'preview_urls', 'assets', 'routes'])
+  // The one build step is the release check, which runs before every deploy and stops it on failure.
+  if ('build' in config) assert.deepEqual(config.build, { command: RELEASE_CHECK_BUILD })
+  const allowed = new Set(['name', 'compatibility_date', 'workers_dev', 'preview_urls', 'assets', 'routes', 'build'])
   for (const key of Object.keys(config)) assert.ok(allowed.has(key), `unexpected config key ${key}`)
 })
 
@@ -466,5 +587,5 @@ test('index.html: link preview (Open Graph and X card) with a same-site 1200x630
   assert.equal(png.subarray(1, 4).toString(), 'PNG')
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1200, 630])
   assert.ok(png.length < 100_000, `og.png is ${png.length} bytes`)
-  for (const v of [meta('og:title'), meta('og:description'), meta('og:image:alt')]) assert.doesNotMatch(v, /—|token|Robinhood|partner|official|guarantee/i)
+  for (const v of [meta('og:title'), meta('og:description'), meta('og:image:alt')]) assert.doesNotMatch(v, /\u2014|token|Robinhood|partner|official|guarantee/i)
 })
