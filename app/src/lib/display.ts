@@ -39,6 +39,20 @@ export function codeText(kind: keyof typeof CODES, code: string | null | undefin
   return CODES[kind]?.[code] ?? code.replaceAll('_', ' ')
 }
 
+// An observation's age in readable units: "45 s", "9 min 23 s", "2 h 5 min", "3 d 4 h". Seconds are kept below an
+// hour, where the freshness limits sit (60 s and 15 minutes), so an age never reads as on the other side of one.
+// The value is the API's whole number of seconds, written as it is: nothing is rounded up, and a missing age is
+// written as missing. A negative age (an observation ahead of this server's clock) says so.
+export function durationText(seconds: number | null | undefined, missing = 'unknown'): string {
+  if (seconds === null || seconds === undefined || !Number.isInteger(seconds)) return missing
+  if (seconds < 0) return `${-seconds} s ahead of the clock`
+  if (seconds < 60) return `${seconds} s`
+  const m = Math.floor(seconds / 60), h = Math.floor(m / 60), d = Math.floor(h / 24)
+  if (d) return `${d} d ${h % 24} h`
+  if (h) return `${h} h ${m % 60} min`
+  return seconds % 60 ? `${m} min ${seconds % 60} s` : `${m} min`
+}
+
 export const assetSymbol = (assetId: string) => assetId.endsWith('slip44:60') ? 'ETH' : 'USDG'
 
 // Where an obligation came from: entered in the dashboard, or an import source with the file's own ID.

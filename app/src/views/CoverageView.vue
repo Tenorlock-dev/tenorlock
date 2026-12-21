@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { run, state } from '../store.ts'
 import { shared } from '../setup.ts'
-import { codeText, formatInstant } from '../lib/display.ts'
+import { codeText, durationText, formatInstant } from '../lib/display.ts'
 import { observationText } from '../lib/onboarding.ts'
 
 const report = ref<Record<string, any> | null>(null)
@@ -27,7 +27,7 @@ onMounted(async () => { const r = await run(() => shared<Record<string, any>>('/
         <thead><tr><th scope="col">Wallet</th><th scope="col">Asset</th><th scope="col">Status</th><th scope="col">Freshness</th><th scope="col">Age</th></tr></thead>
         <tbody><tr v-for="f in report.freshness" :key="f.wallet_id + f.asset_id">
           <td>{{ walletLabel(f.wallet_id) }}</td><td>{{ f.asset_id.endsWith('slip44:60') ? 'ETH' : 'USDG' }}</td><td>{{ observationText(f.status) }}</td><td>{{ codeText('freshness', f.freshness) }}</td>
-          <td>{{ f.observation_age_seconds === null ? 'unknown' : f.observation_age_seconds + ' s' }}</td></tr></tbody>
+          <td>{{ durationText(f.observation_age_seconds) }}</td></tr></tbody>
       </table></div>
     </div>
   </section>

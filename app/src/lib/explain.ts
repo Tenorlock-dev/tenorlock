@@ -2,7 +2,7 @@
 // what remains, with every assumption behind them. Built from the assessment exactly as the API returned it:
 // nothing is recomputed here, and a missing figure stays "Unknown", never zero.
 import { show } from './amounts.ts'
-import { formatDue, formatInstant, codeText, sourceText } from './display.ts'
+import { formatDue, formatInstant, codeText, durationText, sourceText } from './display.ts'
 
 type Row = Record<string, any>
 export type Line = { label: string, amount: string, sign: '' | '−' | '=' , note?: string }
@@ -100,13 +100,13 @@ export function explain(a: Row, labels: Record<string, string> = {}) {
     {term: 'Reliability', detail: `${String(a.reliability).charAt(0).toUpperCase()}${String(a.reliability).slice(1)}.` + ((a.reasons as string[]).length ? ' ' + (a.reasons as string[]).map(r => REASON_TEXT[r] ?? r).join(' ') : '')},
     {term: 'Ownership', detail: 'Unverified. TENORLOCK watches this address; it does not prove who controls it.'},
     {term: 'Freshness', detail: a.freshness === null ? 'Unknown: there is no valid observation.'
-      : `${FRESHNESS_TEXT[a.freshness] ?? a.freshness} Age ${a.observation_age_seconds} s at ${formatInstant(a.as_of)}.`},
+      : `${FRESHNESS_TEXT[a.freshness] ?? a.freshness} Age ${durationText(a.observation_age_seconds)} at ${formatInstant(a.as_of)}.`},
     {term: 'Finality', detail: o ? FINALITY_TEXT[o.finality] ?? o.finality : 'Unknown: there is no valid observation.'},
     {term: 'Observation', detail: o ? `Block ${o.block_number} at ${formatInstant(o.block_time)}, read ${formatInstant(o.observed_at)} from ${SOURCE_TEXT[o.source] ?? o.source}.` : 'None.'},
     {term: 'Coverage', detail: `Operator-declared: only the obligations recorded here count. ${a.coverage_detail.included_count} included, ` +
       `${excluded.length} excluded, ${a.coverage_detail.pending_conflicts} pending conflict(s). Register last reviewed: ${formatInstant(a.coverage_detail.register_reviewed_at, 'never')}.`},
     ...((a.warnings as string[]).includes('clock_skew') ? [{term: 'Clock', detail: "The block time is slightly ahead of this server's clock, within the 5 s tolerance."}] : []),
-    ...(a.last_known ? [{term: 'Last good reading', detail: `${amt(a.last_known.balance)} at block ${a.last_known.block_number}, ${a.last_known.age_seconds} s old. Context only: it is not used in the figures.`}] : [])
+    ...(a.last_known ? [{term: 'Last good reading', detail: `${amt(a.last_known.balance)} at block ${a.last_known.block_number}, ${durationText(a.last_known.age_seconds)} old. Context only: it is not used in the figures.`}] : [])
   ]
   return {headline, tone, lines, excluded, facts, fixes: fixesFor(a.reasons as string[]), notice: a.notice as string, executionAuthorized: a.execution_authorized === true}
 }
