@@ -88,20 +88,20 @@ onMounted(load)
         <div><label class="label" for="o-filter">Show wallet</label>
           <select id="o-filter" v-model="filter" class="field"><option value="">All wallets</option><option v-for="w in state.wallets" :key="w.id" :value="w.id">{{ w.label }}</option></select></div>
       </div>
-      <p v-if="uncheckedText" class="mb-3 text-sm text-amber-900">Past-due marks could not be checked for {{ uncheckedText }}, so those rows show none. A due date never removes an obligation either way.</p>
+      <p v-if="uncheckedText" class="mb-3 text-sm text-unknown-ink">Past-due marks could not be checked for {{ uncheckedText }}, so those rows show none. A due date never removes an obligation either way.</p>
       <p v-if="!shown.length" class="text-sm">No obligations.</p>
       <template v-else>
         <div class="scroll card hidden sm:block" tabindex="0" role="region" aria-label="Obligations table"><table class="table">
           <caption class="sr-only">Obligations, open first</caption>
           <thead><tr><th scope="col">Label</th><th scope="col">Wallet</th><th scope="col">Status</th><th scope="col">Due</th><th scope="col" class="text-right">Outstanding</th><th scope="col">Source</th><th scope="col">Actions</th></tr></thead>
           <tbody v-for="g in groups" :key="g.key">
-            <tr><th colspan="7" scope="colgroup" class="bg-stone-100 text-left">{{ g.title }}</th></tr>
+            <tr><th colspan="7" scope="colgroup" class="bg-paper text-left">{{ g.title }}</th></tr>
             <tr v-for="r in g.rows" :key="r.id">
-              <td>{{ r.label }}<span class="block text-xs text-stone-600">{{ codeText('category', r.category) }}, {{ codeText('funding', r.funding).toLowerCase() }}{{ r.counterparty ? ', to ' + r.counterparty : '' }}</span></td>
+              <td>{{ r.label }}<span class="block text-xs text-muted">{{ codeText('category', r.category) }}, {{ codeText('funding', r.funding).toLowerCase() }}{{ r.counterparty ? ', to ' + r.counterparty : '' }}</span></td>
               <td>{{ walletLabel(r.wallet_id) }}</td>
-              <td>{{ codeText('status', r.status) }}<span v-if="overdue.has(r.id)" class="ml-1 whitespace-nowrap rounded bg-amber-100 px-1.5 text-xs font-semibold text-amber-900">Past due</span></td>
+              <td><span class="pill">{{ codeText('status', r.status) }}</span><span v-if="overdue.has(r.id)" class="ml-1 whitespace-nowrap rounded bg-unknown-bg px-1.5 text-xs font-semibold text-unknown-ink">Past due</span></td>
               <td>{{ formatDue(r.due_at) }}</td>
-              <td class="text-right tabular-nums">{{ show(r.outstanding, r.asset_id) }}</td>
+              <td class="amount text-right">{{ show(r.outstanding, r.asset_id) }}</td>
               <td>{{ sourceText(r.source_ns, r.source_id) }}</td>
               <td class="whitespace-nowrap">
                 <template v-if="r.status === 'open'">
@@ -120,14 +120,14 @@ onMounted(load)
             <h3 :id="'obl-g-' + g.key" class="mb-2 font-semibold">{{ g.title }}</h3>
             <ul class="space-y-3">
               <li v-for="r in g.rows" :key="r.id" class="card">
-                <p class="font-semibold">{{ r.label }}<span v-if="overdue.has(r.id)" class="ml-1 whitespace-nowrap rounded bg-amber-100 px-1.5 text-xs font-semibold text-amber-900">Past due</span></p>
-                <p class="text-xs text-stone-600">{{ codeText('category', r.category) }}, {{ codeText('funding', r.funding).toLowerCase() }}{{ r.counterparty ? ', to ' + r.counterparty : '' }}</p>
+                <p class="font-semibold">{{ r.label }}<span v-if="overdue.has(r.id)" class="ml-1 whitespace-nowrap rounded bg-unknown-bg px-1.5 text-xs font-semibold text-unknown-ink">Past due</span></p>
+                <p class="text-xs text-muted">{{ codeText('category', r.category) }}, {{ codeText('funding', r.funding).toLowerCase() }}{{ r.counterparty ? ', to ' + r.counterparty : '' }}</p>
                 <dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
-                  <dt class="text-stone-600">Status</dt><dd>{{ codeText('status', r.status) }}</dd>
-                  <dt class="text-stone-600">Due</dt><dd>{{ formatDue(r.due_at) }}</dd>
-                  <dt class="text-stone-600">Outstanding</dt><dd class="tabular-nums">{{ show(r.outstanding, r.asset_id) }}</dd>
-                  <dt class="text-stone-600">Wallet</dt><dd>{{ walletLabel(r.wallet_id) }}</dd>
-                  <dt class="text-stone-600">Source</dt><dd class="break-words">{{ sourceText(r.source_ns, r.source_id) }}</dd>
+                  <dt class="text-muted">Status</dt><dd><span class="pill">{{ codeText('status', r.status) }}</span></dd>
+                  <dt class="text-muted">Due</dt><dd>{{ formatDue(r.due_at) }}</dd>
+                  <dt class="text-muted">Outstanding</dt><dd class="amount">{{ show(r.outstanding, r.asset_id) }}</dd>
+                  <dt class="text-muted">Wallet</dt><dd>{{ walletLabel(r.wallet_id) }}</dd>
+                  <dt class="text-muted">Source</dt><dd class="break-words">{{ sourceText(r.source_ns, r.source_id) }}</dd>
                 </dl>
                 <div class="mt-3 flex flex-wrap gap-2">
                   <template v-if="r.status === 'open'">

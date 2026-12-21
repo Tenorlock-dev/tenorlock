@@ -65,7 +65,7 @@ async function create() {
     <div><label class="label" for="o-due">Due date</label><input id="o-due" v-model="form.due_at" type="date" class="field" required></div>
     <div><label class="label" for="o-label">Label</label><input id="o-label" v-model="form.label" class="field" required maxlength="120"></div>
     <div><label class="label" for="o-cp">Counterparty (optional)</label><input id="o-cp" v-model="form.counterparty" class="field" maxlength="120"></div>
-    <p v-if="formError" role="alert" class="text-sm text-red-800 sm:col-span-3">{{ formError }}</p>
+    <p v-if="formError" role="alert" class="text-sm text-danger sm:col-span-3">{{ formError }}</p>
     <div class="sm:col-span-3"><button class="btn btn-primary" :disabled="state.busy || inFlight || !activeWallets().length">Record</button>
       <p v-if="inFlight" class="mt-2 text-sm">{{ IN_FLIGHT_TEXT }}</p></div>
   </form>

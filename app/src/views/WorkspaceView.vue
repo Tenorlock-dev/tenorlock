@@ -42,13 +42,13 @@ async function remove() {
       <p class="text-sm">Downloads every record of this workspace as JSON.</p>
       <button class="btn" :disabled="state.busy" @click="exportAll">Download export</button>
     </div>
-    <form class="card space-y-2 border-red-300" @submit.prevent="remove">
-      <h2 class="font-semibold text-red-900">Delete this workspace</h2>
+    <form class="card space-y-2 border-danger" @submit.prevent="remove">
+      <h2 class="font-semibold text-danger">Delete this workspace</h2>
       <p class="text-sm">Deletes every record and revokes every agent at once. It cannot be undone here.</p>
       <label class="label" for="ws-confirm">Type the workspace ID to confirm</label>
       <input id="ws-confirm" v-model="confirmId" class="field mono max-w-md" autocomplete="off" spellcheck="false">
       <div class="flex flex-wrap gap-2">
-        <button class="btn btn-danger" :disabled="state.busy || state.deletionUncertain">Delete workspace</button>
+        <button class="btn btn-danger btn-danger-confirm" :disabled="state.busy || state.deletionUncertain">Delete workspace</button>
         <button v-if="state.deletionUncertain" type="button" class="btn btn-primary" :disabled="state.busy" @click="checkDeletion">Check whether it was deleted</button>
       </div>
     </form>

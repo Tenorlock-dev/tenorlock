@@ -106,10 +106,10 @@ defineExpose({open})
 </script>
 
 <template>
-  <dialog ref="el" class="card m-auto w-[min(40rem,calc(100vw-2rem))] p-0 backdrop:bg-stone-900/40" aria-labelledby="oe-t" @keydown="onKeydown" @cancel="onCancel" @close="onClose">
+  <dialog ref="el" class="card m-auto w-[min(40rem,calc(100vw-2rem))] p-0 backdrop:bg-ink/40" aria-labelledby="oe-t" @keydown="onKeydown" @cancel="onCancel" @close="onClose">
     <form v-if="row" class="grid gap-3 p-4 sm:grid-cols-2" novalidate :aria-busy="busy ? 'true' : 'false'" @submit.prevent="save">
       <h2 id="oe-t" class="text-lg font-semibold sm:col-span-2">Edit {{ row.label }}</h2>
-      <p class="text-sm text-stone-700 sm:col-span-2">Wallet and asset ({{ assetOf(row.asset_id).symbol }}) cannot change. To move it, cancel this one and record a new one.</p>
+      <p class="text-sm text-muted sm:col-span-2">Wallet and asset ({{ assetOf(row.asset_id).symbol }}) cannot change. To move it, cancel this one and record a new one.</p>
       <div class="sm:col-span-2"><label class="label" for="oe-label">Label</label><input id="oe-label" v-model="form.label" class="field" :readonly="busy || phase === 'uncertain' || phase === 'blocked'" maxlength="120" required></div>
       <div><label class="label" for="oe-due">Due date</label><input id="oe-due" v-model="form.due" type="date" class="field" :readonly="busy || phase === 'uncertain' || phase === 'blocked'" required></div>
       <div><label class="label" for="oe-cp">Counterparty (optional)</label><input id="oe-cp" v-model="form.counterparty" class="field" :readonly="busy || phase === 'uncertain' || phase === 'blocked'" maxlength="120"></div>
@@ -121,13 +121,13 @@ defineExpose({open})
         <input id="oe-out" v-model="form.outstanding" class="field" :readonly="busy || phase === 'uncertain' || phase === 'blocked'" inputmode="decimal" required></div>
       <div v-if="form.funding !== 'unfunded'"><label class="label" for="oe-esc">Amount in escrow ({{ assetOf(row.asset_id).symbol }})</label>
         <input id="oe-esc" v-model="form.escrow" class="field" :readonly="busy || phase === 'uncertain' || phase === 'blocked'" inputmode="decimal" required></div>
-      <p v-if="error" role="alert" class="text-sm text-red-800 sm:col-span-2">{{ error }}</p>
+      <p v-if="error" role="alert" class="text-sm text-danger sm:col-span-2">{{ error }}</p>
       <p role="status" class="text-sm sm:col-span-2" :class="busy ? '' : 'sr-only'">{{ phase === 'working' ? 'Saving. Keep this open until it finishes.' : phase === 'slow' ? SLOW_TEXT : '' }}</p>
       <div class="flex flex-wrap justify-end gap-2 sm:col-span-2">
         <!-- aria-disabled, not disabled, so keyboard focus stays on the button while the request runs. -->
-        <button type="button" class="btn" :class="busy ? 'cursor-not-allowed opacity-60' : ''" :aria-disabled="busy ? 'true' : undefined" @click="dismiss">
+        <button type="button" class="btn" :class="busy ? 'btn-busy' : ''" :aria-disabled="busy ? 'true' : undefined" @click="dismiss">
           {{ phase === 'uncertain' || phase === 'blocked' ? 'Close and check' : 'Cancel' }}</button>
-        <button v-if="phase !== 'uncertain' && phase !== 'blocked'" type="submit" class="btn btn-primary" :class="busy ? 'cursor-not-allowed opacity-60' : ''"
+        <button v-if="phase !== 'uncertain' && phase !== 'blocked'" type="submit" class="btn btn-primary" :class="busy ? 'btn-busy' : ''"
                 :aria-disabled="busy ? 'true' : undefined">{{ busy ? 'Saving…' : 'Save changes' }}</button>
       </div>
     </form>

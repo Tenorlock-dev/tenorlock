@@ -127,7 +127,7 @@ onMounted(loadHistory)
       <ul class="mt-2 space-y-2 text-sm">
         <li v-for="b in waiting" :key="b.id" class="flex flex-wrap items-center gap-2">
           <span>{{ waitingLine(b) }}</span>
-          <span v-if="preview?.id === b.id" class="text-stone-700">(shown below)</span>
+          <span v-if="preview?.id === b.id" class="text-muted">(shown below)</span>
           <button v-else class="btn" :disabled="state.busy" :aria-label="'Open the preview made ' + formatInstant(b.created_at)" @click="openPreview(b.id)">Open</button>
         </li>
       </ul>
@@ -141,7 +141,7 @@ onMounted(loadHistory)
         <p>
           <a href="/templates/tenorlock-obligations-example.csv" download class="underline">Download the CSV template</a> ·
           <a href="/templates/tenorlock-obligations-example.json" download class="underline">Download the JSON template</a>
-          <span class="text-stone-700"> (replace the wallet with one of yours)</span>
+          <span class="text-muted"> (replace the wallet with one of yours)</span>
         </p>
         <div class="scroll" tabindex="0" role="region" aria-label="Import columns table"><table class="table">
           <caption class="sr-only">Import columns</caption>
@@ -160,42 +160,42 @@ onMounted(loadHistory)
       <div v-if="format === 'csv'"><label class="label" for="imp-ns">Source namespace</label>
         <input id="imp-ns" v-model="namespace" class="field max-w-xs" required placeholder="acme-ap"
           :aria-invalid="errors.namespace ? 'true' : undefined" :aria-describedby="errors.namespace ? 'imp-ns-err imp-ns-help' : 'imp-ns-help'">
-        <p v-if="errors.namespace" id="imp-ns-err" class="mt-1 text-sm font-semibold text-red-800">{{ errors.namespace }}</p>
-        <p id="imp-ns-help" class="mt-1 text-sm text-stone-700">A name for where these rows come from: lower-case letters, digits and hyphens. Use the same name each time you import from that source.</p></div>
+        <p v-if="errors.namespace" id="imp-ns-err" class="mt-1 text-sm font-semibold text-danger">{{ errors.namespace }}</p>
+        <p id="imp-ns-help" class="mt-1 text-sm text-muted">A name for where these rows come from: lower-case letters, digits and hyphens. Use the same name each time you import from that source.</p></div>
       <div><label class="label" for="imp-file">Choose a file</label><input id="imp-file" type="file" accept=".json,.csv,application/json,text/csv" class="text-sm" @change="readFile"></div>
       <div><label class="label" for="imp-text">Or paste its contents</label><textarea id="imp-text" v-model="text" class="field mono h-40" required spellcheck="false"
         :aria-invalid="errors.text ? 'true' : undefined" :aria-describedby="errors.text ? 'imp-text-err' : undefined"></textarea>
-        <p v-if="errors.text" id="imp-text-err" class="mt-1 text-sm font-semibold text-red-800">{{ errors.text }}</p></div>
+        <p v-if="errors.text" id="imp-text-err" class="mt-1 text-sm font-semibold text-danger">{{ errors.text }}</p></div>
       <div class="flex flex-wrap gap-2">
         <button class="btn btn-primary" :disabled="state.busy">Preview</button>
         <button type="button" class="btn" :disabled="state.busy" @click="useExample">Fill in an example</button>
       </div>
-      <p class="text-sm text-stone-700">A preview changes nothing. Amounts in files are in human units, such as 1250.50.</p>
+      <p class="text-sm text-muted">A preview changes nothing. Amounts in files are in human units, such as 1250.50.</p>
     </form>
 
     <div v-if="preview" class="card mb-6 space-y-3" aria-labelledby="imp-prev-h">
       <h2 id="imp-prev-h" class="text-lg font-semibold" tabindex="-1">Preview made {{ formatInstant(preview.created_at) }}</h2>
       <p class="text-sm">{{ batchText(preview) }}</p>
       <p class="text-sm">{{ Object.entries(counts).map(([a, n]) => `${codeText('action', a)}: ${n}`).join(' · ') || 'No rows' }} · source {{ preview.source_ns }}</p>
-      <div v-for="b in others" :key="b.id" class="rounded border border-amber-300 bg-amber-50 p-3 text-sm">
+      <div v-for="b in others" :key="b.id" class="rounded border border-unknown-line bg-unknown-bg p-3 text-sm">
         <p>Another preview of source {{ b.source_ns }} is still open: made {{ formatInstant(b.created_at) }}, expires {{ formatInstant(b.expires_at) }}. {{ OTHER_OPEN_TEXT }}</p>
         <div class="mt-2 flex flex-wrap gap-2">
           <button class="btn" :disabled="state.busy" :aria-label="'Open it: the preview made ' + formatInstant(b.created_at)" @click="openPreview(b.id)">Open it</button>
           <button class="btn" :disabled="state.busy" :aria-label="'Discard it: the preview made ' + formatInstant(b.created_at)" @click="discardOther(b)">Discard it</button>
         </div>
       </div>
-      <p v-if="preview.status === 'previewed' && basis === 'current' && !comparing" class="text-sm text-stone-700">
+      <p v-if="preview.status === 'previewed' && basis === 'current' && !comparing" class="text-sm text-muted">
         Register values below are as they were when this preview was made.</p>
       <div class="scroll" tabindex="0" role="region" aria-label="Rows in the preview table"><table class="table">
         <caption class="sr-only">Rows in the preview</caption>
         <thead><tr><th scope="col">Row</th><th scope="col">Source ID</th><th scope="col">Result</th><th scope="col">What it means</th><th scope="col">Decision</th></tr></thead>
         <tbody>
-          <tr v-for="r in preview.rows" :key="r.row_no" :class="{'bg-amber-50': missing.includes(r.row_no)}">
-            <td>{{ r.row_no }}</td><td class="mono">{{ r.source_id }}<span v-if="r.normalized?.label" class="block font-sans text-xs text-stone-600">{{ r.normalized.label }}</span></td>
+          <tr v-for="r in preview.rows" :key="r.row_no" :class="{'bg-unknown-bg': missing.includes(r.row_no)}">
+            <td>{{ r.row_no }}</td><td class="mono">{{ r.source_id }}<span v-if="r.normalized?.label" class="block font-sans text-xs text-muted">{{ r.normalized.label }}</span></td>
             <td>{{ codeText('action', r.action) }}</td>
             <td>{{ rowExplanation(r) }}
               <ul v-if="review(r).lines.length" class="mt-1 text-sm" :aria-label="'Values for row ' + r.row_no"><li v-for="l in review(r).lines" :key="l">{{ l }}</li></ul>
-              <p v-if="review(r).note" class="mt-1 text-sm text-stone-700">{{ review(r).note }}</p></td>
+              <p v-if="review(r).note" class="mt-1 text-sm text-muted">{{ review(r).note }}</p></td>
             <td>
               <template v-if="r.action === 'conflict' && preview.status === 'previewed'">
                 <label class="sr-only" :for="'dec-' + r.row_no">Decision for row {{ r.row_no }}</label>
@@ -218,7 +218,7 @@ onMounted(loadHistory)
         <button class="btn" :disabled="state.busy" @click="discard">Discard</button>
       </div>
       <div v-else-if="preview.status === 'previewed'" class="space-y-2">
-        <p class="text-sm" :class="comparing ? 'text-stone-700' : 'font-semibold text-amber-900'" role="status">{{ block }}</p>
+        <p class="text-sm" :class="comparing ? 'text-muted' : 'font-semibold text-unknown-ink'" role="status">{{ block }}</p>
         <div class="flex flex-wrap gap-2">
           <button v-if="!comparing && basis === 'unknown'" class="btn" :disabled="state.busy" @click="loadComparison(preview)">Read the register again</button>
           <button class="btn" :disabled="state.busy" @click="discard">Discard</button>

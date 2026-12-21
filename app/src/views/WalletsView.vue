@@ -63,10 +63,10 @@ async function refresh(w: Record<string, any>) {
       <li v-for="w in state.wallets" :key="w.id" class="card">
         <div class="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h2 class="font-semibold">{{ w.label }} <span v-if="w.archived_at" class="text-sm font-normal text-stone-600">(archived)</span></h2>
+            <h2 class="font-semibold">{{ w.label }} <span v-if="w.archived_at" class="text-sm font-normal text-muted">(archived)</span></h2>
             <p class="mono">{{ w.address }}</p>
-            <p class="text-sm text-stone-700">Ownership unverified</p>
-            <p v-if="!w.archived_at && readState(w.id)" class="text-sm text-stone-700">Balance {{ readState(w.id) }}</p>
+            <p class="text-sm text-muted">Ownership unverified</p>
+            <p v-if="!w.archived_at && readState(w.id)" class="text-sm text-muted">Balance {{ readState(w.id) }}</p>
           </div>
           <div class="flex flex-wrap gap-2">
             <button v-if="!w.archived_at" class="btn" :disabled="state.busy" @click="refresh(w)">Read balances</button>
@@ -75,7 +75,7 @@ async function refresh(w: Record<string, any>) {
           </div>
         </div>
         <ul v-if="outcome[w.id]?.assets.length" class="mt-3 space-y-1 text-sm" :aria-label="'Result of the last read for ' + w.label">
-          <li v-for="a in outcome[w.id].assets" :key="a.asset_id" :class="a.outcome === 'read' ? 'text-green-800' : 'font-medium text-amber-900'">{{ a.text }}</li>
+          <li v-for="a in outcome[w.id].assets" :key="a.asset_id" :class="a.outcome === 'read' ? 'text-fits-ink' : 'font-medium text-unknown-ink'">{{ a.text }}</li>
         </ul>
         <div v-if="observed[w.id]?.observations.length" class="scroll mt-3" tabindex="0" role="region" :aria-label="'Balances table for ' + w.label"><table class="table">
           <caption class="sr-only">Latest observations for {{ w.label }}</caption>
@@ -83,7 +83,7 @@ async function refresh(w: Record<string, any>) {
           <tbody>
             <tr v-for="o in observed[w.id].observations" :key="o.id">
               <td>{{ o.asset_id.endsWith('slip44:60') ? 'ETH' : 'USDG' }}</td><td>{{ observationText(o.status) }}</td>
-              <td class="text-right tabular-nums">{{ o.status === 'ok' ? show(o.amount, o.asset_id) : 'Unknown' }}</td>
+              <td class="amount text-right">{{ o.status === 'ok' ? show(o.amount, o.asset_id) : 'Unknown' }}</td>
               <td>{{ o.block_number ?? 'None' }}</td><td>{{ o.finality ? codeText('finality', o.finality) : 'Unknown' }}</td>
             </tr>
           </tbody>

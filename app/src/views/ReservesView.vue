@@ -35,14 +35,14 @@ onMounted(load)
         <tr v-for="r in reserves" :key="key(r)">
           <td>{{ walletLabel(r.wallet_id) }}</td>
           <td>{{ assetOf(r.asset_id).symbol }}</td>
-          <td class="text-right tabular-nums">{{ r.status === 'set' ? show(r.amount, r.asset_id) : 'Not set' }}<span v-if="r.status !== 'set'" class="block text-xs text-stone-600">Needed for a result</span></td>
+          <td class="amount text-right">{{ r.status === 'set' ? show(r.amount, r.asset_id) : 'Not set' }}<span v-if="r.status !== 'set'" class="block whitespace-normal text-xs text-muted">Needed for a result</span></td>
           <td>
             <form class="flex flex-wrap items-start gap-2" @submit.prevent="save(r)">
               <label class="sr-only" :for="'res-' + key(r)">New reserve for {{ walletLabel(r.wallet_id) }}, {{ assetOf(r.asset_id).symbol }}</label>
               <input :id="'res-' + key(r)" v-model="drafts[key(r)]" class="field w-36" inputmode="decimal" required
                      :aria-invalid="errors[key(r)] ? 'true' : undefined" :aria-describedby="errors[key(r)] ? 'res-err-' + key(r) : undefined">
               <button class="btn" :disabled="state.busy">Save</button>
-              <p v-if="errors[key(r)]" :id="'res-err-' + key(r)" class="w-full text-sm text-red-800">{{ errors[key(r)] }}</p>
+              <p v-if="errors[key(r)]" :id="'res-err-' + key(r)" class="w-full text-sm text-danger">{{ errors[key(r)] }}</p>
             </form>
           </td>
         </tr>

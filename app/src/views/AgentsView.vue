@@ -86,7 +86,7 @@ onMounted(load)
       <p v-if="inFlight" class="text-sm">{{ IN_FLIGHT_TEXT }}</p>
     </form>
 
-    <div v-if="secret" class="card mb-6 border-amber-700" role="region" aria-labelledby="ag-secret-h">
+    <div v-if="secret" class="card mb-6 border-unknown-line" role="region" aria-labelledby="ag-secret-h">
       <h2 id="ag-secret-h" class="font-semibold">Token for {{ secret.name }}</h2>
       <p class="text-sm">Shown only now. Store it in your agent's secret manager or environment; TENORLOCK keeps only its hash. Never paste it into a chat, a prompt or a repository. The agent also needs the Access service token from the TENORLOCK owner.</p>
       <label class="sr-only" for="ag-token">Agent token</label>
@@ -99,9 +99,9 @@ onMounted(load)
       <li v-for="a in agents" :key="a.id" class="card">
         <div class="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h2 class="font-semibold">{{ a.name }} <span class="text-sm font-normal text-stone-700">{{ a.revoked_at ? '(revoked)' : '' }}</span></h2>
-            <p class="text-sm" :class="status(a).state === 'accepted' ? 'text-stone-700' : 'text-amber-900'">{{ status(a).text }}</p>
-            <p class="text-sm text-stone-700">Token {{ a.token_prefix }}… · expires {{ formatInstant(a.expires_at) }} · last accepted request {{ formatInstant(a.last_used_at, 'never') }}</p>
+            <h2 class="font-semibold">{{ a.name }} <span class="text-sm font-normal text-muted">{{ a.revoked_at ? '(revoked)' : '' }}</span></h2>
+            <p class="text-sm" :class="status(a).state === 'accepted' ? 'text-muted' : 'text-unknown-ink'">{{ status(a).text }}</p>
+            <p class="text-sm text-muted">Token {{ a.token_prefix }}… · expires {{ formatInstant(a.expires_at) }} · last accepted request {{ formatInstant(a.last_used_at, 'never') }}</p>
             <p class="text-sm">Wallets: {{ a.grants.filter((g: any) => g.kind === 'wallet').map((g: any) => walletLabel(g.value)).join(', ') || 'none' }}.
               Tools: {{ a.grants.filter((g: any) => g.kind === 'tool').length }} of 6.</p>
           </div>

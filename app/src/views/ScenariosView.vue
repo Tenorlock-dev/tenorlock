@@ -168,7 +168,7 @@ function download(kindOf: 'csv' | 'json') {
           <input id="sc-bps" v-model="bps" class="field" inputmode="decimal" autocomplete="off" required>
         </div>
         <div class="flex items-end"><button class="btn">Add change</button></div>
-        <p v-if="formError" role="alert" class="text-sm text-red-800 sm:col-span-4">{{ formError }}</p>
+        <p v-if="formError" role="alert" class="text-sm text-danger sm:col-span-4">{{ formError }}</p>
       </form>
 
       <div class="card mb-6">
@@ -180,7 +180,7 @@ function download(kindOf: 'csv' | 'json') {
         <p v-else class="text-sm">None yet. The figures below equal your current records.</p>
       </div>
 
-      <article class="card mb-6 border-amber-700" aria-labelledby="sc-result-h">
+      <article class="card mb-6 border-unknown-line" aria-labelledby="sc-result-h">
         <h2 id="sc-result-h" class="text-lg font-semibold">Hypothetical result</h2>
         <p class="mb-2 text-sm">Reliability {{ result.scenario.reliability }}. As of {{ result.as_of }}. Not a record, not a receipt.</p>
         <div class="scroll" tabindex="0" role="region" aria-label="Hypothetical figures table"><table class="table">
@@ -189,9 +189,9 @@ function download(kindOf: 'csv' | 'json') {
           <tbody>
             <tr v-for="k in ROWS" :key="k">
               <th scope="row" class="font-normal capitalize">{{ k }}</th>
-              <td class="text-right tabular-nums">{{ signed(result.baseline[k]) }}</td>
-              <td class="text-right tabular-nums">{{ signed(result.scenario[k]) }}</td>
-              <td class="text-right tabular-nums">{{ signed(result.delta[k]) }}</td>
+              <td class="amount text-right">{{ signed(result.baseline[k]) }}</td>
+              <td class="amount text-right">{{ signed(result.scenario[k]) }}</td>
+              <td class="amount text-right">{{ signed(result.delta[k]) }}</td>
             </tr>
           </tbody>
         </table></div>
@@ -203,7 +203,7 @@ function download(kindOf: 'csv' | 'json') {
 
       <section v-if="features.has('scenario_compare') || features.has('scenario_timeline') || features.has('scenario_export')" class="card mb-6" aria-labelledby="sc-adv-h">
         <h2 id="sc-adv-h" class="text-lg font-semibold">More views</h2>
-        <p class="mb-2 text-xs text-stone-700">{{ SOFT_GATE_NOTICE }}</p>
+        <p class="mb-2 text-xs text-muted">{{ SOFT_GATE_NOTICE }}</p>
         <div v-if="features.has('scenario_compare')" class="mb-4">
           <label class="label" for="sc-name">Keep this scenario to compare</label>
           <div class="flex gap-2"><input id="sc-name" v-model="scenarioName" class="field" autocomplete="off"><button class="btn" type="button" @click="save">Keep</button></div>
@@ -211,7 +211,7 @@ function download(kindOf: 'csv' | 'json') {
             <caption class="sr-only">Kept scenarios compared</caption>
             <thead><tr><th scope="col">Scenario</th><th scope="col" class="text-right">Available</th><th scope="col">Result</th></tr></thead>
             <tbody><tr v-for="r in comparison.rows" :key="r.name"><th scope="row" class="font-normal">{{ r.name }}</th>
-              <td class="text-right tabular-nums">{{ signed(r.available) }}</td><td>{{ r.arithmetic_result }}</td></tr></tbody>
+              <td class="amount text-right">{{ signed(r.available) }}</td><td>{{ r.arithmetic_result }}</td></tr></tbody>
           </table></div>
         </div>
         <ol v-if="timeline" class="mb-4 text-sm">

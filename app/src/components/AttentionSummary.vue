@@ -56,25 +56,25 @@ const checkedAt = computed(() => input.value?.coverage?.as_of ?? input.value?.sc
 </script>
 
 <template>
-  <details v-if="model" class="card mb-6" :class="model.counted ? 'border-l-4 border-l-amber-600' : ''" aria-label="Needs attention">
+  <details v-if="model" class="card mb-6" :class="model.counted ? 'border-l-4 border-l-unknown-line' : ''" aria-label="Needs attention">
     <summary class="cursor-pointer font-semibold">{{ model.headline }}</summary>
     <!-- Labelled groups, not headings: the summary sits above the page's own h1. -->
     <div v-for="g in groups" :key="g.id" class="mt-4" role="group" :aria-labelledby="'att-' + g.id">
-      <p :id="'att-' + g.id" class="text-sm font-bold uppercase tracking-wide" :class="g.id === 'todo' || g.id === 'unchecked' ? 'text-amber-900' : 'text-stone-700'">{{ g.title }}</p>
+      <p :id="'att-' + g.id" class="text-sm font-bold uppercase tracking-wide" :class="g.id === 'todo' || g.id === 'unchecked' ? 'text-unknown-ink' : 'text-muted'">{{ g.title }}</p>
       <ul class="mt-1 space-y-3">
         <li v-for="item in g.items" :key="item.id" class="text-sm sm:grid sm:grid-cols-[1fr_auto] sm:gap-x-3">
           <span>
             <span class="font-semibold">{{ item.title }}</span>
-            <span v-for="(line, i) in item.lines" :key="i" class="block text-stone-700">{{ line }}</span>
+            <span v-for="(line, i) in item.lines" :key="i" class="block text-muted">{{ line }}</span>
           </span>
-          <a v-if="item.href" :href="item.href" class="underline" :class="g.id === 'todo' ? 'font-semibold text-blue-900' : 'text-stone-700'">{{ item.action }}</a>
+          <a v-if="item.href" :href="item.href" class="underline" :class="g.id === 'todo' ? 'font-semibold text-link' : 'text-muted'">{{ item.action }}</a>
         </li>
       </ul>
     </div>
     <div v-if="model.clear.length" class="mt-4 text-sm" role="group" aria-labelledby="att-clear">
-      <p id="att-clear" class="text-sm font-bold uppercase tracking-wide text-stone-700">Checked and clear</p>
-      <ul class="list-disc pl-5 text-stone-700"><li v-for="line in model.clear" :key="line">{{ line }}</li></ul>
+      <p id="att-clear" class="text-sm font-bold uppercase tracking-wide text-muted">Checked and clear</p>
+      <ul class="list-disc pl-5 text-muted"><li v-for="line in model.clear" :key="line">{{ line }}</li></ul>
     </div>
-    <p class="mt-3 text-xs text-stone-600">Checked {{ formatInstant(checkedAt, 'just now') }} from the records already here, after each change you confirm and when this page opens (a complete result under 30 seconds old is reused). Nothing runs in the background and nothing is read from the chain for this summary.</p>
+    <p class="mt-3 text-xs text-muted">Checked {{ formatInstant(checkedAt, 'just now') }} from the records already here, after each change you confirm and when this page opens (a complete result under 30 seconds old is reused). Nothing runs in the background and nothing is read from the chain for this summary.</p>
   </details>
 </template>

@@ -26,7 +26,7 @@ onMounted(async () => { const r = await run(() => shared<Record<string, any>>('/
         <caption class="text-left font-semibold">Balance freshness</caption>
         <thead><tr><th scope="col">Wallet</th><th scope="col">Asset</th><th scope="col">Status</th><th scope="col">Freshness</th><th scope="col">Age</th></tr></thead>
         <tbody><tr v-for="f in report.freshness" :key="f.wallet_id + f.asset_id">
-          <td>{{ walletLabel(f.wallet_id) }}</td><td>{{ f.asset_id.endsWith('slip44:60') ? 'ETH' : 'USDG' }}</td><td>{{ observationText(f.status) }}</td><td>{{ codeText('freshness', f.freshness) }}</td>
+          <td>{{ walletLabel(f.wallet_id) }}</td><td>{{ f.asset_id.endsWith('slip44:60') ? 'ETH' : 'USDG' }}</td><td>{{ observationText(f.status) }}</td><td><span class="pill">{{ codeText('freshness', f.freshness) }}</span></td>
           <td>{{ durationText(f.observation_age_seconds) }}</td></tr></tbody>
       </table></div>
     </div>

@@ -91,21 +91,21 @@ const changes = computed(() => {
         <label class="label" for="ex-proposal">Proposed amount (optional)</label>
         <input id="ex-proposal" v-model="proposal" class="field" inputmode="decimal" autocomplete="off"
                :aria-invalid="proposalError ? 'true' : undefined" :aria-describedby="proposalError ? 'ex-proposal-err' : undefined">
-        <p v-if="proposalError" id="ex-proposal-err" class="mt-1 text-sm text-red-800">{{ proposalError }}</p>
+        <p v-if="proposalError" id="ex-proposal-err" class="mt-1 text-sm text-danger">{{ proposalError }}</p>
       </div>
       <div class="flex items-end"><button class="btn btn-primary" :disabled="state.busy">Explain</button></div>
     </form>
 
     <p v-if="fromPaste && result" class="mb-2 text-sm">Replayed from the receipt, as of {{ formatInstant(result.as_of) }}: the figures below are recomputed from the inputs the receipt names.</p>
     <article v-if="model && result" class="space-y-6" aria-labelledby="ex-headline">
-      <div class="card border-l-4" :class="{'border-l-green-700': model.tone === 'ok', 'border-l-amber-700': model.tone === 'short', 'border-l-stone-500': model.tone === 'unknown'}">
-        <p class="text-sm font-semibold text-stone-700">{{ walletLabel(result.wallet_id) }}, {{ result.asset }}</p>
+      <div class="card border-l-4" :class="{'border-l-fits-ink': model.tone === 'ok', 'border-l-short-ink': model.tone === 'short', 'border-l-unknown-line': model.tone === 'unknown'}">
+        <p class="text-sm font-semibold text-muted">{{ walletLabel(result.wallet_id) }}, {{ result.asset }}</p>
         <h2 id="ex-headline" ref="headline" tabindex="-1" class="mt-1 text-2xl font-bold outline-none">{{ model.headline }}</h2>
         <p class="mt-1 text-sm">Ownership unverified · {{ result.reliability === 'determinate' ? 'Determinate' : result.reliability === 'indeterminate' ? 'Indeterminate' : 'Unavailable' }} · {{ result.asset }} on Robinhood Chain Testnet ({{ result.chain_id }})</p>
         <div v-if="model.fixes.length && !fromPaste" class="mt-3">
           <h3 class="text-sm font-semibold">{{ model.tone === 'unknown' ? 'Why there is no result' : 'Why this result is uncertain' }}</h3>
           <ul class="mt-1 space-y-1 text-sm">
-            <li v-for="f in model.fixes" :key="f.reason">{{ f.text }} <a v-if="f.href" :href="f.href" class="font-semibold text-blue-900 underline">{{ f.action }}</a></li>
+            <li v-for="f in model.fixes" :key="f.reason">{{ f.text }} <a v-if="f.href" :href="f.href" class="font-semibold text-link underline">{{ f.action }}</a></li>
           </ul>
         </div>
       </div>
@@ -118,8 +118,8 @@ const changes = computed(() => {
           <tbody>
             <tr v-for="(line, i) in model.lines" :key="i" :class="{'font-semibold': line.sign === '='}">
               <th scope="row" class="font-normal">{{ line.sign ? line.sign + ' ' : '' }}{{ line.label }}</th>
-              <td class="text-right tabular-nums">{{ line.amount }}</td>
-              <td class="text-stone-700">{{ line.note ?? '' }}</td>
+              <td class="amount text-right">{{ line.amount }}</td>
+              <td class="text-muted">{{ line.note ?? '' }}</td>
             </tr>
           </tbody>
         </table></div>
@@ -144,7 +144,7 @@ const changes = computed(() => {
         <p class="text-sm">The signed receipt names every input. Replaying it recomputes the figures from those inputs and reports later changes separately.</p>
         <button class="btn mt-2" :disabled="state.busy" @click="replayReceipt">Replay the receipt</button>
         <div v-if="comparison" class="mt-3 text-sm" :hidden="fromPaste">
-          <p :class="comparison.same ? 'text-green-800' : 'text-red-800'">
+          <p :class="comparison.same ? 'text-fits-ink' : 'text-danger'">
             {{ comparison.same ? 'Replayed: the same figures, field by field.' : 'Replayed figures differ in: ' + comparison.differences.join(', ') }}
           </p>
           <p>{{ changes.length ? 'Since then: ' + changes.join('; ') + '.' : 'Nothing has changed since.' }}</p>
@@ -158,7 +158,7 @@ const changes = computed(() => {
       <form class="mt-3 space-y-2" @submit.prevent="replayPasted">
         <label class="label" for="ex-receipt">Paste the receipt</label>
         <textarea id="ex-receipt" v-model="pasted" class="field mono h-16" required spellcheck="false"></textarea>
-        <p class="text-sm text-stone-700">The figures are recomputed from the inputs it names; later changes are listed separately.</p>
+        <p class="text-sm text-muted">The figures are recomputed from the inputs it names; later changes are listed separately.</p>
         <button class="btn" :disabled="state.busy">Replay</button>
       </form>
     </details>

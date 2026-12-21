@@ -1,19 +1,62 @@
 @import "tailwindcss";
+@import "../../design/tokens/core.css";
+@import "../../design/tokens/app.css";
+
+/* The dashboard's colours and type come only from the shared design tokens. Tailwind's default palette is
+   switched off, so a class that names a default colour (stone, blue, red...) produces no style at all;
+   test/app-palette.test.mjs fails on any such class and on any colour value outside the tokens. */
+@theme inline {
+  --color-*: initial;
+  --color-ink: var(--tl-ink);
+  --color-muted: var(--tl-muted);
+  --color-paper: var(--tl-paper);
+  --color-surface: var(--tl-surface);
+  --color-rule: var(--tl-rule);
+  --color-rule-strong: var(--tl-rule-strong);
+  --color-control: var(--tl-control-line);
+  --color-link: var(--tl-link);
+  --color-focus: var(--tl-focus);
+  --color-fits-bg: var(--tl-fits-bg);
+  --color-fits-ink: var(--tl-fits-ink);
+  --color-short-bg: var(--tl-short-bg);
+  --color-short-ink: var(--tl-short-ink);
+  --color-unknown-bg: var(--tl-unknown-bg);
+  --color-unknown-ink: var(--tl-unknown-ink);
+  --color-unknown-line: var(--tl-unknown-line);
+  --color-danger: var(--tl-danger);
+  --color-danger-bg: var(--tl-danger-bg);
+  --color-info-bg: var(--tl-info-bg);
+  --font-sans: var(--tl-sans);
+  --font-mono: var(--tl-mono);
+  --text-xs: var(--t-xs);
+}
 
 @layer base {
-  :focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }
+  :focus-visible { outline: 3px solid var(--tl-focus); outline-offset: 2px; }
   button, input, select, textarea { font: inherit; }
 }
 @layer components {
-  .btn { @apply inline-flex items-center rounded-md border border-stone-400 bg-white px-3 py-1.5 text-sm font-medium text-stone-900 hover:bg-stone-100 disabled:opacity-50; }
-  .btn-primary { @apply border-blue-800 bg-blue-800 text-white hover:bg-blue-900; }
-  .btn-danger { @apply border-red-800 text-red-800 hover:bg-red-50; }
-  .field { @apply block w-full rounded-md border border-stone-400 bg-white px-2 py-1.5 text-sm; }
-  .label { @apply block text-sm font-medium text-stone-800; }
-  .card { @apply rounded-lg border border-stone-300 bg-white p-4; }
+  /* Controls: 36 px targets, 44 px on touch screens. A disabled control keeps readable text: no opacity. */
+  .btn { @apply inline-flex min-h-9 items-center justify-center rounded-[7px] border border-control bg-surface px-3 py-1.5 text-sm font-medium text-ink hover:bg-paper disabled:cursor-not-allowed disabled:border-control disabled:bg-surface disabled:text-muted; }
+  .btn-primary { @apply border-ink bg-ink text-paper hover:bg-ink hover:underline; }
+  .btn-danger { @apply border-danger bg-surface text-danger hover:bg-danger-bg; }
+  /* A destructive action is filled only in the step that confirms it. */
+  .btn-danger-confirm { @apply border-danger bg-danger text-surface hover:bg-danger hover:underline; }
+  /* A button kept focusable while its request runs (aria-disabled): the same look as a disabled one. */
+  .btn-busy { @apply cursor-not-allowed border-control bg-surface text-muted hover:bg-surface hover:no-underline; }
+  .field { @apply block min-h-9 w-full rounded-[7px] border border-control bg-surface px-2 py-1.5 text-sm text-ink; }
+  .label { @apply block text-sm font-medium text-ink; }
+  .card { @apply rounded-xl border border-rule bg-surface p-4; }
   .scroll { @apply overflow-x-auto; }
   .table { @apply w-full border-collapse text-left text-sm; }
-  .table th { @apply border-b border-stone-300 py-2 pr-3 font-semibold; }
-  .table td { @apply border-b border-stone-200 py-2 pr-3 align-top; }
+  .table th { @apply border-b border-rule-strong py-2 pr-3 font-semibold; }
+  .table td { @apply border-b border-rule py-2 pr-3 align-top; }
   .mono { @apply font-mono text-xs break-all; }
+  /* Amounts: tabular figures, the unit kept on the same line as its digits. */
+  .amount { @apply whitespace-nowrap tabular-nums; }
+  /* Status values (Open, Settled, current, stale...): mono pills on a strong rule. */
+  .pill { @apply inline-block whitespace-nowrap rounded-[7px] border border-rule-strong px-1.5 font-mono text-xs; }
+  @media (pointer: coarse) {
+    .btn, .field { @apply min-h-11; }
+  }
 }

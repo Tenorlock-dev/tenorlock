@@ -130,7 +130,7 @@ defineExpose({open})
 </script>
 
 <template>
-  <dialog ref="el" class="card m-auto w-[min(32rem,calc(100vw-2rem))] p-0 backdrop:bg-stone-900/40" :aria-labelledby="uid + '-t'"
+  <dialog ref="el" class="card m-auto w-[min(32rem,calc(100vw-2rem))] p-0 backdrop:bg-ink/40" :aria-labelledby="uid + '-t'"
           :aria-describedby="ask?.message ? uid + '-m' : undefined" @keydown="onKeydown" @cancel="onCancel" @close="onClose">
     <form v-if="ask" class="space-y-3 p-4" novalidate :aria-busy="busy ? 'true' : 'false'" @submit.prevent="submit">
       <h2 :id="uid + '-t'" class="text-lg font-semibold">{{ ask.title }}</h2>
@@ -140,15 +140,15 @@ defineExpose({open})
         <input :id="uid + '-f'" ref="field" v-model="value" class="field" autocomplete="off" :inputmode="ask.input.inputmode ?? 'text'"
                :maxlength="ask.input.maxlength" :readonly="busy || phase === 'uncertain' || phase === 'blocked'"
                :aria-invalid="error ? 'true' : undefined" :aria-describedby="error ? uid + '-e' : undefined">
-        <p v-if="error" :id="uid + '-e'" class="mt-1 text-sm text-red-800">{{ error }}</p>
+        <p v-if="error" :id="uid + '-e'" class="mt-1 text-sm text-danger">{{ error }}</p>
       </div>
       <!-- Always present while open, so screen readers announce each change of state. -->
       <p role="status" class="text-sm" :class="busy ? '' : 'sr-only'">{{ phase === 'working' ? 'Working on it. Keep this open until it finishes.' : phase === 'slow' ? SLOW_TEXT : '' }}</p>
-      <p v-if="phase === 'failed' || phase === 'uncertain' || phase === 'blocked'" role="alert" class="text-sm text-red-800">{{ outcomeText }}</p>
+      <p v-if="phase === 'failed' || phase === 'uncertain' || phase === 'blocked'" role="alert" class="text-sm text-danger">{{ outcomeText }}</p>
       <div class="flex flex-wrap justify-end gap-2">
         <!-- aria-disabled, not disabled, so keyboard focus stays on the button while the request runs. -->
-        <button type="button" class="btn" :class="busy ? 'cursor-not-allowed opacity-60' : ''" :aria-disabled="busy ? 'true' : undefined" @click="dismiss">{{ phase === 'uncertain' || phase === 'blocked' ? 'Close and check' : ask.dismiss ?? 'Cancel' }}</button>
-        <button v-if="phase !== 'uncertain' && phase !== 'blocked'" type="submit" class="btn" :class="[ask.danger ? 'btn-danger' : 'btn-primary', busy ? 'cursor-not-allowed opacity-60' : '']"
+        <button type="button" class="btn" :class="busy ? 'btn-busy' : ''" :aria-disabled="busy ? 'true' : undefined" @click="dismiss">{{ phase === 'uncertain' || phase === 'blocked' ? 'Close and check' : ask.dismiss ?? 'Cancel' }}</button>
+        <button v-if="phase !== 'uncertain' && phase !== 'blocked'" type="submit" class="btn" :class="[ask.danger ? 'btn-danger btn-danger-confirm' : 'btn-primary', busy ? 'btn-busy' : '']"
                 :aria-disabled="busy ? 'true' : undefined">
           {{ busy ? 'Working…' : ask.confirm }}
         </button>

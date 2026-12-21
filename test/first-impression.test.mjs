@@ -43,7 +43,7 @@ test('P3. on Explain the result comes straight after the form, and the pasted-re
 test('P4. the financial answer carries the most weight, names the wallet, and receives focus after Explain', () => {
   assert.match(template, /<h2 id="ex-headline" ref="headline" tabindex="-1" class="[^"]*\btext-2xl font-bold\b[^"]*">\{\{ model\.headline \}\}<\/h2>/)
   assert.match(template, /border-l-4/)
-  for (const tone of ['ok', 'short', 'unknown']) assert.match(template, new RegExp(`'border-l-[a-z]+-[0-9]+': model\\.tone === '${tone}'`))
+  for (const tone of ['ok', 'short', 'unknown']) assert.match(template, new RegExp(`'border-l-[a-z-]+': model\\.tone === '${tone}'`))
   assert.match(template, /walletLabel\(result\.wallet_id\)/, 'the answer says which wallet it is for')
   // Every other heading of the result stays smaller than the answer.
   for (const m of template.matchAll(/<h2(?![^>]*ex-headline)[^>]*class="([^"]*)"/g)) assert.doesNotMatch(m[1], /text-2xl|text-3xl/)
