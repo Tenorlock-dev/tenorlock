@@ -174,7 +174,7 @@ test('L8 the dashboard is wired to the lifecycle', () => {
   assert.match(app, /<nav v-if="screen === 'dashboard'"/)
   assert.doesNotMatch(app, /You are not signed in, or this account is not invited/, 'one signed-out message, from the panel')
   assert.match(app, /visibilitychange/)
-  assert.match(app, /v-if="state\.error && screen !== 'signed_out'/, 'no error line repeats the signed-out panel')
+  assert.match(app, /v-if="\(state\.error \|\| state\.uncertain && screen === 'dashboard'\) && screen !== 'signed_out'"/, 'no error line repeats the signed-out panel')
   assert.match(ws, /deleteWorkspace\(/)
   assert.match(setup, /watch\(\(\) => state\.ended, ended => \{ if \(ended\) clearSetup\(\) \}\)/)
 })

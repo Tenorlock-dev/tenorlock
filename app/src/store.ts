@@ -9,8 +9,11 @@ export const state = reactive({
   me: null as Row | null, wallets: [] as Row[], status: '', error: '', signedOut: false, busy: false,
   // How the status line reads: a confirmation, neutral information, or a warning (a read that returned no balance).
   statusTone: 'success' as 'success' | 'info' | 'warning',
-  // The error line describes a change whose outcome is not known; `recheck` re-reads the page's records.
-  uncertain: false, recheck: 0,
+  // A change whose outcome is not known, with what to tell the operator about it. It stays reported, on every page,
+  // until `recheck` has read the records again; no other read or action settles it. `recheck` counts those re-reads.
+  uncertain: false, uncertainText: '', recheck: 0,
+  // Set after a successful re-read: if the page's own records then fail to load, the change is unresolved again.
+  verifying: false,
   // A workspace deletion was sent and never confirmed. Only reading the workspace again can settle it.
   deletionUncertain: false,
   // The session's lifecycle (lib/session.ts): how it ended, if it has, and what was still in flight then.
@@ -22,9 +25,12 @@ let identity: {operator: string, workspace: string} | null = null
 
 // Ends the session: forgets the operator, the wallets and the last messages, so nothing private stays on the page.
 // Views, the checklist and the summary are not shown once it has ended, and drop their own copies (`signedOut`).
+// A change still unresolved at that moment is kept as the ended page's general notice, which names nothing from the
+// workspace.
 export function endSession(reason: Exclude<Ended, ''>, otherWrites = state.writesInFlight) {
   if (!endLife(state, reason, otherWrites)) return
-  Object.assign(state, {signedOut: true, me: null, wallets: [], status: '', error: ''})
+  if (state.uncertain) state.interruptedWrite = true
+  Object.assign(state, {signedOut: true, me: null, wallets: [], status: '', error: '', uncertain: false, uncertainText: '', verifying: false})
 }
 
 // Every dashboard request goes through the guard: a 401 on any of them ends the session, and an answer that
@@ -37,13 +43,14 @@ export const api = guardApi(client, state, endSession)
 // Once the session has ended it reports nothing: the page shows the ended state instead.
 // A change that got no definite answer (lost connection, or a server error that can come after the change) is
 // reported as possibly applied, with `hint` added when the page has more specific advice; it is never sent again.
+// While such a change is unresolved, a failed read says that the records could not be checked, never that nothing
+// was changed: the earlier change may still have been applied.
 export async function run<T>(fn: () => Promise<T>, done?: string, hint?: string): Promise<T | undefined> {
   if (state.ended) return undefined
   const epoch = state.epoch
   // A follow-up read (no `done`) keeps the confirmation of the action before it.
   state.error = ''
-  state.uncertain = false
-  if (done) state.status = ''
+  if (done) { state.status = ''; state.verifying = false }
   state.busy = true
   try {
     const result = await fn()
@@ -53,8 +60,9 @@ export async function run<T>(fn: () => Promise<T>, done?: string, hint?: string)
   } catch (error) {
     if (epoch === state.epoch && !state.ended) {
       const uncertain = fromWrite(error) ? uncertainWriteText(error) : null
-      state.uncertain = uncertain !== null
-      state.error = uncertain === null ? messageFor(error) : hint ? `${uncertain} ${hint}` : uncertain
+      if (uncertain !== null) { state.uncertain = true; state.uncertainText = hint ? `${uncertain} ${hint}` : uncertain }
+      else if (!fromWrite(error) && (state.uncertain || state.verifying)) unresolved()
+      else state.error = messageFor(error)
     }
     return undefined
   } finally { state.busy = false }
@@ -65,21 +73,38 @@ export async function run<T>(fn: () => Promise<T>, done?: string, hint?: string)
 // it is checked, because leaving the page settles nothing.
 export function leavePage() {
   state.status = ''
-  if (!state.uncertain && !state.deletionUncertain) state.error = ''
+  state.verifying = false
+  if (!state.deletionUncertain) state.error = ''
 }
 
 // Sets the status line with its tone. A warning or information line is not a confirmation.
 export function say(text: string, tone: 'success' | 'info' | 'warning') { state.status = text; state.statusTone = tone }
 
+export const RECHECK_FAILED_TEXT = 'The records could not be checked. Your earlier change may or may not have been applied.'
+// The records could not be read while a change is unresolved: it stays unresolved, and the page says so.
+function unresolved() {
+  Object.assign(state, {uncertain: true, uncertainText: RECHECK_FAILED_TEXT, verifying: false, status: ''})
+}
+
 // After a change of unknown outcome: reads the account, the wallets and the current page again, sending nothing
-// else. The page then shows the records as they are, so the operator can see whether the change is there.
+// else. Only when they have been read does the warning give way: the page then shows the records as they are, so the
+// operator can see whether the change is there. A failed read keeps the change unresolved and says so; nothing is
+// ever sent again automatically.
 export async function recheck() {
-  state.uncertain = false
-  await loadMe()
-  if (state.ended || !state.me) return
-  await loadWallets()
-  state.recheck++
-  if (!state.error) say('Records read again. Check whether your change is there before trying again.', 'info')
+  if (state.ended) return
+  state.error = ''
+  state.status = ''
+  state.busy = true
+  try {
+    acceptMe(await api.get<Row>('/api/v1/me'))
+    if (state.ended) return
+    state.wallets = (await api.get<{wallets: Row[]}>('/api/v1/wallets')).wallets
+    Object.assign(state, {uncertain: false, uncertainText: '', verifying: true})
+    state.recheck++
+    say('Records read again. Check whether your change is there before trying again.', 'info')
+  } catch {
+    if (!state.ended) unresolved()
+  } finally { state.busy = false }
 }
 
 // Takes a /me answer. The first one fixes the session's account and workspace; a later one that names another

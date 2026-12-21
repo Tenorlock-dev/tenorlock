@@ -78,8 +78,9 @@ window.addEventListener('focus', recheck)
     <div role="status" aria-live="polite" class="mb-4 min-h-6 text-sm">
       <span v-if="state.status" :class="{success: 'text-green-800', info: 'text-stone-800', warning: 'font-medium text-amber-900'}[state.statusTone]">{{ state.status }}</span>
     </div>
-    <div v-if="state.error && screen !== 'signed_out'" role="alert" class="mb-4 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900">
-      <p>{{ state.error }}</p>
+    <div v-if="(state.error || state.uncertain && screen === 'dashboard') && screen !== 'signed_out'" role="alert" class="mb-4 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+      <p v-if="state.uncertain && screen === 'dashboard'">{{ state.uncertainText }}</p>
+      <p v-if="state.error">{{ state.error }}</p>
       <button v-if="state.uncertain && screen === 'dashboard'" class="btn mt-2" :disabled="state.busy" @click="recheckRecords">Check the records</button>
     </div>
     <p v-if="screen === 'checking'">Checking your sign-in.</p>

@@ -26,10 +26,10 @@ test('N-1. a page change clears the last confirmation and a plain error', {skip:
 
 test('N-2. a change of unknown outcome and an unconfirmed deletion survive a page change', {skip: vueSkip}, async () => {
   const store = await freshStore('b')
-  Object.assign(store.state, {uncertain: true, error: 'The connection was lost before an answer arrived, so this change may or may not have been applied.', status: 'Saved.'})
+  Object.assign(store.state, {uncertain: true, uncertainText: 'The connection was lost before an answer arrived, so this change may or may not have been applied.', status: 'Saved.'})
   store.leavePage()
   assert.equal(store.state.status, '')
-  assert.match(store.state.error, /may or may not have been applied/)
+  assert.match(store.state.uncertainText, /may or may not have been applied/)
   assert.equal(store.state.uncertain, true)
   Object.assign(store.state, {uncertain: false, deletionUncertain: true, error: store.DELETION_UNCERTAIN})
   store.leavePage()
