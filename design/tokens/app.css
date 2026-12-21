@@ -1,0 +1,13 @@
+/* TENORLOCK tokens for calm operational surfaces (the dashboard, answer states, controls). Load after
+   design/tokens/core.css. The website does not need this file. Checked in test/design-tokens.test.mjs.
+   Temporary duplication: until the website migrates, site/styles/tokens-app.css repeats these values. */
+:root {
+  --tl-control-line: #728d83;   /* input and select borders (3:1 against paper and white) */
+  --tl-fits-bg: #c7f2a1;        /* determinate and fits */
+  --tl-fits-ink: #0c2b28;
+  --tl-short-bg: #fbe3dc;       /* determinate shortfall */
+  --tl-short-ink: #8a2a14;
+  --tl-unknown-ink: #6b4f10;
+  --tl-danger: #9b1c1c;         /* destructive actions and errors */
+  --tl-danger-bg: #fbe9e9;      /* error panels and the danger button's hover; never a shortfall */
+}

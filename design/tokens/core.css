@@ -1,0 +1,60 @@
+/* TENORLOCK design tokens: the canonical shared --tl-* palette, type families, type scale, spacing and
+   shape for every TENORLOCK surface. design/tokens/app.css adds the tokens only the operational
+   dashboard needs. Loud surfaces (Home, coming-soon, X) use bright lime and hard shadows; calm surfaces
+   (inner pages, lab, dashboard) use soft lime and no shadows. Contrast pairs, required tokens and
+   conflicting definitions are checked in test/design-tokens.test.mjs. System fonts only: no web-font requests.
+   Temporary duplication: until the website migrates, site/styles/tokens.css repeats these values.
+   Change both together; the parity check in the same test compares them when the website's copy is present. */
+:root {
+  /* Brand core */
+  --tl-ink: #0c2b28;            /* text on light; dark bands */
+  --tl-panel: #113c39;          /* deep green surface */
+  --tl-panel-ink: #ffffff;      /* text on panel */
+  --tl-panel-line: #365654;     /* rules inside panel */
+  --tl-paper: #f4f5ef;          /* page background, every surface */
+  --tl-surface: #ffffff;        /* cards */
+  --tl-lime: #c6f36b;           /* loud surfaces: highlight, primary pill */
+  --tl-lime-soft: #c7f2a1;      /* calm surfaces: primary button, positive answer */
+  --tl-lime-ink: #143831;       /* text on either lime */
+  --tl-lime-line: #7fa865;      /* border of a soft-lime button */
+  --tl-muted: #4d645e;          /* secondary text on paper */
+  --tl-rule: #d4dcd5;
+  --tl-rule-strong: #b2c8bf;
+  --tl-link: #0f5a4f;
+  --tl-focus: #0b6bcb;          /* focus ring on light surfaces */
+  --tl-focus-on-dark: #c6f36b;  /* focus ring on ink and panel, where blue is too faint */
+  --tl-hot: #b8341a;            /* emphasis text on light (loud surfaces); never an error colour */
+  --tl-coral: #ff6a4d;          /* fills and shadows on loud surfaces only, never text */
+  --tl-lilac: #dcd5ff;
+  --tl-peach: #ffdcd2;
+
+  /* Meaning: an answer, a state or a warning. Never decoration. */
+  --tl-unknown-bg: #fbf1d9;     /* unavailable or indeterminate: never shown as zero */
+  --tl-unknown-line: #a3781b;
+  --tl-info-bg: #e8efe3;
+
+  /* Type */
+  --tl-sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --tl-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+
+  /* Type scale */
+  --t-xs: 13px;
+  --t-sm: 14px;
+  --t-base: 16px;
+  --t-lg: 19px;
+  --t-xl: clamp(22px, 3.4vw, 28px);
+  --t-hero: clamp(32px, 6vw, 52px);
+
+  /* Spacing and shape */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+  --s-8: 72px;
+  --radius: 16px;
+  --radius-sm: 7px;
+  --measure: 840px;
+}
