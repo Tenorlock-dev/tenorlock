@@ -160,6 +160,7 @@ export async function deleteWorkspace(workspaceId: string): Promise<boolean> {
 }
 export const DELETION_UNCERTAIN = 'No definite answer came back, so the workspace may or may not have been deleted. ' +
   'The deletion has not been sent again. Check whether it was deleted before doing anything else.'
+export const DELETION_STILL_UNKNOWN = 'Whether the workspace was deleted is still not known.'
 // Settles an unconfirmed deletion by reading the workspace: still there means it was not deleted. A refusal ends the
 // session as signed out, with the deletion still described as unconfirmed; any other failure leaves it unconfirmed.
 export async function checkDeletion() {
@@ -175,6 +176,6 @@ export async function checkDeletion() {
       say('The workspace was still there when checked just now, so it was not deleted. You can send the deletion again if you still want to.', 'info')
     }
   } catch (error) {
-    if (!state.ended) state.error = `${messageFor(error)} Whether the workspace was deleted is still not known.`
+    if (!state.ended) state.error = `${messageFor(error)} ${DELETION_STILL_UNKNOWN}`
   } finally { state.busy = false }
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { DELETION_UNCERTAIN, checkSession, leavePage, loadMe, loadWallets, recheck as recheckRecords, state } from './store.ts'
+import { DELETION_STILL_UNKNOWN, DELETION_UNCERTAIN, checkSession, leavePage, loadMe, loadWallets, recheck as recheckRecords, state } from './store.ts'
 import { DELETION_UNCONFIRMED_TEXT, ENDED_TEXT, INTERRUPTED_CHANGED_TEXT, INTERRUPTED_TEXT, UNAVAILABLE_TEXT, screenFor, shouldRecheck } from './lib/session.ts'
 import ExplainView from './views/ExplainView.vue'
 import WalletsView from './views/WalletsView.vue'
@@ -35,6 +35,9 @@ const loaded = ref(false)
 // What the page shows: the dashboard, or one dedicated state (checking, could not load, signed out, workspace
 // deleted, account changed). Only the dashboard shows the account, the sections and the workspace's data.
 const screen = computed(() => screenFor({loaded: loaded.value, ended: state.ended, me: state.me}))
+// The error line is about a deletion whose outcome is still unknown (sent without an answer, or the check after it
+// failed): it reads as a caution, like any other unresolved change, never as a plain error.
+const deletionNotice = computed(() => state.deletionUncertain && (state.error === DELETION_UNCERTAIN || state.error.endsWith(' ' + DELETION_STILL_UNKNOWN)))
 const ended = computed(() => state.ended ? ENDED_TEXT[state.ended] : null)
 async function load() { loaded.value = false; await loadMe(); if (state.me) await loadWallets(); loaded.value = true }
 onMounted(load)
@@ -67,7 +70,7 @@ window.addEventListener('focus', recheck)
       <ul class="flex flex-wrap gap-1">
         <li v-for="v in views" :key="v.id">
           <a :href="'#' + v.id" :aria-current="current === v.id ? 'page' : undefined"
-             class="inline-block min-h-9 rounded-t-md px-3 py-2 text-sm"
+             class="nav-link rounded-t-md px-3 py-2 text-sm"
              :class="current === v.id ? 'bg-paper font-semibold text-link underline' : 'text-muted hover:text-ink'">{{ v.label }}</a>
         </li>
       </ul>
@@ -80,7 +83,7 @@ window.addEventListener('focus', recheck)
     </div>
     <div v-if="(state.error || state.uncertain && screen === 'dashboard') && screen !== 'signed_out'" role="alert" class="mb-4 space-y-2 text-sm">
       <p v-if="state.uncertain && screen === 'dashboard'" class="rounded-md border border-unknown-line bg-unknown-bg p-3 text-unknown-ink">{{ state.uncertainText }}</p>
-      <p v-if="state.error" class="rounded-md border p-3" :class="state.error === DELETION_UNCERTAIN ? 'border-unknown-line bg-unknown-bg text-unknown-ink' : 'border-danger bg-danger-bg text-danger'">{{ state.error }}</p>
+      <p v-if="state.error" class="rounded-md border p-3" :class="deletionNotice ? 'border-unknown-line bg-unknown-bg text-unknown-ink' : 'border-danger bg-danger-bg text-danger'">{{ state.error }}</p>
       <button v-if="state.uncertain && screen === 'dashboard'" class="btn mt-2" :disabled="state.busy" @click="recheckRecords">Check the records</button>
     </div>
     <p v-if="screen === 'checking'">Checking your sign-in.</p>

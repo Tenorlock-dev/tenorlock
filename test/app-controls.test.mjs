@@ -14,16 +14,28 @@ const classes = (binding, scope) => {
     : Object.entries(value).filter(([, on]) => on).flatMap(([c]) => c.split(/\s+/))
 }
 
-test('AC1. an unconfirmed workspace deletion reads in the caution style; any other error stays danger', () => {
+test('AC1. a deletion whose outcome is unknown reads in the caution style, also after a failed check; other errors stay danger', () => {
   const store = src('store.ts'), app = src('App.vue')
   assert.match(store, /state\.deletionUncertain = true; state\.error = DELETION_UNCERTAIN/)
-  assert.match(app, /import \{ DELETION_UNCERTAIN,[^}]*\} from '\.\/store\.ts'/)
+  assert.match(store, /if \(!state\.ended\) state\.error = `\$\{messageFor\(error\)\} \$\{DELETION_STILL_UNKNOWN\}`/, 'a failed check keeps the deletion unknown')
+  assert.match(store, /export const DELETION_STILL_UNKNOWN = 'Whether the workspace was deleted is still not known\.'/)
+  assert.match(app, /import \{ DELETION_STILL_UNKNOWN, DELETION_UNCERTAIN,[^}]*\} from '\.\/store\.ts'/)
   const m = app.match(/<p v-if="state\.error" class="rounded-md border p-3" :class="([^"]+)">\{\{ state\.error \}\}<\/p>/)
   assert.ok(m, 'the error paragraph')
-  const DELETION_UNCERTAIN = 'may or may not have been deleted'
-  assert.ok(classes(m[1], {state: {error: DELETION_UNCERTAIN}, DELETION_UNCERTAIN}).includes(UNKNOWN))
-  assert.ok(!classes(m[1], {state: {error: DELETION_UNCERTAIN}, DELETION_UNCERTAIN}).some(c => /danger/.test(c)))
-  assert.ok(classes(m[1], {state: {error: 'Refused.'}, DELETION_UNCERTAIN}).includes(DANGER))
+  const notice = app.match(/const deletionNotice = computed\(\(\) => ([^\n]+)\)\n/)[1]
+  const DELETION_UNCERTAIN = 'No definite answer came back, so the workspace may or may not have been deleted.'
+  const DELETION_STILL_UNKNOWN = 'Whether the workspace was deleted is still not known.'
+  const look = (error, deletionUncertain) => {
+    const state = {error, deletionUncertain}
+    const deletionNotice = new Function('state', 'DELETION_UNCERTAIN', 'DELETION_STILL_UNKNOWN', `return ${notice}`)(state, DELETION_UNCERTAIN, DELETION_STILL_UNKNOWN)
+    return classes(m[1], {deletionNotice})
+  }
+  for (const error of [DELETION_UNCERTAIN, `The request could not be completed. ${DELETION_STILL_UNKNOWN}`]) {
+    assert.ok(look(error, true).includes(UNKNOWN), error)
+    assert.ok(!look(error, true).some(c => /danger/.test(c)), error)
+  }
+  assert.ok(look('Refused.', true).includes(DANGER), 'another error while the deletion is unknown stays danger')
+  assert.ok(look(DELETION_UNCERTAIN, false).includes(DANGER), 'settled: no caution style left over')
   // The uncertain change of any other kind already has its own caution paragraph.
   assert.match(app, /<p v-if="state\.uncertain && screen === 'dashboard'" class="[^"]*\btext-unknown-ink\b[^"]*">/)
 })
@@ -48,8 +60,12 @@ test('AC3. one primary action per view: the later step of a task, once offered, 
   const agents = src('views/AgentsView.vue')
   const create = agents.match(/<button class="btn" :class="([^"]+)" :disabled="state\.busy \|\| inFlight">Create agent<\/button>/)
   assert.ok(create)
-  assert.deepEqual(classes(create[1], {editing: null}), ['btn-primary'])
-  assert.deepEqual(classes(create[1], {editing: 'agent-1'}), [], 'while grants are edited, Save grants is the primary')
+  const shown = agents.match(/const editingShown = computed\(\(\) => ([^\n]+)\)\n/)[1]
+  const primary = (editing, list) => classes(create[1], {editingShown: new Function('editing', 'agents', `return ${shown}`)({value: editing}, {value: list})})
+  assert.deepEqual(primary(null, [{id: 'agent-1'}]), ['btn-primary'])
+  assert.deepEqual(primary('agent-1', [{id: 'agent-1'}]), [], 'while grants are edited, Save grants is the primary')
+  assert.deepEqual(primary('agent-2', [{id: 'agent-1'}]), ['btn-primary'], 'editing an agent the list does not show: no form, so Create stays primary')
+  assert.deepEqual(primary('agent-1', []), ['btn-primary'], 'the list failed to load')
   assert.match(agents, /<form v-if="editing === a\.id"[^]*?<button class="btn btn-primary" :disabled="state\.busy">Save grants<\/button>/)
   // No other view has more than one unconditional primary.
   for (const f of ['ExplainView', 'ScenariosView', 'WalletsView', 'ObligationsView', 'ReservesView', 'CoverageView', 'WorkspaceView'])

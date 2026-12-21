@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onScopeDispose, ref, watch } from 'vue'
+import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { api, run, say, state, activeWallets } from '../store.ts'
 import { IN_FLIGHT_TEXT } from '../lib/api.ts'
 import { formatInstant } from '../lib/display.ts'
@@ -15,6 +15,8 @@ const agents = ref<Row[]>([])
 const name = ref('')
 const days = ref('30')
 const editing = ref<string | null>(null)
+// Save grants is the page's primary action only while its form is actually shown: the agent being edited is listed.
+const editingShown = computed(() => editing.value !== null && agents.value.some(a => a.id === editing.value))
 const wallets = ref<string[]>([])
 const tools = ref<string[]>([])
 const dialog = ref<InstanceType<typeof AppDialog> | null>(null)
@@ -82,7 +84,7 @@ onMounted(load)
       <div><label class="label" for="ag-name">Agent name</label><input id="ag-name" v-model="name" class="field" required maxlength="60"></div>
       <div><label class="label" for="ag-days">Expires after</label>
         <select id="ag-days" v-model="days" class="field"><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option></select></div>
-      <button class="btn" :class="{'btn-primary': editing === null}" :disabled="state.busy || inFlight">Create agent</button>
+      <button class="btn" :class="{'btn-primary': !editingShown}" :disabled="state.busy || inFlight">Create agent</button>
       <p v-if="inFlight" class="text-sm">{{ IN_FLIGHT_TEXT }}</p>
     </form>
 

@@ -55,6 +55,9 @@
   }
   .field { @apply block min-h-9 w-full rounded-[7px] border border-control bg-surface px-2 py-1.5 text-sm text-ink; }
   .label { @apply block text-sm font-medium text-ink; }
+  /* The section links: 36 px targets, 44 px on touch screens (below). The height lives here, not in a utility on the
+     link, because a utility would win over the touch rule. */
+  .nav-link { @apply inline-block min-h-9; }
   .card { @apply rounded-xl border border-rule bg-surface p-4; }
   .scroll { @apply overflow-x-auto; }
   .table { @apply w-full border-collapse text-left text-sm; }
@@ -73,6 +76,6 @@
   .bar-free { background: var(--tl-fits-bg); }
   .bar-over { background: repeating-linear-gradient(-45deg, var(--tl-short-ink) 0 5px, transparent 5px 9px); }
   @media (pointer: coarse) {
-    .btn, .field, nav a { @apply min-h-11; }
+    .btn, .field, .nav-link { @apply min-h-11; }
   }
 }
