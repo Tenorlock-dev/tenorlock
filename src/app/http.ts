@@ -56,4 +56,4 @@ export function toHttpError(error: unknown): HttpError {
   if (error instanceof Error && /UNIQUE constraint failed/.test(error.message)) return new HttpError(409, 'conflict')
   return new HttpError(500, 'internal_error')
 }
-export const errorBody = (e: HttpError) => ({error: e.code, ...(e.reason ? {reason: e.reason} : {}), ...(e.field ? {field: e.field} : {})})
+export const errorBody = (e: HttpError) => ({error: e.code, ...(e.reason ? {reason: e.reason} : {}), ...(e.field ? {field: e.field} : {}), ...(e.extra ?? {})})

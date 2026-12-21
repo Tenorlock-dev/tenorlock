@@ -5,12 +5,14 @@ export class HttpError extends Error {
   code: string
   field: string | null
   reason: string | null   // the specific case of a 409 conflict: stale_revision, ledger_changed, …
-  constructor(status: number, code: string, field: string | null = null, reason: string | null = null) {
+  extra: Record<string, string> | null   // more fields for the error body, such as the agent_id of duplicate_request
+  constructor(status: number, code: string, field: string | null = null, reason: string | null = null, extra: Record<string, string> | null = null) {
     super(code)
     this.status = status
     this.code = code
     this.field = field
     this.reason = reason
+    this.extra = extra
   }
 }
 

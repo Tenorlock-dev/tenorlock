@@ -16,9 +16,10 @@ import { Suspended } from './checkpoint.ts'
 import { findAsset } from '../core.ts'
 import { TOOLS, restArgs, type AgentCtx } from './agent.ts'
 import { MAX_IMPORT_BYTES } from '../import.ts'
+import { createRequest } from './requests.ts'
 
 type Ctx = { request: Request, env: AppEnv, deps: Deps, scope: WorkspaceScope, url: URL, requestId: string, entry: LogEntry,
-  grants: {wallets: Set<string>, tools: Set<string>} | null }
+  grants: {wallets: Set<string>, tools: Set<string>} | null, replayed?: boolean }
 type Handler = (c: Ctx) => Promise<unknown>
 type Route = { method: string, template: string, kind: 'operator' | 'agent', write: boolean, tool?: string, created: boolean, handler: Handler }
 
@@ -77,7 +78,12 @@ const ROUTES: Route[] = [
   route('PATCH', '/api/v1/wallets/item', 'operator', async c => store.updateWallet(c.env.LEDGER, c.scope, idParam(c, 'wal'), await readJson(c.request), c.requestId, c.deps.now())),
   route('GET', '/api/v1/obligations', 'operator', async c => ({obligations: await store.listObligations(c.env.LEDGER, c.scope, oneParam(c.url, 'wallet_id', false))})),
   route('GET', '/api/v1/obligations/item', 'operator', c => register.readObligation(c.env.LEDGER, c.scope, idParam(c, 'obl'))),
-  created('POST', '/api/v1/obligations', async c => register.createObligation(c.env.LEDGER, c.scope, await readJson(c.request), c.requestId, c.deps.now())),
+  created('POST', '/api/v1/obligations', async c => {
+    const body = await readJson(c.request)
+    const made = await register.createObligation(c.env.LEDGER, c.scope, body, await createRequest(c.request, 'obligation', body), c.requestId, c.deps.now())
+    c.replayed = made.replayed
+    return made.obligation
+  }),
   route('PATCH', '/api/v1/obligations/item', 'operator', async c => register.amendObligation(c.env.LEDGER, c.scope, idParam(c, 'obl'), await readJson(c.request), c.requestId, c.deps.now())),
   ...(['settle', 'cancel', 'reopen'] as const).map(t => route('POST', `/api/v1/obligations/item/${t}`, 'operator',
     async c => register.transitionObligation(c.env.LEDGER, c.scope, idParam(c, 'obl'), t, await readJson(c.request), c.requestId, c.deps.now()))),
@@ -102,7 +108,10 @@ const ROUTES: Route[] = [
   route('GET', '/api/v1/coverage', 'operator', c => register.coverage(c.env.LEDGER, c.scope, c.deps.now())),
   route('PUT', '/api/v1/workspace/reviewed', 'operator', async c => { await readJson(c.request); return store.markReviewed(c.env.LEDGER, c.scope, c.requestId, c.deps.now()) }),
   route('GET', '/api/v1/agents', 'operator', async c => ({agents: await store.listAgents(c.env.LEDGER, c.scope)})),
-  route('POST', '/api/v1/agents', 'operator', async c => store.createAgent(c.env.LEDGER, c.scope, await readJson(c.request), c.requestId, c.deps.now())),
+  route('POST', '/api/v1/agents', 'operator', async c => {
+    const body = await readJson(c.request)
+    return store.createAgent(c.env.LEDGER, c.scope, body, await createRequest(c.request, 'agent', body), c.requestId, c.deps.now())
+  }),
   route('PUT', '/api/v1/agents/item/grants', 'operator', async c => store.setGrants(c.env.LEDGER, c.env.CONTROL, guard(c.env), c.scope, idParam(c, 'agt'), await readJson(c.request), c.requestId, c.deps.now())),
   route('POST', '/api/v1/agents/item/revoke', 'operator', async c => { const id = idParam(c, 'agt'); await readJson(c.request); return store.revokeAgent(c.env.LEDGER, c.env.CONTROL, guard(c.env), c.scope, id, c.requestId, c.deps.now()) }),
   route('GET', '/api/v1/export', 'operator', c => store.exportWorkspace(c.env.LEDGER, c.scope, c.deps.now())),
@@ -226,9 +235,12 @@ export async function handle(request: Request, env: AppEnv, deps: Deps, log: Log
     await rateLimit(env, scope.agentId ? 'agt:' + scope.agentId : 'op:' + scope.workspaceId)
     const grants = found.kind === 'agent' ? await store.agentGrants(env.LEDGER, scope, scope.agentId!) : null
     if (grants && (!found.tool || !grants.tools.has(found.tool))) throw new HttpError(403, 'forbidden_scope')
-    const body = await found.handler({request, env, deps, scope, url, requestId, entry, grants})
+    const ctx: Ctx = {request, env, deps, scope, url, requestId, entry, grants}
+    const body = await found.handler(ctx)
     if (body === undefined) throw new HttpError(500, 'internal_error')   // never an empty success
-    response = json(found.created || (found.write && found.template === '/api/v1/agents') ? 201 : 200, body)
+    // A repeat of a keyed create is answered 200 with the original result, marked as a replay.
+    response = ctx.replayed ? json(200, body, {'idempotent-replay': 'true'})
+      : json(found.created || (found.write && found.template === '/api/v1/agents') ? 201 : 200, body)
   } catch (error) {
     const e = toHttpError(error)
     entry.error = e.code

@@ -22,13 +22,14 @@ export const chainSyncStatement = (db: D1Database, chain: {seq: number, head: st
 import { MAX_AGENT_DAYS, mintAgentToken } from './tokens.ts'
 import { DomainError, findAsset, formatUnits } from '../core.ts'
 import { checkAddress } from '../chain/address.ts'
+import { createOnce, earlierResult, recordStatement, type CreateRequest } from './requests.ts'
 
 export const TOOLS = ['get_balances', 'get_commitments', 'get_available_funds', 'check_affordability',
   'get_commitment_schedule', 'get_data_coverage'] as const
 // Tables holding workspace rows, children first, so a purge never trips a foreign key.
 // control_sync is global (one row), not a workspace table.
 export const WORKSPACE_TABLES = ['import_rows', 'import_batches', 'obligation_revisions', 'obligations', 'reserves',
-  'observations', 'agent_grants', 'agents', 'operator_service_tokens', 'wallets', 'audit_events'] as const
+  'observations', 'agent_grants', 'agents', 'operator_service_tokens', 'wallets', 'audit_events', 'create_requests'] as const
 const DAY_MS = 86_400_000
 
 // ---- Auth-only lookups (called from src/app/auth.ts before a scope exists) --------------------------
@@ -166,7 +167,10 @@ export async function updateWallet(db: D1Database, scope: WorkspaceScope, id: st
   return getWallet(db, scope, id)
 }
 
-export async function createAgent(db: D1Database, scope: WorkspaceScope, body: Record<string, unknown>, requestId: string, nowMs: number) {
+// A token is shown once and never stored, so a repeat of a keyed create cannot be answered with it: it is 409
+// duplicate_request, naming the agent the first request made. The operator revokes that agent and creates another.
+const duplicateAgent = (agentId: string) => new HttpError(409, 'conflict', null, 'duplicate_request', {agent_id: agentId})
+export async function createAgent(db: D1Database, scope: WorkspaceScope, body: Record<string, unknown>, req: CreateRequest | null, requestId: string, nowMs: number) {
   if (Object.keys(body).some(k => k !== 'name' && k !== 'expires_at')) throw new HttpError(400, 'invalid_request', 'body')
   const name = cleanText(body.name, 'name', 60)
   const latest = nowMs + MAX_AGENT_DAYS * DAY_MS
@@ -176,13 +180,16 @@ export async function createAgent(db: D1Database, scope: WorkspaceScope, body: R
     if (!Number.isFinite(ms) || ms <= nowMs || ms > latest) throw new HttpError(400, 'invalid_request', 'expires_at')
     expires = ms
   }
+  const earlier = req ? await earlierResult(db, scope, req) : null
+  if (earlier) throw duplicateAgent(earlier)
   const minted = await mintAgentToken()
   const at = isoSeconds(nowMs)
-  await db.batch([
+  const raced = await createOnce(db, scope, req, [...(req ? [recordStatement(db, scope, req, minted.agentId, at)] : []),
     db.prepare('INSERT INTO agents (workspace_id, id, name, token_hash, token_prefix, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .bind(scope.workspaceId, minted.agentId, name, minted.hash, minted.prefix, at, isoSeconds(expires)),
     auditStatement(db, scope, 'agent.create', minted.agentId, requestId, at)
   ])
+  if (raced && raced !== minted.agentId) throw duplicateAgent(raced)
   // The token appears in this response only. It is never stored or logged.
   return {agent: {id: minted.agentId, name, token_prefix: minted.prefix, created_at: at, expires_at: isoSeconds(expires), grants: []}, token: minted.token}
 }

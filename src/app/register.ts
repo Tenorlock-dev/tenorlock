@@ -12,6 +12,7 @@ import {
 } from '../core.ts'
 import { MAX_IMPORT_BYTES, diffImport, validateImportFile, type DiffRow, type ImportRow, type RegisterRow } from '../import.ts'
 import { csvToImportDoc } from '../csv.ts'
+import { createOnce, earlierResult, recordStatement, type CreateRequest } from './requests.ts'
 
 const DAY_MS = 86_400_000
 export const PREVIEW_TTL_MS = DAY_MS   // previews expire after 24 hours
@@ -89,7 +90,9 @@ const revisionStatement = (db: D1Database, scope: WorkspaceScope, id: string, re
     .bind(scope.workspaceId, id, revision, kind, stateOf(state), reason, scope.actor, batchId, at)
 
 // Manual creation. Amounts are atomic integer strings (the API never takes human units). Status is open.
-export async function createObligation(db: D1Database, scope: WorkspaceScope, body: Row, requestId: string, nowMs: number) {
+// With a request key (requests.ts), a repeat of the same create returns the obligation it made, as it is now, and
+// `replayed` is true; nothing is written again.
+export async function createObligation(db: D1Database, scope: WorkspaceScope, body: Row, req: CreateRequest | null, requestId: string, nowMs: number) {
   onlyKeys(body, ['wallet_id', 'asset_id', ...EDITABLE])
   if (typeof body.wallet_id !== 'string') throw new HttpError(400, 'invalid_request', 'wallet_id')
   const wallet = await db.prepare('SELECT id FROM wallets WHERE workspace_id = ? AND id = ?').bind(scope.workspaceId, body.wallet_id).first()
@@ -103,9 +106,12 @@ export async function createObligation(db: D1Database, scope: WorkspaceScope, bo
     due_at: parseDueDate(body.due_at), label: cleanText(body.label, 'label', 120), counterparty: counterpartyOf(body.counterparty), id
   }
   checkObligation(toObligation({...state, revision: 1} as unknown as ObligationRow))
-  await db.batch([insertObligation(db, scope, state), revisionStatement(db, scope, id, 1, 'create', state, null, null, at),
+  const earlier = req ? await earlierResult(db, scope, req) : null
+  if (earlier) return {obligation: await readObligation(db, scope, earlier), replayed: true}
+  const raced = await createOnce(db, scope, req, [...(req ? [recordStatement(db, scope, req, id, at)] : []),
+    insertObligation(db, scope, state), revisionStatement(db, scope, id, 1, 'create', state, null, null, at),
     bumpVersion(db, scope), auditStatement(db, scope, 'obligation.create', id, requestId, at)])
-  return readObligation(db, scope, id)
+  return {obligation: await readObligation(db, scope, raced ?? id), replayed: raced !== null && raced !== id}
 }
 
 // Writes the next revision of one obligation, guarded by expected_revision (409 stale_revision) and status.
