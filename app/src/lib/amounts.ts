@@ -28,3 +28,16 @@ export function show(base: string | null | undefined, assetRef: string, {symbol 
   const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
   return grouped + (fraction ? '.' + fraction : '') + (symbol ? ' ' + asset.symbol : '')
 }
+
+// A genuinely negative amount (for example what is available when obligations and the reserve exceed the balance) is
+// written with a true minus sign, U+2212, and its exact digits: "−200 USDG". Zero is "0" whatever sign it arrives with,
+// and a positive amount gets no sign. Only the glyph is presentation: the API, receipts and exports keep the ASCII
+// signed string. Explain and Scenarios both use this one rule.
+export const MINUS = '\u2212'
+export function signed(base: string | null | undefined, assetRef: string, {symbol = true} = {}): string {
+  if (base === null || base === undefined || !base.startsWith('-')) return show(base, assetRef, {symbol})
+  const magnitude = base.slice(1)
+  if (magnitude === '0') return show('0', assetRef, {symbol})
+  // Anything but digits after the sign is malformed: core's formatter refuses it, as for any other bad amount.
+  return /^[0-9]+$/.test(magnitude) ? MINUS + show(magnitude, assetRef, {symbol}) : show(base, assetRef, {symbol})
+}

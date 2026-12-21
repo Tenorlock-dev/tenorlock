@@ -90,9 +90,14 @@ async function renderExplain(dir, result) {
 const articleText = html => html.slice(html.indexOf('<article'), html.indexOf('</article>')).replace(/<!--[^]*?-->/g, '')
   .replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim()
 
-test('XL3. the five states read exactly as before the visual alignment', {skip: vueSkip}, async () => {
+test('XL3. the five states read exactly as before the visual alignment, apart from the true minus sign', {skip: vueSkip}, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tenorlock-explain-'))
   try {
-    for (const [name, a] of Object.entries(STATES)) assert.equal(articleText(await renderExplain(dir, a)), BEFORE[name], name)
+    for (const [name, a] of Object.entries(STATES)) {
+      // The one approved change: a negative amount's ASCII hyphen-minus becomes a true minus sign.
+      const expected = BEFORE[name].replace(/ -(?=\d)/g, ' \u2212')
+      assert.equal(articleText(await renderExplain(dir, a)), expected, name)
+      assert.equal(expected !== BEFORE[name], name === 'indeterminate shortfall', 'only the negative Available row changes')
+    }
   } finally { rmSync(dir, {recursive: true, force: true}) }
 })

@@ -1,7 +1,7 @@
 // The explanation view's model: the balance, each deduction, the reserve and
 // what remains, with every assumption behind them. Built from the assessment exactly as the API returned it:
 // nothing is recomputed here, and a missing figure stays "Unknown", never zero.
-import { show } from './amounts.ts'
+import { show, signed } from './amounts.ts'
 import { formatDue, formatInstant, codeText, durationText, sourceText } from './display.ts'
 
 type Row = Record<string, any>
@@ -96,12 +96,12 @@ export function explain(a: Row, labels: Record<string, string> = {}) {
     ...(a.included as Row[]).map(o => ({label: labels[o.id] ?? `Obligation (${sourceText(o.source_ns, o.source_id)})`, amount: amt(o.outstanding), sign: '−' as const,
       note: `${codeText('category', o.category)}, due ${formatDue(o.due_at)}`})),
     {label: 'Reserve', amount: amt(a.reserve), sign: '−'},
-    {label: 'Available', amount: amt(a.available), sign: '='}
+    {label: 'Available', amount: signed(a.available, asset), sign: '='}
   ]
   if (a.proposal !== null) {
     lines.push({label: 'Proposal', amount: amt(a.proposal), sign: '−'})
     lines.push(a.arithmetic_result === 'shortfall' ? {label: 'Shortfall', amount: amt(a.shortfall), sign: '='}
-      : {label: 'Remaining', amount: amt(a.remaining), sign: '='})
+      : {label: 'Remaining', amount: signed(a.remaining, asset), sign: '='})
   }
   const excluded = (a.excluded as Row[]).map(e => `${labels[e.id] ?? 'An obligation'}: ${EXCLUDED_TEXT[e.reason] ?? e.reason}`)
   const o = a.observation as Row | null

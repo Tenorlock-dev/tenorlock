@@ -3,7 +3,7 @@
 // that runs in this browser on a copy. Nothing typed here is sent to the server or shown to agents.
 import { computed, ref } from 'vue'
 import { api, run, state, activeWallets } from '../store.ts'
-import { ASSET_CHOICES, show, toBaseUnits } from '../lib/amounts.ts'
+import { ASSET_CHOICES, show, signed as signedAmount, toBaseUnits } from '../lib/amounts.ts'
 import { parseDueDate, DomainError } from '../../../src/core.ts'
 import { baselineFromAssessment, simulate, compareScenarios, dueTimeline, exportCsv, exportJson, ScenarioError,
   HYPOTHETICAL_NOTICE, type Baseline, type Change } from '../lib/scenarios.ts'
@@ -91,8 +91,8 @@ const describe = (c: Change) => {
   }
 }
 const ROWS = ['balance', 'obligations', 'reserve', 'available', 'remaining'] as const
-// Signed amounts in hypothetical results (available can go below zero); a real minus sign, as elsewhere.
-const signed = (v: string | null) => v === null ? 'Unknown' : v.startsWith('-') ? '−' + show(v.slice(1), asset.value) : show(v, asset.value)
+// Signed amounts in hypothetical results (available can go below zero): the shared rule, as on Explain.
+const signed = (v: string | null) => signedAmount(v, asset.value)
 
 // Advanced presentation, shown only when the soft gate allows it (never in this build).
 const comparison = computed(() => baseline.value && saved.value.length ? compareScenarios(baseline.value, saved.value) : null)
