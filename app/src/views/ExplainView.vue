@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { api, run, state, activeWallets } from '../store.ts'
 import { ASSET_CHOICES, toBaseUnits } from '../lib/amounts.ts'
 import { explain, compareReplay } from '../lib/explain.ts'
+import { breakdownBar, overflowWidth, segmentWidths } from '../lib/bar.ts'
 import { formatInstant } from '../lib/display.ts'
 import { markAssessed, shared } from '../setup.ts'
 
@@ -25,6 +26,9 @@ const headline = ref<HTMLElement | null>(null)
 async function showAnswer() { await nextTick(); headline.value?.focus(); headline.value?.parentElement?.scrollIntoView({block: 'nearest'}) }
 const walletLabel = (id: string) => state.wallets.find(w => w.id === id)?.label ?? 'a removed wallet'
 const model = computed(() => result.value ? explain(result.value, labels.value) : null)
+// The breakdown bar: an illustration of the table's figures, drawn only for a determinate answer (lib/bar.ts).
+const bar = computed(() => result.value ? breakdownBar(result.value) : null)
+const barWidths = computed(() => bar.value ? segmentWidths(bar.value) : [])
 const comparison = computed(() => result.value && replay.value ? compareReplay(result.value, replay.value.replayed) : null)
 
 async function assess() {
@@ -113,6 +117,12 @@ const changes = computed(() => {
 
       <div class="card">
         <h2 class="mb-2 text-lg font-semibold">How it adds up</h2>
+        <div v-if="bar" class="relative mb-3 w-3/4" aria-hidden="true" data-bar>
+          <div class="flex h-4 overflow-hidden rounded-[7px] border border-rule-strong">
+            <span v-for="(s, i) in bar.segments" :key="s.kind" class="block h-full shrink-0" :class="'bar-' + s.kind" :style="{width: barWidths[i]}"></span>
+          </div>
+          <span v-if="bar.overflow" class="bar-over absolute left-full top-0 block h-4" :style="{width: overflowWidth(bar)}"></span>
+        </div>
         <div class="scroll" tabindex="0" role="region" aria-label="How it adds up table"><table class="table">
           <caption class="sr-only">Balance, deductions, reserve and result</caption>
           <thead><tr><th scope="col">Item</th><th scope="col" class="text-right">Amount</th><th scope="col">Details</th></tr></thead>

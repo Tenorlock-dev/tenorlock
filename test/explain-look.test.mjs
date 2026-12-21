@@ -96,7 +96,10 @@ test('XL3. the five states read exactly as before the visual alignment, apart fr
     for (const [name, a] of Object.entries(STATES)) {
       // The one approved change: a negative amount's ASCII hyphen-minus becomes a true minus sign.
       const expected = BEFORE[name].replace(/ -(?=\d)/g, ' \u2212')
-      assert.equal(articleText(await renderExplain(dir, a)), expected, name)
+      const html = await renderExplain(dir, a)
+      assert.equal(articleText(html), expected, name)
+      // The breakdown bar is drawn for a determinate answer only, hidden from assistive technology, with no text.
+      assert.equal(html.includes('data-bar'), name.startsWith('determinate'), name)
       assert.equal(expected !== BEFORE[name], name === 'indeterminate shortfall', 'only the negative Available row changes')
     }
   } finally { rmSync(dir, {recursive: true, force: true}) }

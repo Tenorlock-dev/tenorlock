@@ -56,6 +56,13 @@
   .amount { @apply whitespace-nowrap tabular-nums; }
   /* Status values (Open, Settled, current, stale...): mono pills on a strong rule. */
   .pill { @apply inline-block whitespace-nowrap rounded-[7px] border border-rule-strong px-1.5 font-mono text-xs; }
+  /* The breakdown bar on Explain (lib/bar.ts): owed, reserve and free, as on the website's Home, in quiet tones. The
+     proposal sits inside free; what exceeds the balance is hatched past the end of the track. Illustration only. */
+  .bar-owed { background: var(--tl-ink); }
+  .bar-reserve { background: repeating-linear-gradient(-45deg, var(--tl-surface) 0 6px, var(--tl-rule-strong) 6px 12px); }
+  .bar-proposal { background: var(--tl-muted); }
+  .bar-free { background: var(--tl-fits-bg); }
+  .bar-over { background: repeating-linear-gradient(-45deg, var(--tl-short-ink) 0 5px, transparent 5px 9px); }
   @media (pointer: coarse) {
     .btn, .field { @apply min-h-11; }
   }
