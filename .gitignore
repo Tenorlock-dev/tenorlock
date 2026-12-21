@@ -6,3 +6,4 @@ dist/
 *.sqlite*
 *.log
 .astro/
+lab/.lab-build-*/

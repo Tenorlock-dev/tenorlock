@@ -1,7 +1,7 @@
 // The lab Worker's own configuration, local only, and the local run script. Static checks; nothing runs.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 
 // JSONC: drops // and /* */ comments outside strings.
 function jsonc(text) {
@@ -85,4 +85,228 @@ test('LWR4. the scheduled cleanup: one hourly cron trigger in the local configur
   const main = (await import('../src/lab/main.ts')).default
   assert.equal(typeof main.scheduled, 'function')
   assert.equal(typeof main.fetch, 'function')
+})
+
+// ---- The production and rehearsal template (placeholders only) -----------------------------------------------------
+const TEMPLATE_PATH = 'deploy/lab.production.template.jsonc'
+const TEMPLATE_RAW = readFileSync(TEMPLATE_PATH, 'utf8')
+const TEMPLATE = jsonc(TEMPLATE_RAW)
+const PLACEHOLDERS = {
+  rehearsal: ['REHEARSAL_LAB_DB_ID', 'REHEARSAL_LAB_HOST', 'REHEARSAL_HOLDER_THRESHOLD', 'REHEARSAL_RATE_LIMIT_NAMESPACE_ID', 'REHEARSAL_RPC_DAILY_CAP',
+    'REHEARSAL_TOKEN_ADDRESS', 'REHEARSAL_TOKEN_DECIMALS'],
+  production: ['HOLDER_THRESHOLD', 'LAB_DB_ID', 'LAB_HOST', 'RATE_LIMIT_NAMESPACE_ID', 'RPC_DAILY_CAP', 'TOKEN_ADDRESS', 'TOKEN_DECIMALS']
+}
+const strings = v => typeof v === 'string' ? [v] : Array.isArray(v) ? v.flatMap(strings) : v && typeof v === 'object' ? Object.values(v).flatMap(strings) : []
+const fill = (v, values) => typeof v === 'string' ? v.replace(/\{\{([A-Z_]+)\}\}/g, (_, k) => values[k]) : Array.isArray(v) ? v.map(x => fill(x, values))
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x, values)])) : v
+
+test('LWR5. the lab production template: two overlay blocks, placeholders only, nothing deployable, unlock off', () => {
+  assert.deepEqual(Object.keys(TEMPLATE), ['rehearsal', 'production'])
+  for (const [kind, block] of Object.entries(TEMPLATE)) {
+    assert.deepEqual(Object.keys(block).sort(), [...(kind === 'rehearsal' ? ['name'] : []), 'd1_databases', 'ratelimits', 'routes', 'triggers', 'vars'].sort(), kind)
+    // Every setting the base configuration has, and nothing else; the fixed values are the base's own.
+    assert.deepEqual(Object.keys(block.vars).sort(), Object.keys(CONFIG.vars).sort(), kind)
+    for (const k of ['PASS_TTL_S', 'FANOUT_PER_DAY', 'HOLDER_UNLOCK', 'TURNSTILE_MODE']) assert.equal(block.vars[k], CONFIG.vars[k], `${kind} ${k}`)
+    assert.equal(block.vars.HOLDER_UNLOCK, 'off')
+    assert.deepEqual(block.triggers, CONFIG.triggers)
+    assert.deepEqual(block.ratelimits.map(r => [r.name, r.simple]), CONFIG.ratelimits.map(r => [r.name, r.simple]))
+    assert.deepEqual(block.d1_databases.map(d => [d.binding, d.migrations_dir]), [['LAB', 'migrations-lab']])
+    assert.equal(block.routes.length, 1)
+    assert.equal(block.routes[0].custom_domain, true)
+    // The placeholder names, exactly, and every variable value is a placeholder or a fixed safe constant.
+    const used = [...new Set(strings(block).flatMap(s => [...s.matchAll(/\{\{([A-Z_]+)\}\}/g)].map(m => m[1])))].sort()
+    assert.deepEqual(used, [...PLACEHOLDERS[kind]].sort(), kind)
+    for (const s of strings(block)) {
+      const bare = s.replace(/\{\{[A-Z_]+\}\}/g, '')
+      assert.doesNotMatch(bare, /[0-9a-f]{8}-[0-9a-f]{4}-|0x[0-9a-fA-F]{6,}|[A-Za-z0-9_-]{32,}|alchemy|\.(com|io|org|net|dev|xyz|app)\b/i, `${kind}: ${s}`)
+    }
+  }
+  assert.equal(TEMPLATE.rehearsal.vars.LAB_CHAIN_ID, '46630')
+  assert.equal(TEMPLATE.production.vars.LAB_CHAIN_ID, '4663')
+  assert.notEqual(TEMPLATE.rehearsal.d1_databases[0].database_name, TEMPLATE.production.d1_databases[0].database_name)
+  // The rehearsal is its own Worker: a rendered rehearsal deploy can never replace the production one. Production
+  // keeps the base name.
+  assert.equal(TEMPLATE.rehearsal.name, 'tenorlock-holder-lab-rehearsal')
+  assert.notEqual(TEMPLATE.rehearsal.name, CONFIG.name)
+  assert.ok(!('name' in TEMPLATE.production))
+  assert.equal({...CONFIG, ...TEMPLATE.production}.name, 'tenorlock-holder-lab')
+  for (const k of ['main', 'account_id', 'workers_dev', 'secrets', 'assets']) for (const b of Object.values(TEMPLATE)) assert.ok(!(k in b), k)
+  // The comments carry no value either: no ID, key, address, real hostname or provider name.
+  const comments = TEMPLATE_RAW.split('\n').filter(l => l.trimStart().startsWith('//')).join('\n').replace(/\{\{[A-Z_]+\}\}/g, '')
+  assert.doesNotMatch(comments, /[0-9a-f]{8}-[0-9a-f]{4}-|0x[0-9a-fA-F]{6,}|[A-Za-z0-9_-]{32,}|alchemy|\.(com|io|org|net|dev|xyz|app)\b/i)
+  // The four secrets are named, never valued.
+  for (const s of CONFIG.secrets.required) assert.match(TEMPLATE_RAW, new RegExp(`^//\\s+${s}\\s`, 'm'), s)
+  assert.match(TEMPLATE_RAW, /VITE_TURNSTILE_SITEKEY/)
+})
+
+test('LWR6. the template cannot be deployed by accident: no Wrangler file name, no script, no reader in the code', () => {
+  assert.doesNotMatch(TEMPLATE_PATH, /wrangler/)
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
+  assert.doesNotMatch(JSON.stringify(pkg.scripts), /lab\.production|deploy\//)
+  for (const f of ['lab/dev.mjs', 'lab/build.mjs', 'lab/preview.mjs', 'src/lab/worker.ts', 'src/lab/config.ts', 'src/lab/main.ts'])
+    assert.doesNotMatch(readFileSync(f, 'utf8'), /lab\.production\.template/, f)
+})
+
+test('LWR7. fail closed with the placeholders as they are; complete with synthetic values, for both blocks', async () => {
+  const { labConfig, LabConfigError } = await import('../src/lab/config.ts')
+  const { createLabWorker } = await import('../src/lab/worker.ts')
+  const SYNTH = {LAB_RPC_URL: '', LAB_PASS_KEYS: `k1:${Buffer.from('tenorlock-lab-synthetic-pass-key-1').toString('base64url')}`,
+    LAB_ADDRESS_KEY: Buffer.from('tenorlock-lab-synthetic-address-key').toString('base64url'), TURNSTILE_SECRET: 'synthetic-turnstile-secret'}
+  for (const [kind, block] of Object.entries(TEMPLATE)) {
+    const raw = {...block.vars, ...SYNTH, HOLDER_UNLOCK: 'on', LAB_RPC_URL: kind === 'production' ? 'https://robinhood-mainnet.g.alchemy.com/v2/synthetic000' : 'https://rpc.testnet.chain.robinhood.com/'}
+    assert.throws(() => labConfig(raw), LabConfigError, `${kind}: placeholders must not configure`)
+    const worker = createLabWorker({verifier: {recoverPersonalSigner: async () => null}, log: () => {}})
+    // Even with the switch on, the placeholders alone keep every holder route closed: the configuration is refused.
+    const challenge = env => worker.fetch(new Request('https://lab.example.test/api/lab/challenge', {method: 'POST',
+      headers: {'content-type': 'application/json'}, body: '{"address":"0x7e57000000000000000000000000000000000003","turnstile":"x"}'}), env)
+    const refused = async (env, outcome, what) => { const r = await challenge(env); assert.equal(r.status, 503, what); assert.deepEqual(await r.json(), {outcome}, what) }
+    await refused(raw, 'unavailable', `${kind}: all placeholders`)
+    const values = Object.fromEntries(PLACEHOLDERS[kind].map(p => [p, /HOST/.test(p) ? 'lab.example.test' : /ADDRESS/.test(p) ? '0x7e57000000000000000000000000000000000001'
+      : /DECIMALS/.test(p) ? '18' : /THRESHOLD/.test(p) ? '1000000000000000000000' : /CAP/.test(p) ? '1000' : /NAMESPACE/.test(p) ? '1001'
+      : '00000000-0000-4000-8000-000000000001']))
+    // Each placeholder on its own: everything else filled, that one left as it is, and the lab still refuses.
+    for (const p of PLACEHOLDERS[kind]) {
+      const vars = Object.entries(block.vars).filter(([, v]) => v.includes(`{{${p}}}`)).map(([k]) => k)
+      if (!vars.length) continue   // a binding ID (database, rate limit), outside the Worker's settings
+      const partial = fill(block.vars, {...values, [p]: `{{${p}}}`})
+      const env = {...raw, ...partial, HOLDER_UNLOCK: 'on'}
+      assert.throws(() => labConfig(env), e => e instanceof LabConfigError && vars.includes(e.field), `${kind}: ${p}`)
+      await refused(env, 'unavailable', `${kind}: ${p}`)
+    }
+    const rendered = fill(block, values)
+    assert.deepEqual(strings(rendered).filter(s => s.includes('{{')), [])
+    const config = labConfig({...rendered.vars, ...raw, ...rendered.vars, LAB_RPC_URL: raw.LAB_RPC_URL})
+    assert.equal(config.chainId, kind === 'production' ? 4663 : 46630)
+    assert.equal(config.origin, 'https://lab.example.test')
+    // Complete and valid, the block's own switch (off) still keeps every holder route closed, now as unlock_off.
+    assert.equal(rendered.vars.HOLDER_UNLOCK, 'off')
+    await refused({...raw, ...rendered.vars, LAB_RPC_URL: raw.LAB_RPC_URL}, 'unlock_off', `${kind}: rendered, switch off`)
+  }
+})
+
+test('LWR8. the values a renderer may fill are checked before any file is written: database and namespace IDs, and a lab host of its own', async () => {
+  const { checkLabValues, checkLabBlocks, LabValuesError, LAB_VALUE_NAMES } = await import('../deploy/lab-values.mjs')
+  for (const kind of ['production', 'rehearsal']) assert.deepEqual([...LAB_VALUE_NAMES[kind]].sort(), [...PLACEHOLDERS[kind]].sort(), 'the checker knows exactly the template placeholders')
+  assert.deepEqual(Object.keys(LAB_VALUE_NAMES).sort(), Object.keys(PLACEHOLDERS).sort())
+  const PUBLIC = ['example.test', 'www.example.test']
+  const good = {
+    production: {LAB_DB_ID: '00000000-0000-4000-8000-000000000001', RATE_LIMIT_NAMESPACE_ID: '1001', LAB_HOST: 'lab.example.test',
+      TOKEN_ADDRESS: '0x7e57000000000000000000000000000000000001', TOKEN_DECIMALS: '18', HOLDER_THRESHOLD: '1000', RPC_DAILY_CAP: '1000'},
+    rehearsal: {REHEARSAL_LAB_DB_ID: '00000000-0000-4000-8000-000000000002', REHEARSAL_RATE_LIMIT_NAMESPACE_ID: '1002', REHEARSAL_LAB_HOST: 'lab-rehearsal.example.test',
+      REHEARSAL_TOKEN_ADDRESS: '0x7e57000000000000000000000000000000000001', REHEARSAL_TOKEN_DECIMALS: '18', REHEARSAL_HOLDER_THRESHOLD: '1000', REHEARSAL_RPC_DAILY_CAP: '1000'}
+  }
+  for (const kind of ['production', 'rehearsal']) {
+    assert.deepEqual(Object.keys(good[kind]).sort(), [...PLACEHOLDERS[kind]].sort())
+    assert.doesNotThrow(() => checkLabValues(kind, good[kind], {taken: PUBLIC}))
+  }
+  const bad = (kind, change, field) => assert.throws(() => checkLabValues(kind, {...good[kind], ...change}, {taken: PUBLIC}),
+    e => e.message === `lab values: ${field}`, `${kind} ${JSON.stringify(change)}`)
+  // An empty database ID would let Wrangler provision a new database; anything but a lowercase UUID is refused.
+  for (const id of ['', ' ', '{{LAB_DB_ID}}', 'synthetic-id', '00000000-0000-4000-8000-00000000000G', '00000000-0000-4000-8000-000000000001 '])
+    bad('production', {LAB_DB_ID: id}, 'LAB_DB_ID')
+  for (const ns of ['', '0', '-1', '1.5', '1e3', '01', 'abc', '12345678901']) bad('production', {RATE_LIMIT_NAMESPACE_ID: ns}, 'RATE_LIMIT_NAMESPACE_ID')
+  // The lab host is never the public site's apex or any of its hosts, never a placeholder, and always a plain lowercase name.
+  for (const host of ['example.test', 'www.example.test', 'EXAMPLE.test', '', 'lab', 'https://lab.example.test', 'lab.example.test/', '{{LAB_HOST}}', 'lab..example.test'])
+    bad('production', {LAB_HOST: host}, 'LAB_HOST')
+  bad('rehearsal', {REHEARSAL_LAB_HOST: 'www.example.test'}, 'REHEARSAL_LAB_HOST')
+  // Every placeholder of the block needs a value, nothing else is accepted, and no value may still hold a placeholder.
+  const {RPC_DAILY_CAP: _, ...missing} = good.production
+  assert.throws(() => checkLabValues('production', missing, {taken: PUBLIC}), /lab values: RPC_DAILY_CAP/)
+  assert.throws(() => checkLabValues('production', {...good.production, EXTRA: 'x'}, {taken: PUBLIC}), /lab values: EXTRA/)
+  bad('production', {TOKEN_DECIMALS: '{{TOKEN_DECIMALS}}'}, 'TOKEN_DECIMALS')
+  assert.throws(() => checkLabValues('staging', good.production, {taken: PUBLIC}), /lab values: kind/)
+  // The public hosts must be given: a check against nothing proves nothing.
+  assert.throws(() => checkLabValues('production', good.production, {taken: []}), /lab values: taken/)
+  // Every value is plain: no quote, backslash, space or line break can reach a rendered file, whatever the renderer does.
+  for (const v of ['1000"}, "workers_dev": true, "x": {"a": "', '10\\00', '1000\n', ' 18', '18 ', '1 000', "1'0"])
+    bad('production', {RPC_DAILY_CAP: v}, 'RPC_DAILY_CAP')
+  bad('production', {TOKEN_DECIMALS: ' 18'}, 'TOKEN_DECIMALS')
+  // A UUID is lowercase and never the all-zero one (the base configuration's own "no database" placeholder).
+  for (const id of ['00000000-0000-4000-8000-00000000000A', '00000000-0000-0000-0000-000000000000', JSON.parse(JSON.stringify(CONFIG.d1_databases[0].database_id))])
+    bad('production', {LAB_DB_ID: id}, 'LAB_DB_ID')
+  // A host is a name, not an address.
+  for (const host of ['192.0.2.1', '10.0.0.1', 'lab.example.123']) bad('production', {LAB_HOST: host}, 'LAB_HOST')
+  // The taken list itself must be real hostnames, or the comparison would be meaningless.
+  for (const taken of [['https://example.test'], ['Example.test'], ['example.test', ''], 'example.test'])
+    assert.throws(() => checkLabValues('production', good.production, {taken}), /lab values: taken/, JSON.stringify(taken))
+  // Names from the object prototype are not kinds, and the refusal is the checker's own error.
+  for (const kind of ['__proto__', 'constructor', 'toString'])
+    assert.throws(() => checkLabValues(kind, good.production, {taken: PUBLIC}), e => e instanceof LabValuesError && e.field === 'kind', kind)
+  // Both blocks together: the rehearsal never shares the production database, namespace or host.
+  assert.doesNotThrow(() => checkLabBlocks(good, {publicHosts: PUBLIC}))
+  const pair = (rehearsal, field) => assert.throws(() => checkLabBlocks({...good, rehearsal: {...good.rehearsal, ...rehearsal}}, {publicHosts: PUBLIC}),
+    e => e instanceof LabValuesError && e.field === field, JSON.stringify(rehearsal))
+  pair({REHEARSAL_LAB_DB_ID: good.production.LAB_DB_ID}, 'REHEARSAL_LAB_DB_ID')
+  pair({REHEARSAL_RATE_LIMIT_NAMESPACE_ID: good.production.RATE_LIMIT_NAMESPACE_ID}, 'REHEARSAL_RATE_LIMIT_NAMESPACE_ID')
+  pair({REHEARSAL_LAB_HOST: good.production.LAB_HOST}, 'REHEARSAL_LAB_HOST')
+  pair({REHEARSAL_LAB_HOST: 'example.test'}, 'REHEARSAL_LAB_HOST')
+  assert.throws(() => checkLabBlocks({production: good.production}, {publicHosts: PUBLIC}), /lab values: rehearsal/)
+  // The public site's own apex and www host are refused whatever the caller passes, and so is any host that is not a
+  // subdomain (two labels) or that is a platform default domain.
+  for (const host of ['tenorlock.com', 'www.tenorlock.com', 'labsite.test', 'lab.workers.dev', 'tenorlock-holder-lab.someone.workers.dev', 'lab.pages.dev'])
+    bad('production', {LAB_HOST: host}, 'LAB_HOST')
+  assert.doesNotThrow(() => checkLabValues('production', {...good.production, LAB_HOST: 'lab.tenorlock.com'}, {taken: PUBLIC}))
+  // IDs another Worker of this repository already uses are refused: its databases and its rate-limit namespace.
+  for (const id of ['0147f845-bb9f-4392-9cb4-3120580fad8c', '05a23682-1455-4715-91b5-62d1f8950fe0', '00000000-0000-0000-0000-000000000001'])
+    bad('production', {LAB_DB_ID: id}, 'LAB_DB_ID')
+  bad('rehearsal', {REHEARSAL_RATE_LIMIT_NAMESPACE_ID: '4601'}, 'REHEARSAL_RATE_LIMIT_NAMESPACE_ID')
+  // The checker reads no file and no environment: it is given everything it checks.
+  const source = readFileSync('deploy/lab-values.mjs', 'utf8')
+  assert.doesNotMatch(source, /node:|process\.|import\s|require\(|fetch\(/)
+})
+
+test('LWR9. the value checker knows every ID and public host used by the other Worker configurations of the repository', async () => {
+  const { REPOSITORY_IDS, PUBLIC_APEX, checkLabValues } = await import('../deploy/lab-values.mjs')
+  // Every Wrangler configuration in the repository except the lab's own (dependencies and local state excluded).
+  const configs = []
+  const scan = dir => { for (const e of readdirSync(dir, {withFileTypes: true})) {
+    if (['node_modules', '.wrangler', '.git', 'dist'].includes(e.name)) continue
+    const p = dir === '.' ? e.name : `${dir}/${e.name}`
+    if (e.isDirectory()) scan(p); else if (/^wrangler(\.[a-z0-9-]+)?\.jsonc?$/.test(e.name) && p !== 'wrangler.lab.jsonc') configs.push(p)
+  } }
+  scan('.')
+  assert.ok(configs.includes('wrangler.jsonc') && configs.includes('wrangler.app.jsonc') && configs.includes('coming-soon/wrangler.jsonc'), configs.join())
+  const found = {databases: new Set(), namespaces: new Set(), hosts: new Set()}
+  for (const f of configs) {
+    const text = readFileSync(f, 'utf8')
+    for (const m of text.matchAll(/"(?:preview_)?database_id"\s*:\s*"([^"{}]+)"/g)) found.databases.add(m[1])
+    for (const m of text.matchAll(/"namespace_id"\s*:\s*"([^"{}]+)"/g)) found.namespaces.add(m[1])
+    for (const m of text.matchAll(/"pattern"\s*:\s*"([^"{}/*]+)/g)) found.hosts.add(m[1])
+  }
+  assert.ok(found.databases.size >= 3 && found.namespaces.has('4601') && found.hosts.has('tenorlock.com'))
+  for (const id of found.databases) assert.ok(REPOSITORY_IDS.databases.includes(id), `database ${id} is not known to the checker`)
+  for (const id of found.namespaces) assert.ok(REPOSITORY_IDS.namespaces.includes(id), `namespace ${id} is not known to the checker`)
+  for (const host of found.hosts) assert.ok(PUBLIC_APEX.includes(host.replace(/^www\./, '')), `host ${host} is not known to the checker`)
+  // And each of them is refused in practice, in both blocks.
+  const base = {LAB_DB_ID: '00000000-0000-4000-8000-000000000001', RATE_LIMIT_NAMESPACE_ID: '1001', LAB_HOST: 'lab.example.test',
+    TOKEN_ADDRESS: '0x7e57000000000000000000000000000000000001', TOKEN_DECIMALS: '18', HOLDER_THRESHOLD: '1000', RPC_DAILY_CAP: '1000'}
+  for (const id of found.databases) assert.throws(() => checkLabValues('production', {...base, LAB_DB_ID: id}, {taken: ['example.test']}), /LAB_DB_ID/, id)
+  for (const id of found.namespaces) assert.throws(() => checkLabValues('production', {...base, RATE_LIMIT_NAMESPACE_ID: id}, {taken: ['example.test']}), /RATE_LIMIT_NAMESPACE_ID/, id)
+  for (const host of found.hosts) for (const h of [host, `www.${host}`])
+    assert.throws(() => checkLabValues('production', {...base, LAB_HOST: h}, {taken: ['example.test']}), /LAB_HOST/, h)
+})
+
+test('LWR10. the first-deploy path the lab relies on: required secrets refuse a first deploy without them, and deploy takes them from a piped JSON secrets file', () => {
+  assert.deepEqual([...CONFIG.secrets.required].sort(), ['LAB_ADDRESS_KEY', 'LAB_PASS_KEYS', 'LAB_RPC_URL', 'TURNSTILE_SECRET'])
+  const version = JSON.parse(readFileSync('node_modules/wrangler/package.json', 'utf8')).version
+  assert.equal(version, '4.176.0', 'the documented order was verified against this Wrangler; re-check it after an upgrade')
+  const cli = readFileSync('node_modules/wrangler/wrangler-dist/cli.js', 'utf8')
+  // A first deploy with secrets.required and the secrets missing is refused; secrets from --secrets-file count as present.
+  assert.match(cli, /const inheritedSecrets = config\.secrets\.required\.filter\(\(secretName\) => !\(secretName in bindings\)\);/)
+  assert.match(cli, /if \(options\.type === "deploy" && !options\.workerExists\) throw new UserError\$1\(`The following required secrets have not been set/)
+  assert.match(cli, /if \(props\.secretsFile\) \{\n\t\tconst secretsResult = await parseBulkInputToObject\(props\.secretsFile, false, parseAndExpandDotEnv\);\n\t\tif \(secretsResult\) for \(const \[secretName, secretValue\] of Object\.entries\(secretsResult\.content\)\) bindings\[secretName\] = \{\n\t\t\ttype: "secret_text",/)
+  // The file is read whole and JSON is taken as is (no dotenv expansion); /dev/stdin is the documented way to pipe it.
+  assert.match(cli, /const fileContent = readFileSync\$37\(node_path\.default\.resolve\(input\)\);\n\t\ttry \{\n\t\t\tcontent = parseJSON\(fileContent\);/)
+  assert.match(cli, /Pipe the secrets in and pass \\`\/dev\/stdin\\` as the path instead/)
+  assert.match(cli, /"secrets-file": \{\n\t\t\tdescribe: "Path to a file containing secrets to upload with the version/)
+})
+
+test('LWR11. an empty or missing secret in the first deploy fails closed: the configuration is refused on that very secret', async () => {
+  const { labConfig, LabConfigError } = await import('../src/lab/config.ts')
+  const { settings } = await import('./lab-fixtures.mjs')
+  assert.doesNotThrow(() => labConfig(settings()))
+  for (const name of ['LAB_RPC_URL', 'TURNSTILE_SECRET', 'LAB_PASS_KEYS', 'LAB_ADDRESS_KEY']) {
+    for (const value of ['', undefined])
+      assert.throws(() => labConfig(settings({[name]: value})), e => e instanceof LabConfigError && e.field === name, `${name}=${value}`)
+  }
 })

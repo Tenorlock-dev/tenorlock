@@ -1,0 +1,59 @@
+// The holder lab's production and rehearsal settings. PLACEHOLDERS ONLY: no real ID, key, address or hostname ever
+// enters this tracked file. It is an overlay, not a Wrangler configuration: it has no entry point (only the rehearsal
+// block names its own Worker), it is not named wrangler.*, and no script reads it, so no command can deploy it as it
+// is. At onboarding, a renderer (not yet written, and only with the owner's approval) merges one block onto
+// wrangler.lab.jsonc, fills the {{PLACEHOLDERS}}, keeps the rehearsal's own Worker name (production keeps the base
+// name), rewrites main, assets.directory and migrations_dir as absolute paths into the checkout (Wrangler resolves
+// them from the config file's folder), and writes the result outside the repository, after checkLabBlocks
+// (deploy/lab-values.mjs) has accepted its values. Every Wrangler command for the lab then names that rendered file
+// with -c; without it Wrangler would pick up the repository's main configuration and act on another Worker.
+// The lab's public token facts (LAB_CHAIN_ID, TOKEN_ADDRESS, TOKEN_DECIMALS, LAB_ORIGIN) are defined here, in the
+// production block. The website's release check reads them from the rendered production file, whose vars are at the
+// top level, and compares them with its token facts.
+//
+// Host layout: the lab is its own Worker on its own hostname, {{LAB_HOST}} (for example a "lab." subdomain of the
+// public site), attached as a custom domain. It serves only the lab page, its gated modules and /api/lab/*; the public
+// site links to it and shares no cookie, storage or code path with it.
+//
+// Secrets, all four piped into the first deploy as JSON
+// (`wrangler deploy -c <rendered file> --secrets-file /dev/stdin`, which Wrangler requires for a new Worker with
+// required secrets), generated keys straight from the generator and provider keys typed at a silent prompt; later
+// changes with `wrangler secret put <NAME> -c <rendered file>`. Never printed, never written here or to any file,
+// never put in a command line:
+//   LAB_RPC_URL       the data provider URL with its key in the path (an allow-listed provider host only)
+//   LAB_PASS_KEYS     "kid:base64url" entries, newest first, at least 32 random bytes each (signs passes)
+//   LAB_ADDRESS_KEY   base64url, at least 32 random bytes (keys the stored address code)
+//   TURNSTILE_SECRET  the Turnstile widget's secret key
+// Build-time value for the page (public, not a secret): VITE_TURNSTILE_SITEKEY, the Turnstile widget's site key. It is
+// baked into the page, so each block needs its own build (VITE_TURNSTILE_SITEKEY=<key> npm run build:lab) before deploy.
+{
+  // The testnet rehearsal: the real resources on the testnet chain, before any mainnet value exists.
+  "rehearsal": {
+    "name": "tenorlock-holder-lab-rehearsal",
+    "routes": [{"pattern": "{{REHEARSAL_LAB_HOST}}", "custom_domain": true}],
+    "d1_databases": [
+      {"binding": "LAB", "database_name": "tenorlock-holder-lab-rehearsal", "database_id": "{{REHEARSAL_LAB_DB_ID}}", "migrations_dir": "migrations-lab"}
+    ],
+    "ratelimits": [{"name": "LAB_RATE_LIMIT", "namespace_id": "{{REHEARSAL_RATE_LIMIT_NAMESPACE_ID}}", "simple": {"limit": 20, "period": 60}}],
+    "triggers": {"crons": ["5 * * * *"]},
+    "vars": {
+      "LAB_ORIGIN": "https://{{REHEARSAL_LAB_HOST}}", "LAB_CHAIN_ID": "46630", "TOKEN_ADDRESS": "{{REHEARSAL_TOKEN_ADDRESS}}",
+      "TOKEN_DECIMALS": "{{REHEARSAL_TOKEN_DECIMALS}}", "HOLDER_THRESHOLD": "{{REHEARSAL_HOLDER_THRESHOLD}}",
+      "PASS_TTL_S": "86400", "FANOUT_PER_DAY": "5", "RPC_DAILY_CAP": "{{REHEARSAL_RPC_DAILY_CAP}}", "HOLDER_UNLOCK": "off", "TURNSTILE_MODE": ""
+    }
+  },
+  // Production: the mainnet chain. HOLDER_UNLOCK stays "off" until the owner switches the holder features on.
+  "production": {
+    "routes": [{"pattern": "{{LAB_HOST}}", "custom_domain": true}],
+    "d1_databases": [
+      {"binding": "LAB", "database_name": "tenorlock-holder-lab", "database_id": "{{LAB_DB_ID}}", "migrations_dir": "migrations-lab"}
+    ],
+    "ratelimits": [{"name": "LAB_RATE_LIMIT", "namespace_id": "{{RATE_LIMIT_NAMESPACE_ID}}", "simple": {"limit": 20, "period": 60}}],
+    "triggers": {"crons": ["5 * * * *"]},
+    "vars": {
+      "LAB_ORIGIN": "https://{{LAB_HOST}}", "LAB_CHAIN_ID": "4663", "TOKEN_ADDRESS": "{{TOKEN_ADDRESS}}",
+      "TOKEN_DECIMALS": "{{TOKEN_DECIMALS}}", "HOLDER_THRESHOLD": "{{HOLDER_THRESHOLD}}",
+      "PASS_TTL_S": "86400", "FANOUT_PER_DAY": "5", "RPC_DAILY_CAP": "{{RPC_DAILY_CAP}}", "HOLDER_UNLOCK": "off", "TURNSTILE_MODE": ""
+    }
+  }
+}

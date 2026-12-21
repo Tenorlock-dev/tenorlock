@@ -6,9 +6,11 @@
 // compared with a fresh rendering by the tests (which build into a temporary folder and never rewrite them).
 import { build } from 'vite'
 import { fileURLToPath } from 'node:url'
-import { resolve, join } from 'node:path'
-import { readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { resolve, join, dirname } from 'node:path'
+import { readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs'
 import { renderSample, sampleAltModule } from './src/premium/sample.ts'
+import { labAssets } from './vite.config.ts'
+import { gateOutput, assertNoAssetMarker, removeStaleStaging } from './asset-gate.ts'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 const out = process.argv[2] ? resolve(process.argv[2]) : join(root, 'dist')
@@ -22,13 +24,34 @@ if (!process.argv[2]) {
     try { old = readFileSync(path, 'utf8') } catch { /* first build */ }
     if (old !== text) { writeFileSync(path + '.tmp', text); renameSync(path + '.tmp', path) }
   }
+  // The sample is rendered in Node with the full engine, so it is checked before it reaches the source tree.
+  const alt = sampleAltModule(sample)
+  try { assertNoAssetMarker('sample.svg', sample.svg); assertNoAssetMarker('sample-alt.ts', alt) }
+  catch (error) { console.error(error.message); process.exit(1) }
   writeIfChanged(join(root, 'public/sample.svg'), sample.svg)
-  writeIfChanged(join(root, 'src/sample-alt.ts'), sampleAltModule(sample))
+  writeIfChanged(join(root, 'src/sample-alt.ts'), alt)
 }
 
-await build({configFile: join(root, 'vite.config.ts'), logLevel: 'warn', build: {outDir: out, emptyOutDir: true}})
-for (const name of ['compare', 'timeline']) {
-  await build({configFile: false, root, logLevel: 'warn', publicDir: false,
-    build: {outDir: join(out, 'premium'), emptyOutDir: false, sourcemap: false, minify: true, copyPublicDir: false,
-      lib: {entry: join(root, 'src/premium', `${name}.ts`), formats: ['es'], fileName: () => `${name}.js`}}})
+// Everything is built into a staging folder next to the output (its last part is named dist, so it is ignored like
+// any build output). The gate then scans every staged file, index.html and the public/ copies included: on a real
+// asset marker the staging folder is deleted and the build fails, leaving the served output as it was; only a clean
+// build replaces it. A failed build of any kind removes the staging folder too.
+removeStaleStaging(dirname(out))
+const stagingRoot = join(dirname(out), `.lab-build-${process.pid}`)
+const staging = join(stagingRoot, 'dist')
+// An interrupted build removes its staging folder too.
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => { rmSync(stagingRoot, {recursive: true, force: true}); process.exit(1) })
+try {
+  await build({configFile: join(root, 'vite.config.ts'), logLevel: 'warn', build: {outDir: staging, emptyOutDir: true}})
+  for (const name of ['compare', 'timeline']) {
+    await build({configFile: false, root, logLevel: 'warn', publicDir: false, plugins: [labAssets()],
+      build: {outDir: join(staging, 'premium'), emptyOutDir: false, sourcemap: false, minify: true, copyPublicDir: false,
+        lib: {entry: join(root, 'src/premium', `${name}.ts`), formats: ['es'], fileName: () => `${name}.js`}}})
+  }
+  gateOutput(staging, out)
+  rmSync(stagingRoot, {recursive: true, force: true})
+} catch (error) {
+  rmSync(stagingRoot, {recursive: true, force: true})
+  console.error(error instanceof Error ? error.message : error)
+  process.exit(1)
 }

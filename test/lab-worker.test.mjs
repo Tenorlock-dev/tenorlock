@@ -59,7 +59,7 @@ test('LW3. wrong method 405, non-JSON 415, over 4 KiB 413, foreign Origin 403, m
   }
 })
 
-test('LW4. address canary: no address, signature, message, nonce, IP, cookie or RPC URL in any log line, and none in any refusal body or header, on every refusal path', async () => {
+test('LW4. address canary: no address, signature, message, nonce, IP, cookie or RPC URL in any log line (the scheduled cleanup included), and none in any refusal body or header, on every refusal path', async () => {
   const w = world({ipLimit: 40})
   w.rpc.hold(KEYS[0].address, THRESHOLD)
   w.rpc.hold(KEYS[1].address, THRESHOLD - 1n)
@@ -120,6 +120,18 @@ test('LW4. address canary: no address, signature, message, nonce, IP, cookie or 
   await keep(await w.call('/api/lab/verify', {body: freshBody, headers: {cookie}}))
   await keep(await premium(w, cookie))
   w.env.HOLDER_UNLOCK = 'on'
+
+  // The scheduled cleanup's lines are scanned too: a good run, a run with the database down and one whose status
+  // cannot be written, each with every key, nonce and address above already stored.
+  const cron = () => w.worker.scheduled({cron: '5 * * * *', scheduledTime: w.clock.now}, w.env)
+  await cron()
+  w.env.LAB = {prepare() { throw new Error('D1 down') }, batch: async () => { throw new Error('D1 down') }}
+  await assert.rejects(cron(), /lab cleanup failed/)
+  w.env.LAB = db
+  w.db.raw.exec('DROP TABLE lab_status')
+  await assert.rejects(cron(), /lab cleanup failed/)
+  const cleanup = w.logs.map(l => JSON.parse(l)).filter(l => l.lab === 'cleanup')
+  assert.deepEqual(cleanup.map(l => [l.outcome, l.reason ?? null, l.health]), [['ok', null, 'ok'], ['failed', 'database', 'unknown'], ['failed', 'status', 'unknown']])
 
   const statuses = new Set(refusals.map(r => r.status))
   for (const status of [400, 403, 404, 405, 413, 415, 429, 503]) assert.ok(statuses.has(status), `no ${status} refusal exercised`)

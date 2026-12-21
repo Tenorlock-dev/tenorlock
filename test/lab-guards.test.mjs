@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { ALLOWED_HOSTS } from '../src/lab/config.ts'
 
 const walk = dir => readdirSync(dir, {withFileTypes: true}).flatMap(e => e.isDirectory() ? walk(`${dir}/${e.name}`) : [`${dir}/${e.name}`])
@@ -72,39 +73,72 @@ test('LG3. @noble/curves is imported only by src/lab/signature.ts and, once list
 
 test('LG4. migrations-lab/ holds only the lab tables, each counter bounded above, and no lab table appears in the other databases', () => {
   const files = readdirSync('migrations-lab')
-  assert.deepEqual(files, ['0001_lab.sql'])
+  assert.deepEqual(files, ['0001_lab.sql', '0002_lab_status.sql'])
+  // Append-only: the first migration is byte for byte the one already applied.
+  assert.equal(createHash('sha256').update(readFileSync('migrations-lab/0001_lab.sql')).digest('hex'), '209de1b0c5b87519877b8b7a053fd7f99b7292084ecd387a2c7af25be359d066')
+  const status = text('migrations-lab/0002_lab_status.sql')
+  assert.deepEqual([...status.matchAll(/CREATE TABLE (\w+)/g)].map(m => m[1]), ['lab_status'])
+  assert.doesNotMatch(status, /\b(ALTER|DROP|DELETE|UPDATE|INSERT)\b/, 'the status migration only creates its table')
+  const columns = [...status.matchAll(/^\s+(\w+) (?:TEXT|INTEGER)/gm)].map(m => m[1])
+  assert.deepEqual(columns, ['job', 'last_success_at', 'last_failure_at', 'consecutive_failures'])
+  assert.match(status, /consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK \(consecutive_failures BETWEEN 0 AND 100000\)/)
   const sql = text('migrations-lab/0001_lab.sql')
   assert.deepEqual([...sql.matchAll(/CREATE TABLE (\w+)/g)].map(m => m[1]), ['lab_challenge', 'lab_issue', 'lab_rpc_spend'])
   assert.match(sql, /count INTEGER NOT NULL CHECK \(count BETWEEN 0 AND 5\)/)
   assert.match(sql, /used INTEGER NOT NULL CHECK \(used BETWEEN 1 AND 200000\)/)
   for (const dir of ['migrations', 'migrations-ledger', 'migrations-control'])
-    for (const f of readdirSync(dir)) assert.doesNotMatch(text(`${dir}/${f}`), /\blab_(challenge|issue|rpc_spend)\b/, `${dir}/${f}`)
+    for (const f of readdirSync(dir)) assert.doesNotMatch(text(`${dir}/${f}`), /\blab_(challenge|issue|rpc_spend|status)\b/, `${dir}/${f}`)
 })
 
 // The files the lab may hold (erc1271 only if contract-wallet signatures are ever supported). Edits to other files
 // are checked by filesystem checksums at review, not here.
-const LAB_FILES = ['challenge.ts', 'config.ts', 'headers.ts', 'holder.ts', 'limits.ts', 'main.ts', 'pass.ts', 'signature.ts', 'turnstile.ts', 'verifier.ts', 'worker.ts']
+const LAB_FILES = ['challenge.ts', 'config.ts', 'headers.ts', 'holder.ts', 'health.ts', 'limits.ts', 'main.ts', 'pass.ts', 'signature.ts', 'turnstile.ts', 'verifier.ts', 'worker.ts']
 const TEST_FILES = ['lab-challenge.test.mjs', 'lab-fixtures.mjs', 'lab-guards.test.mjs', 'lab-holder.test.mjs', 'lab-hv1.test.mjs', 'lab-page.test.mjs', 'lab-pass.test.mjs', 'lab-preview.test.mjs',
   'lab-signature.test.mjs', 'lab-wallet.test.mjs', 'lab-worker.test.mjs', 'lab-wrangler.test.mjs']
 // The lab page's own tree (build output in lab/dist is not source and is not listed).
 const PAGE_FILES = ['lab/build.mjs', 'lab/dev.mjs', 'lab/fake-node.mjs', 'lab/index.html', 'lab/preview.mjs', 'lab/preview/wallet.css',
   'lab/preview/wallet.js', 'lab/public/_headers', 'lab/public/sample.svg', 'lab/src/App.vue', 'lab/src/Holder.vue',
-  'lab/src/Premium.vue', 'lab/src/Simulator.vue', 'lab/src/copy.ts', 'lab/src/env.d.ts', 'lab/src/example.ts', 'lab/src/main.ts',
+  'lab/src/Premium.vue', 'lab/src/Simulator.vue', 'lab/src/copy.ts', 'lab/src/env.d.ts', 'lab/src/example.ts', 'lab/src/lab-assets.ts', 'lab/src/main.ts',
   'lab/src/premium/chart.ts', 'lab/src/premium/compare.ts', 'lab/src/premium/dom.ts', 'lab/src/premium/insight.ts',
   'lab/src/premium/sample.ts', 'lab/src/premium/timeline.ts', 'lab/src/sample-alt.ts', 'lab/src/style.css', 'lab/src/turnstile.ts',
-  'lab/src/wallet.ts', 'lab/tsconfig.json', 'lab/vite.config.ts']
+  'lab/src/wallet.ts', 'lab/tsconfig.json', 'lab/tsconfig.tools.json', 'lab/vite.config.ts', 'lab/asset-gate.ts']
 
 test('LG5. static allowlist: src/lab/, migrations-lab/, lab/ and test/lab-* hold exactly the planned files, plus wrangler.lab.jsonc', () => {
   const lab = readdirSync('src/lab').sort()
   for (const f of lab) assert.ok(LAB_FILES.includes(f) || f === 'erc1271.ts', `unexpected src/lab/${f}`)
   for (const f of LAB_FILES) assert.ok(lab.includes(f), `missing src/lab/${f}`)
   if (lab.includes('signature.ts')) assert.ok(existsSync('node_modules/@noble/curves'), 'signature.ts without the approved dependency')
-  assert.deepEqual(readdirSync('migrations-lab'), ['0001_lab.sql'])
+  assert.deepEqual(readdirSync('migrations-lab'), ['0001_lab.sql', '0002_lab_status.sql'])
   const tests = readdirSync('test').filter(f => f.startsWith('lab-')).sort()
   for (const f of tests) assert.ok(TEST_FILES.includes(f) || f === 'lab-erc1271.test.mjs', `unexpected test/${f}`)
   for (const f of TEST_FILES) assert.ok(tests.includes(f), `missing test/${f}`)
-  const page = walk('lab').filter(f => !f.startsWith('lab/dist/')).sort()
+  // Build output (lab/dist and a build's own staging folder while it runs) is not source and is not listed. A staging
+  // folder whose build is no longer running is a leftover: the next build:lab removes it, and until then this fails.
+  for (const name of readdirSync('lab').filter(n => n.startsWith('.lab-build-'))) {
+    const pid = Number(/^\.lab-build-([0-9]+)$/.exec(name)?.[1])
+    let running = false
+    try { process.kill(pid, 0); running = true } catch (error) { running = error.code === 'EPERM' }
+    assert.ok(running, `lab/${name} is left over from a build that no longer runs (npm run build:lab removes it)`)
+  }
+  const page = walk('lab').filter(f => !/^lab\/(dist|\.lab-build-[0-9]+)\//.test(f)).sort()
+  // The staging folders are ignored by git as well.
+  assert.match(readFileSync('.gitignore', 'utf8'), /^lab\/\.lab-build-\*\/$/m)
   assert.deepEqual(page, [...PAGE_FILES].sort())
   assert.ok(existsSync('wrangler.lab.jsonc'))
   assert.deepEqual(readdirSync('.').filter(f => /^wrangler\.lab/.test(f)), ['wrangler.lab.jsonc'])
+})
+
+test('LG6. committed lab text carries no internal planning label, working-notes path or em dash: every lab source, page, build, deploy, migration and test file', () => {
+  // Assembled from parts so this file does not match itself.
+  const LABELS = new RegExp(['\\b(T' + 'L[0-9]+', 'H' + 'V1', 'C' + 'L[0-9]+', 'D[0-9]{2,3}', 'D' + 'S-[0-9]+', 'T4' + '-8)\\b', 'Pi' + 'lot', 'do' + 'cs/', '\\bP' + 'M\\b'].join('|'))
+  for (const sample of ['T' + 'L6 item', 'see ' + 'do' + 'cs/x.md', 'D' + '108', 'P' + 'M asked']) assert.match(sample, LABELS, sample)
+  for (const sample of ['LC12', 'LG4', 'HV-T27', '12 units', 'D1 database']) assert.doesNotMatch(sample, LABELS, sample)
+  const files = [...PAGE_FILES, ...LAB_FILES.map(f => `src/lab/${f}`), 'src/assets.ts', ...readdirSync('migrations-lab').map(f => `migrations-lab/${f}`),
+    ...readdirSync('deploy').filter(f => f.startsWith('lab')).map(f => `deploy/${f}`), ...TEST_FILES.map(f => `test/${f}`), 'wrangler.lab.jsonc']
+  assert.ok(files.includes('lab/asset-gate.ts') && files.includes('deploy/lab-values.mjs') && files.includes('deploy/lab.production.template.jsonc'))
+  for (const f of files) {
+    const text = readFileSync(f, 'utf8')
+    assert.doesNotMatch(text, LABELS, f)
+    assert.ok(!text.includes('\u2014'), `${f} has an em dash`)
+  }
 })

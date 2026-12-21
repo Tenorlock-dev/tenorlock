@@ -24,7 +24,8 @@ import { checkAddress } from '../chain/address.ts'
 import type { Transport } from '../chain/rpc.ts'
 import { labConfig, holderUnlockOn, LabConfigError, type LabConfig, type LabSettings } from './config.ts'
 import { signatureParts, type SignatureVerifier } from './verifier.ts'
-import { issueChallenge, nonceState, consumeNonce, purgeExpired } from './challenge.ts'
+import { issueChallenge, nonceState, consumeNonce, purgeExpired, type PurgeCounts } from './challenge.ts'
+import { recordCleanupSuccess, recordCleanupFailure, readCleanupStatus, cleanupHealth, type CleanupStatus } from './health.ts'
 import { turnstileOk, LOCAL_STUB_TOKEN } from './turnstile.ts'
 import { withSecurityHeaders } from './headers.ts'
 import { reserveIssue, releaseIssue, rpcReservation, utcDay } from './limits.ts'
@@ -281,15 +282,32 @@ export function createLabWorker(deps: LabDeps) {
 
     // The cron trigger (wrangler.lab.jsonc): deletes expired challenge rows and per-day counts past their retention,
     // whatever the traffic. It needs only the database, not the lab's settings, so it runs even while the holder
-    // routes are off. It logs counts only. A failure is logged and rethrown so the run shows as failed; the next run
-    // deletes whatever this one left, and the lazy purge in issueChallenge stays as a backstop.
+    // routes are off. Each run records its result in lab_status (src/lab/health.ts) and logs one line with counts
+    // and the cleanup's health, never an identifier. A run counts as a success only once its status row is written.
+    // A failure is counted, logged and rethrown so the run shows as failed; the next run deletes whatever this one
+    // left, and the lazy purge in issueChallenge stays as a backstop.
     async scheduled(_controller: unknown, env: LabEnv): Promise<void> {
+      const at = now()
+      let stage: 'no_database' | 'database' | 'status' = 'database'
+      let counts: PurgeCounts | null = null
       try {
-        if (!env.LAB) throw new Error('no_database')
-        const counts = await purgeExpired(env.LAB, now())
-        log(JSON.stringify({lab: 'cleanup', outcome: 'ok', ...counts}))
-      } catch (error) {
-        log(JSON.stringify({lab: 'cleanup', outcome: 'failed', reason: error instanceof Error && error.message === 'no_database' ? 'no_database' : 'database'}))
+        if (!env.LAB) { stage = 'no_database'; throw new Error('no_database') }
+        // The purge runs first, so the monitoring table can never hold the retention deletes back.
+        counts = await purgeExpired(env.LAB, at)
+        stage = 'status'
+        const previous = await readCleanupStatus(env.LAB)
+        await recordCleanupSuccess(env.LAB, at)
+        const since = previous?.last_success_at ?? null
+        log(JSON.stringify({lab: 'cleanup', outcome: 'ok', ...counts, health: 'ok',
+          since_last_success_s: since === null ? null : Math.max(0, Math.floor((at - since) / 1000))}))
+      } catch {
+        let status: CleanupStatus | null = null
+        if (env.LAB) try { status = await recordCleanupFailure(env.LAB, at) } catch { /* the database is down: nothing to count */ }
+        const health = status ? cleanupHealth(status, at) : {health: 'unknown', last_success_age_s: null, consecutive_failures: null}
+        // The counts of a purge that finished are kept even when its success could not be recorded; a purge that did
+        // not finish has none to report (null, never a partial count or a zero).
+        log(JSON.stringify({lab: 'cleanup', outcome: 'failed', reason: stage, challenges: counts?.challenges ?? null,
+          issues: counts?.issues ?? null, spend: counts?.spend ?? null, ...health}))
         throw new Error('lab cleanup failed')
       }
     }

@@ -59,7 +59,7 @@ export const EXPORT_NOTICE = 'Hypothetical. Computed in this browser from number
 
 export const HOLDER = {
   heading: 'Holder features',
-  lede: 'Holders can see when a plan stops fitting, how large a fall it survives, and a chart of the balance over time, plus an export.',
+  lede: 'Holders can see when a plan stops fitting, how large a fall it survives, a chart of the balance over time, a scenario comparison and a due-date timeline, plus an export.',
   token: `The holder features are for holders of ${TOKEN}.`,
   summary: ['Checking asks for one signature of a plain-text message. It moves nothing.',
     'Your wallet address is sent to TENORLOCK\'s lab server and to a blockchain data provider.'],
@@ -88,7 +88,7 @@ export const HOLDER = {
   signOut: 'Sign out',
   signedOut: 'Signed out. The holder features are locked again in this browser.',
   signOutFailed: 'Could not sign out, try again.',
-  unlocked: 'Holder features are unlocked in this browser for up to a day.',
+  unlocked: 'Holder features are unlocked in this browser for up to a day. An open page can keep the holder views it has loaded until it is reloaded.',
   tryAgain: 'Try again',
   notReady: 'The human check could not run here, so no wallet was asked anything. Please try again later.'
 }

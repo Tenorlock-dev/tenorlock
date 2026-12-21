@@ -4,9 +4,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 
 const out = mkdtempSync(join(tmpdir(), 'lab-build-'))
 const built = spawnSync(process.execPath, ['lab/build.mjs', out], {encoding: 'utf8', env: {...process.env, NO_COLOR: '1'}})
@@ -115,9 +115,37 @@ test('LB5. the look: design tokens copied (same values) from the coming-soon sty
 })
 
 test('LB6. from app/, the lab imports only app/src/lib/scenarios.ts and app/src/lib/amounts.ts (read-only); nothing else crosses trees', () => {
-  const ALLOWED = new Set(['app/src/lib/scenarios.ts', 'app/src/lib/amounts.ts', 'src/core.ts'])
+  const ALLOWED = new Set(['app/src/lib/scenarios.ts', 'app/src/lib/amounts.ts', 'src/core.ts', 'src/assets.ts'])
+  // src/assets.ts only for its type: the lab's own registry mirrors its shape, and nothing else of it is imported.
+  // Any mention of that module as a specifier (an import or re-export over any number of lines, or a dynamic import)
+  // counts, and the only one allowed is the single type import in lab/src/lab-assets.ts.
+  // Quotes of every kind count, backticks included; the patterns are checked on samples first.
+  const ASSETS_SPEC = /['"`][^'"`]*src\/assets(\.ts)?['"`]/g
+  const SPEC = /(?:from|import)\s*\(?\s*['"`]([^'"`]+)['"`]/g
+  for (const sample of ["import { ASSETS } from '../../src/assets.ts'", 'export { ASSETS } from "../../src/assets.ts"', 'await import(`../../src/assets.ts`)',
+    "import {\n  ASSETS\n} from '../../src/assets'"]) assert.equal([...sample.matchAll(ASSETS_SPEC)].length, 1, sample)
+  assert.deepEqual([...'const m = await import(`../../src/core.ts`)'.matchAll(SPEC)].map(m => m[1]), ['../../src/core.ts'])
+  // Every dynamic import is one of the gated URL forms: nothing computed from a path can be loaded.
+  for (const f of SRC) {
+    const all = [...code(f).matchAll(/\bimport\s*\(/g)].length
+    // code() has already dropped the bundler hint comment, so the gated form is import(COMPARE_URL) or import(TIMELINE_URL).
+    const gated = [...code(f).matchAll(/import\(\s*(?:\/\*[^*]*\*\/\s*)?(COMPARE|TIMELINE)_URL\s*\)/g)].length
+    assert.equal(all, gated, `${f} has a dynamic import other than the gated URLs`)
+  }
+  // Every string literal in the raw text (comments included, so nothing code() drops can hide one) that resolves to
+  // the registry counts, whatever its spelling ('./', '//', with or without .ts); a glob import is never allowed.
+  const resolvesToRegistry = (f, spec) => /^src\/assets(\.ts)?$/.test(posix.normalize(posix.join(posix.dirname(f), spec)))
+  for (const [spec, hit] of [['../../src/assets.ts', true], ['../../src/./assets.ts', true], ['../../src//assets.ts', true], ['../../src/assets', true],
+    ['../../src/core.ts', false], ['./lab-assets.ts', false]]) assert.equal(resolvesToRegistry('lab/src/lab-assets.ts', spec), hit, spec)
+  for (const f of SRC) {
+    assert.doesNotMatch(read(f), /import\.meta\.glob/, `${f} uses a glob import`)
+    const uses = [...read(f).matchAll(/['"`]([^'"`\n]+)['"`]/g)].filter(m => resolvesToRegistry(f, m[1])).length
+    if (f !== 'lab/src/lab-assets.ts') { assert.equal(uses, 0, `${f} imports src/assets.ts`); continue }
+    assert.equal(uses, 1)
+    assert.match(code(f), /^import type \{ Asset \} from '\.\.\/\.\.\/src\/assets\.ts'$/m)
+  }
   const seen = new Set()
-  for (const f of SRC) for (const m of code(f).matchAll(/(?:from|import)\s*\(?\s*['"]([^'"]+)['"]/g)) {
+  for (const f of SRC) for (const m of code(f).matchAll(SPEC)) {
     const spec = m[1]
     if (!spec.startsWith('.')) { assert.ok(['vue'].includes(spec), `${f} imports package ${spec}`); continue }
     const target = join(f, '..', spec).replace(/\\/g, '/')
@@ -126,8 +154,11 @@ test('LB6. from app/, the lab imports only app/src/lib/scenarios.ts and app/src/
     seen.add(target)
   }
   assert.deepEqual([...seen].sort(), [...ALLOWED].sort())
-  // Dynamic imports load only the gated URLs.
-  for (const f of SRC) for (const m of code(f).matchAll(/import\(\s*\/\*[^*]*\*\/\s*([A-Z_]+)\s*\)/g)) assert.match(m[1], /^(COMPARE|TIMELINE)_URL$/)
+  // Dynamic imports load only the gated URLs: exactly the two, both in Premium.vue (this check matched nothing before,
+  // because code() drops the bundler hint comment its pattern required).
+  const dynamic = SRC.flatMap(f => [...code(f).matchAll(/import\(\s*(?:\/\*[^*]*\*\/\s*)?([A-Za-z_$][\w$]*)\s*\)/g)].map(m => [f, m[1]]))
+  assert.deepEqual(dynamic, [['lab/src/Premium.vue', 'COMPARE_URL'], ['lab/src/Premium.vue', 'TIMELINE_URL']])
+  assert.match(read('lab/src/Premium.vue'), /import\(\/\* @vite-ignore \*\/ COMPARE_URL\), import\(\/\* @vite-ignore \*\/ TIMELINE_URL\)/)
 })
 
 test('LB7. what the visitor can see or download names no asset or ticker: every amount message, both exports and the built bundles', async () => {
@@ -166,13 +197,12 @@ test('LB7. what the visitor can see or download names no asset or ticker: every 
   assert.deepEqual(empty, {ok: false, field: 'reserve', message: SIMULATOR.noReserve})
   assert.equal(SIMULATOR.noReserve, 'Enter 0 if you keep no reserve.')
   assert.equal(buildInput({...form, reserve: '0'}, '2026-12-21T00:00:00Z').input.baseline.input.reserve, '0')
-  // The built bundles: the only hits are the two symbol fields of the engine's asset table (data, never shown).
+  // The built bundles carry no asset table of the engine's: the lab build swaps in its own registry (units only).
   const bundles = [...readdirSync(join(out, 'assets')).filter(f => f.endsWith('.js')).map(f => join(out, 'assets', f)),
     join(out, 'premium/compare.js'), join(out, 'premium/timeline.js')]
   for (const f of bundles) {
-    let assetFields = 0
-    const text = read(f).replace(/symbol:\s*[`'"][A-Z]{2,6}[`'"]/g, () => { assetFields++; return 'symbol:""' })
-    assert.equal(assetFields, 2, `${f}: only the engine's two-entry asset table carries symbols`)
+    const text = read(f)
+    assert.doesNotMatch(text, /symbol:\s*[`'"][A-Z]{2,6}[`'"]/, `${f}: an asset table with a ticker`)
     // The approved not-a-benefit disclaimer is removed only as a whole quoted string, never as part of one.
     const NOT_A_BENEFIT = 'Holding gives no share, profit, vote or special treatment, and changes no figure.'
     assert.doesNotMatch(['`', '"', "'"].reduce((t, q) => t.split(q + NOT_A_BENEFIT + q).join('""'), text), FORBIDDEN, f)
@@ -210,3 +240,172 @@ test('LB8. the comparison: every row carries the planned payment when there is o
   assert.match(NOTE, /"Fits" means your payments, your reserve and the planned payment \(if any\) are covered/)
 })
 
+
+test('LB9. no real asset metadata in any built lab file: no symbol, asset id or contract address of the engine registry, in any letter case', async () => {
+  const { ASSETS } = await import('../src/assets.ts')
+  assert.equal(ASSETS.length, 2, 'the registry this test protects against')
+  const markers = ['usdg', '0x7e955252e15c84f5768b83c41a71f9eba181802f', '7e955252e15c84f5768b83c41a71f9eba181802f', 'eip155', 'slip44', ':46630',
+    ...ASSETS.flatMap(a => [a.assetId.toLowerCase(), ...(a.contract ? [a.contract.toLowerCase(), a.contract.slice(2).toLowerCase()] : [])])]
+  // The test's own fresh build, and the checked build in lab/dist when one exists (npm run build:lab).
+  const files = [...walk(out), ...(existsSync('lab/dist') ? walk('lab/dist') : [])]
+  assert.ok(files.some(f => f.endsWith('.js')) && files.some(f => f.includes('/premium/')), 'the build produced bundles')
+  for (const f of files) {
+    const lower = readFileSync(f).toString('latin1').toLowerCase()
+    for (const m of markers) assert.ok(!lower.includes(m), `${f} carries ${m}`)
+    for (const a of ASSETS) assert.doesNotMatch(lower, new RegExp(`\\b${a.symbol.toLowerCase()}\\b`), `${f} names ${a.symbol}`)
+  }
+  // The swap is the lab build's, never the engine's: core still reads the real registry and the lab module mirrors its shape.
+  const core = read('src/core.ts'), config = read('lab/vite.config.ts'), lab = await import('../lab/src/lab-assets.ts')
+  assert.match(core, /^import \{ ASSETS, type Asset \} from '\.\/assets\.ts'$/m)
+  assert.match(config, /if \(source === '\.\/assets\.ts'\) \{ swapped = true; return LAB_ASSETS \}/)
+  assert.match(config, /plugins: \[labAssets\(\), vue\(\)\]/)
+  assert.match(read('lab/build.mjs'), /plugins: \[labAssets\(\)\]/)
+  // The whole finished output folder is gated too, so index.html and the public/ copies cannot slip through (LB11).
+  assert.match(read('lab/build.mjs'), /gateOutput\(staging, out\)/)
+  assert.deepEqual(lab.ASSETS.map(a => Object.keys(a).sort()), [Object.keys(ASSETS[0]).sort()])
+  assert.deepEqual([lab.ASSETS.length, lab.ASSETS[0].decimals, lab.ASSETS[0].symbol, lab.ASSETS[0].contract], [1, 6, 'units', null])
+  assert.ok(Object.isFrozen(lab.ASSETS) && Object.isFrozen(lab.ASSETS[0]))
+})
+
+test('LB10. the lab computes the same with its own registry as with the engine\'s: every visible figure, sentence, export and the sample', () => {
+  // A child process loads the lab with src/assets.ts replaced by lab/src/lab-assets.ts for src/core.ts, as the lab
+  // build does, through a Node resolve hook (no dependency). Both runs print the same JSON of what the visitor sees.
+  const probe = `
+    const ex = await import('./lab/src/example.ts'), ins = await import('./lab/src/premium/insight.ts')
+    const cmp = await import('./lab/src/premium/compare.ts'), tl = await import('./lab/src/premium/timeline.ts')
+    const sample = await import('./lab/src/premium/sample.ts'), core = await import('./src/core.ts'), copy = await import('./lab/src/copy.ts')
+    const asOf = '2027-01-04T00:00:00Z', base = ex.exampleForm(Date.parse(asOf))
+    const forms = [base, {...base, planned: '9000', fallPercent: '20'}, {...base, planned: '', fallPercent: '0'},
+      {...base, balance: '0.000001', reserve: '0', planned: '0.000001', rows: [{amount: '123456789.123456', due: '2027-01-01', kind: 'debt'}]}]
+    const out = {registry: core.ASSETS.map(a => a.assetId), asset: ex.ASSET.id, runs: [], sample: sample.renderSample()}
+    for (const form of forms) {
+      const b = ex.buildInput(form, asOf)
+      if (!b.ok) { out.runs.push(b); continue }
+      const run = {units: ex.units(b.input.baseline.input.observation.amount), rows: cmp.comparisonRows(b.input), breakEven: ins.breakEvenFall(b.input)}
+      for (const basis of ['as_entered', 'with_whatif']) {
+        const t = ins.timelineFor(b.input, basis)
+        run[basis] = {t, start: ins.startSentence(t, 6), head: tl.headlineFor(b.input, basis),
+          csv: ins.labCsv(b.input, basis, copy.EXPORT_NOTICE), json: ins.labJson(b.input, basis, copy.EXPORT_NOTICE)}
+      }
+      out.runs.push(run)
+    }
+    for (const bad of ['1.1234567', '-1', 'abc', '1e5']) out.runs.push(ex.buildInput({...base, balance: bad}, asOf))
+    process.stdout.write(JSON.stringify(out, (k, v) => typeof v === 'bigint' ? 'big:' + v : v))
+  `
+  const hooks = `export async function resolve(spec, ctx, next) {
+    if (spec === './assets.ts' && ctx.parentURL && ctx.parentURL.endsWith('/src/core.ts')) return next(new URL('../lab/src/lab-assets.ts', ctx.parentURL).href, ctx)
+    return next(spec, ctx)
+  }`
+  const register = `import { register } from 'node:module'; register('data:text/javascript,' + encodeURIComponent(${JSON.stringify(hooks)}))`
+  const run = swapped => {
+    const r = spawnSync(process.execPath, [...(swapped ? ['--import', 'data:text/javascript,' + encodeURIComponent(register)] : []),
+      '--input-type=module', '-e', probe], {encoding: 'utf8', timeout: 60_000})
+    assert.equal(r.status, 0, r.stderr)
+    return JSON.parse(r.stdout)
+  }
+  const engine = run(false), lab = run(true)
+  assert.deepEqual(engine.registry, ['eip155:46630/slip44:60', 'eip155:46630/erc20:0x7E955252E15c84f5768B83c41a71F9eba181802F'])
+  assert.deepEqual([lab.registry, lab.asset], [['lab:units'], 'lab:units'], 'the child really ran on the lab registry')
+  assert.equal(engine.runs.filter(r => r.rows).length, 4, 'every form computed')
+  assert.deepEqual(lab.runs, engine.runs)
+  assert.deepEqual(lab.sample, engine.sample)
+  assert.ok(!JSON.stringify(lab).toLowerCase().includes('usdg'))
+})
+
+test('LB11. the build gate: a lab build whose output carries any real asset marker leaves nothing behind and the previous output untouched; a clean one replaces it', async () => {
+  const { realAssetMarker, gateOutput, assertNoAssetMarker, markersFor, removeStaleStaging } = await import('../lab/asset-gate.ts')
+  const { ASSETS, CHAIN_ID } = await import('../src/assets.ts')
+  // Every kind of marker, in any letter case: symbols as words, asset ids, their CAIP parts and the chain, contracts.
+  for (const leak of ['USDG', 'usdg', 'eth', 'EIP155:', 'eip155', 'SLIP44', `:${CHAIN_ID}`, ...ASSETS.map(a => a.assetId.toUpperCase()),
+    ASSETS[1].contract, ASSETS[1].contract.slice(2).toUpperCase()])
+    assert.ok(realAssetMarker(`x ${leak} y`), leak)
+  // The chain id in any written form: bare, after a colon, a space or an equals sign, in JSON, or in hex.
+  for (const leak of ['chainId: 46630', '"chainId":46630', '?chainId=46630', 'chain 46630.', '0xB626', 'id=0xb626',
+    // BigInt literals, numeric separators, the spelled-out standards, and a long symbol inside an identifier.
+    'const chain = 46630n', 'c=0xB626n;', '46_630', '4663_0', '0xb_626', 'SLIP-44', 'slip_44', 'EIP-155', 'isUsdgPass', 'USDGx'])
+    assert.ok(realAssetMarker(leak), leak)
+  for (const clean of ['units', 'lab:units', 'method', 'eth_chainId', 'Chain ID', 'x:466301', '146630', '0xb6260', '46630_1', 'ethics', 'Ethereum'])
+    assert.equal(realAssetMarker(clean), null, clean)
+  // Symbols are matched literally: a symbol with regex characters neither breaks the gate nor matches loosely.
+  const dotted = markersFor([{assetId: 'x:1/y', chainId: 7, kind: 'native', contract: null, symbol: 'USD.e', decimals: 6}])
+  assert.ok(dotted('pay USD.e now') && !dotted('pay USDxe now'))
+  // A text can be refused before it is written anywhere (the sample is checked before it reaches the source tree).
+  assert.throws(() => assertNoAssetMarker('sample.svg', '<title>USDG</title>'), /lab build: sample\.svg carries an asset symbol/)
+  assert.doesNotThrow(() => assertNoAssetMarker('sample.svg', '<title>units</title>'))
+  const root = mkdtempSync(join(tmpdir(), 'lab-gate-'))
+  try {
+    const out = join(root, 'dist')
+    const writeTree = (dir, files) => { for (const [p, text] of Object.entries(files)) { mkdirSync(dirname(join(dir, p)), {recursive: true}); writeFileSync(join(dir, p), text) } }
+    writeTree(out, {'index.html': 'previous good build'})
+    // A leak anywhere, even in a nested public copy, fails the gate: the staged output is removed and lab/dist stays as it was.
+    const staged = join(root, 'stage-1', 'dist')
+    writeTree(staged, {'index.html': '<p>ok</p>', 'premium/compare.js': 'ok', 'img/sample.svg': '<title>USDG</title>'})
+    assert.throws(() => gateOutput(staged, out), /img\/sample\.svg carries/)
+    assert.ok(!existsSync(staged), 'the leaking output is gone')
+    assert.deepEqual(readdirSync(out), ['index.html'])
+    assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), 'previous good build')
+    // The swap keeps the previous output until the new one is in place: a rename that fails puts it back.
+    const failing = join(root, 'stage-0', 'dist')
+    writeTree(failing, {'index.html': 'next'})
+    let calls = 0
+    const rename = (from, to) => { calls++; if (to === out && from === failing) throw new Error('EBUSY'); renameSync(from, to) }
+    assert.throws(() => gateOutput(failing, out, {rename}), /EBUSY/)
+    assert.ok(calls >= 2)
+    assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), 'previous good build')
+    assert.ok(!existsSync(join(root, 'stage-0', 'replaced')), 'the previous output was moved back, not left aside')
+    // A clean output replaces the previous one whole.
+    const clean = join(root, 'stage-2', 'dist')
+    writeTree(clean, {'index.html': 'new', 'premium/timeline.js': 'ok'})
+    gateOutput(clean, out)
+    assert.ok(!existsSync(join(root, 'stage-2', 'replaced')), 'the replaced output is deleted after a good swap')
+    assert.ok(!existsSync(clean))
+    assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), 'new')
+    assert.ok(existsSync(join(out, 'premium/timeline.js')))
+  } finally { rmSync(root, {recursive: true, force: true}) }
+  // A staging folder left by a build that no longer runs is removed at the next build's start; a running one is kept.
+  const parent = mkdtempSync(join(tmpdir(), 'lab-stale-'))
+  try {
+    const dead = spawnSync(process.execPath, ['-e', '0']).pid
+    for (const pid of [dead, process.pid]) mkdirSync(join(parent, `.lab-build-${pid}`, 'dist'), {recursive: true})
+    mkdirSync(join(parent, 'dist'))
+    removeStaleStaging(parent)
+    assert.deepEqual(readdirSync(parent).sort(), [`.lab-build-${process.pid}`, 'dist'])
+  } finally { rmSync(parent, {recursive: true, force: true}) }
+  assert.match(read('lab/build.mjs'), /removeStaleStaging\(dirname\(out\)\)\nconst stagingRoot/)
+  // build.mjs never writes the output folder directly: it builds into a staging folder and only the gate moves it.
+  const build = read('lab/build.mjs')
+  assert.match(build, /gateOutput\(staging, out\)/)
+  assert.doesNotMatch(build, /outDir: out\b|outDir: join\(out,/)
+  assert.match(build, /catch \(error\) \{\n  rmSync\(stagingRoot, \{recursive: true, force: true\}\)/)
+  // The sample is checked before it is written into the source tree, and an interrupted build cleans up after itself.
+  assert.ok(build.indexOf("assertNoAssetMarker('sample.svg', sample.svg)") < build.indexOf("writeIfChanged(join(root, 'public/sample.svg')"))
+  assert.ok(build.indexOf("assertNoAssetMarker('sample-alt.ts', alt)") < build.indexOf("writeIfChanged(join(root, 'src/sample-alt.ts')"))
+  assert.match(build, /for \(const signal of \['SIGINT', 'SIGTERM', 'SIGHUP'\]\) process\.once\(signal, \(\) => \{ rmSync\(stagingRoot, \{recursive: true, force: true\}\); process\.exit\(1\) \}\)/)
+  // The gate is type-checked by npm run check (the page's tsconfig has no Node types, so it has its own).
+  assert.deepEqual(JSON.parse(read('lab/tsconfig.tools.json')).include, ['asset-gate.ts', 'vite.config.ts'])
+  assert.match(JSON.parse(read('package.json')).scripts.check, /tsc --noEmit -p lab\/tsconfig\.tools\.json/)
+  // The plugin's own scan uses the same markers.
+  assert.match(read('lab/vite.config.ts'), /import \{ realAssetMarker \} from '\.\/asset-gate\.ts'/)
+})
+
+test('LB12. end to end: a real lab build whose public files carry a BigInt chain id fails, and its output folder keeps what it had', () => {
+  // A scratch copy of exactly what the build reads (lab without its output, the engine, the app helpers it imports),
+  // with the dependencies linked, so a file can be planted without touching the repository.
+  const root = mkdtempSync(join(tmpdir(), 'lab-e2e-'))
+  try {
+    for (const d of ['src', 'app/src']) cpSync(d, join(root, d), {recursive: true})
+    cpSync('lab', join(root, 'lab'), {recursive: true, filter: p => !/[/\\](dist|\.lab-build-[0-9]+)([/\\]|$)/.test(p)})
+    cpSync('package.json', join(root, 'package.json'))
+    symlinkSync(join(process.cwd(), 'node_modules'), join(root, 'node_modules'), 'dir')
+    writeFileSync(join(root, 'lab/public/planted.js'), 'export const chain = 46630n\n')
+    const out = join(root, 'out')
+    mkdirSync(out)
+    writeFileSync(join(out, 'index.html'), 'previous good build')
+    const r = spawnSync(process.execPath, [join(root, 'lab/build.mjs'), out], {cwd: root, encoding: 'utf8'})
+    assert.equal(r.status, 1, r.stdout + r.stderr)
+    assert.match(r.stderr, /lab build: planted\.js carries a chain id/)
+    assert.deepEqual(readdirSync(out), ['index.html'])
+    assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), 'previous good build')
+    assert.deepEqual(readdirSync(root).filter(n => n.startsWith('.lab-build-')), [], 'no staging folder left')
+  } finally { rmSync(root, {recursive: true, force: true}) }
+})

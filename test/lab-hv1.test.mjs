@@ -505,7 +505,12 @@ test('HV-T19. the locked holder section: lede, sample, summary, the safety sente
   const outside = t.replace(details, '')
   assert.ok(!outside.includes('T.privacy') && !outside.includes('T.placeholders') && !outside.includes('T.links'))
   assert.ok(outside.indexOf('<p><strong>{{ T.safety }}</strong></p>') >= 0, 'safety visible without opening')
-  assert.equal(copy.HOLDER.lede, 'Holders can see when a plan stops fitting, how large a fall it survives, and a chart of the balance over time, plus an export.')
+  // All six holder features are named: stops fitting, largest fall, chart, comparison, timeline, export.
+  assert.equal(copy.HOLDER.lede, 'Holders can see when a plan stops fitting, how large a fall it survives, a chart of the balance over time, a scenario comparison and a due-date timeline, plus an export.')
+  for (const f of ['stops fitting', 'how large a fall', 'a chart of the balance', 'a scenario comparison', 'a due-date timeline', 'an export'])
+    assert.ok(copy.HOLDER.lede.includes(f), f)
+  // The pass is not re-checked by a page already open: the wording says so.
+  assert.equal(copy.HOLDER.unlocked, 'Holder features are unlocked in this browser for up to a day. An open page can keep the holder views it has loaded until it is reloaded.')
   assert.deepEqual(copy.HOLDER.summary, ['Checking asks for one signature of a plain-text message. It moves nothing.',
     'Your wallet address is sent to TENORLOCK\'s lab server and to a blockchain data provider.'])
   assert.equal(copy.HOLDER.safety, 'Signing grants no permission to spend or move anything. TENORLOCK never asks for your recovery phrase or private key.')
@@ -564,4 +569,28 @@ test('HV-T25. the reserve label sits at the left end of its line, away from cros
   const mark = /<circle class="chart-mark" cx="([0-9.]+)"/.exec(svg)
   assert.ok(label && mark, 'label and crossing mark present')
   assert.ok(Number(label[1]) + 90 < Number(mark[1]), 'the label ends well before the crossing mark')
+})
+
+test('HV-T27. the unlocked wording is true: the holder views live only in the open page, so nothing of them survives a reload, and only the holder panel opens them', () => {
+  const holder = read('lab/src/Holder.vue'), app = read('lab/src/App.vue'), premium = read('lab/src/Premium.vue')
+  const script = p => (/<script[^>]*>([\s\S]*?)<\/script>/.exec(p) ?? ['', ''])[1]
+  // The views exist only while the page's own flag is on. The flag is plain page memory: it starts off at every load.
+  assert.match(script(app), /\nconst unlocked = ref\(false\)\n/)
+  assert.equal([...app.matchAll(/\bunlocked\b/g)].length, 4, 'declared, the holder panel event and its setter, read by the views: nothing else')
+  assert.match(app, /<Holder @unlocked="unlocked = \$event" \/>/)
+  assert.match(app, /<Premium v-if="unlocked" :input="input" \/>/)
+  // Nothing on the page keeps the flag or the views across a reload: no browser storage, no worker, no history state,
+  // in any lab source file or the page itself. A reload starts from the flag off; only a new check can open the views.
+  const files = [...readdirSync('lab/src').filter(f => /\.(vue|ts)$/.test(f)).map(f => `lab/src/${f}`), 'lab/index.html']
+  assert.ok(files.length > 5 && files.includes('lab/src/Premium.vue') && files.includes('lab/src/main.ts'), files.join())
+  for (const file of files)
+    assert.doesNotMatch(read(file), /localStorage|sessionStorage|indexedDB|document\.cookie|caches\.|serviceWorker|history\.(push|replace)State|window\.name/, file)
+  // Only the holder panel opens the views, and only from a check: the check's result, the pass probe on load, and sign-out
+  // (which closes them). Any emit, in any quoting, counts: exactly these three exist.
+  assert.equal([...holder.matchAll(/\bemit\s*\(/g)].length, 3)
+  const emits = [...holder.matchAll(/\bemit\s*\(\s*['"`]unlocked['"`]\s*,\s*([^)]+)\)/g)].map(m => m[1])
+  assert.deepEqual(emits, ["next === 'holder'", 'true', 'false'])
+  assert.doesNotMatch(premium, /\bemit\s*\(/)
+  // "Can keep" covers the earlier closes (sign-out, and the sign-out a disconnect or account switch triggers): the
+  // sentence promises nothing about them, so they are not pinned here (HV-T19 pins the text).
 })

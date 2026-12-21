@@ -61,8 +61,10 @@ if (process.argv[2] !== '--inner') {
   fakeNode({...JSON.parse(readFileSync(join(dir, 'options.json'), 'utf8')), port: RPC_PORT, token: TOKEN, threshold: THRESHOLD})
   const migrate = spawnSync('npx', ['wrangler', 'd1', 'migrations', 'apply', 'LAB', '--local', '-c', 'wrangler.lab.jsonc', '--persist-to', PERSIST], {stdio: 'inherit', env})
   if (migrate.status !== 0) process.exit(migrate.status ?? 1)
+  // --test-scheduled exposes /__scheduled on this local server only, so the hourly cleanup (and its status row and log
+  // line) can be run on demand during a local check; it changes nothing else.
   const dev = run('npx', ['wrangler', 'dev', '-c', 'wrangler.lab.jsonc', '--local', '--local-protocol', 'https', '--ip', '127.0.0.1',
-    '--port', String(PORT), '--persist-to', PERSIST, '--env-file', join(dir, 'lab.env'), '--show-interactive-dev-session=false'])
+    '--port', String(PORT), '--persist-to', PERSIST, '--env-file', join(dir, 'lab.env'), '--show-interactive-dev-session=false', '--test-scheduled'])
   createServer(client => {
     const upstream = connect(PORT, '127.0.0.1')
     client.pipe(upstream).pipe(client)
