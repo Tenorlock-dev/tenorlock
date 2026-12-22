@@ -4,12 +4,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
+import { VUE_PARSER, without } from './packages.mjs'
 
-let compiler = null
-try { compiler = await import('@vue/compiler-dom') } catch { /* without dependencies: the template tests are skipped */ }
-const vueSkip = compiler ? false : 'needs node_modules'
+// The template tests need Vue's parser. With nothing installed they skip (test/packages.mjs).
+const vueSkip = without(VUE_PARSER)
 // The element tree of a component's template, as Vue parses it.
-const tree = file => compiler.parse(src(file).match(/<template>([^]*)<\/template>\s*$/)[1]).children
+const tree = async file => (await import('@vue/compiler-dom')).parse(src(file).match(/<template>([^]*)<\/template>\s*$/)[1]).children
 const elements = nodes => nodes.flatMap(n => n.type === 1 ? [n, ...elements(n.children)] : [])
 const attr = (el, name) => el.props.find(p => p.type === 6 && p.name === name)?.value?.content
 const bound = (el, arg) => el.props.find(p => p.type === 7 && p.arg?.content === arg)?.exp?.content
@@ -93,7 +93,7 @@ test('AC4. code blocks in the agent guide sit on the info fill; amounts in Scena
   assert.match(scenarios, /, left after <span class="whitespace-nowrap">\{\{ signed\(p\.left_after\) \}\}<\/span><\/li>/)
 })
 
-test('AC5. touch: every checkbox and radio button sits inside its own label, which carries the 44 px choice class', {skip: vueSkip}, () => {
+test('AC5. touch: every checkbox and radio button sits inside its own label, which carries the 44 px choice class', {skip: vueSkip}, async () => {
   let count = 0
   for (const file of VUE) {
     const walk = (nodes, label) => { for (const n of nodes) if (n.type === 1) {
@@ -106,7 +106,7 @@ test('AC5. touch: every checkbox and radio button sits inside its own label, whi
       }
       walk(n.children, n.tag === 'label' ? n : label)
     } }
-    walk(tree(file), null)
+    walk(await tree(file), null)
   }
   assert.equal(count, 4, 'the two import formats and the two grant lists')
 })
@@ -146,8 +146,8 @@ test('AC6. the delete button is an outline until the typed ID matches, then fill
   assert.deepEqual(look('', true), ['btn', 'btn-danger', 'btn-danger-confirm'], 'deletion unknown: as before')
 })
 
-test('AC7. "Check the records" renders inside the caution panel, after its text', {skip: vueSkip}, () => {
-  const panel = elements(tree('App.vue')).find(e => e.props.some(p => p.type === 6 && p.name === 'data-uncertain-panel'))
+test('AC7. "Check the records" renders inside the caution panel, after its text', {skip: vueSkip}, async () => {
+  const panel = elements(await tree('App.vue')).find(e => e.props.some(p => p.type === 6 && p.name === 'data-uncertain-panel'))
   assert.ok(panel, 'the caution panel')
   assert.match(attr(panel, 'class'), /\bbg-unknown-bg\b/)
   const kids = panel.children.filter(n => n.type === 1)

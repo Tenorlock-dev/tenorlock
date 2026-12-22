@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { ALLOWED_HOSTS } from '../src/lab/config.ts'
-import { CURVES, LAB_BUILD, LAB_PACKAGES, curvesStandIn, installed, present, without } from './packages.mjs'
+import { CURVES, LAB_BUILD, LAB_PACKAGES, catchesImport, curvesStandIn, installed, ownSkips, present, without } from './packages.mjs'
 
 const walk = dir => readdirSync(dir, {withFileTypes: true}).flatMap(e => e.isDirectory() ? walk(`${dir}/${e.name}`) : [`${dir}/${e.name}`])
 const SRC = walk('src')
@@ -156,30 +156,21 @@ test('LG7. a lab test skips only by the shared rule, when nothing is installed: 
     }
     assert.equal(present('vite', missing.part), true)
   } finally { rmSync(root, {recursive: true, force: true}) }
-  // In a lab test the word skip (or todo) may appear only as the shared rule's own value: `const x = without(...)` on a
-  // line of its own, and `{skip: x}`, `{skip}` or `{skip: without(...)}`. Any other use is refused, whatever it is called on.
-  const badSkips = source => {
-    const names = [...source.matchAll(/^const (\w+) = without\([^()\n]*\)$/gm)].map(m => m[1])
-    const rest = source.replace(/^const \w+ = without\([^()\n]*\)$/gm, '').replace(/\{skip: without\([^()\n]*\)\}/g, '{}')
-      .replace(/\{skip(?:: (\w+))?\}/g, (all, name = 'skip') => names.includes(name) ? '{}' : all).replace(/= skip \? null : await import\(/g, '')
-    return [...rest.matchAll(/.*\b(?:skip\w*|todo)\b.*/gi)].map(m => m[0].trim())
-  }
-  // Nor may an error of an import or a build be caught, which is how such an error would turn into a skip.
-  const caught = source => /\btry\s*\{(?:(?!\}\s*(?:catch|finally)\b)[\s\S])*?(?:\bimport\s*\(|\brequire\s*\(|build\.mjs)[\s\S]*?\}\s*catch\b|\bimport\s*\([^()\n]*\)\s*\)?\s*\.\s*(?:catch|then)\b/.test(source)
+  // The two readings of a test file, shown on samples (their rules are in packages.mjs).
   for (const sample of [`const skip = without('a')\ntest('x', {skip}, f)`, `const noBuild = without(['a', 'b'])\ntest('x', {skip: noBuild}, f)`, `test('x', {skip: without(A)}, f)`])
-    assert.deepEqual(badSkips(sample), [], sample)
+    assert.deepEqual(ownSkips(sample), [], sample)
   for (const sample of [`test('x', {skip: !noble}, f)`, `const skip = without(A) || !noble`, `const noBuild = without(A)\ntest('x', {timeout: 9, skip: noBuild || 1}, f)`,
     `const skip = noble ? false : 'not there'`, `test('x', {skip: without(A) || !noble}, f)`, `test('x', c => c.skip('no build'))`, `test.skip('x', f)`,
-    `import { skip as later } from 'node:test'`, `test('x', {skip: missing}, f)`, `test('x', {todo: true}, f)`, `t.todo()`]) assert.notDeepEqual(badSkips(sample), [], sample)
+    `import { skip as later } from 'node:test'`, `test('x', {skip: missing}, f)`, `test('x', {todo: true}, f)`, `t.todo()`]) assert.notDeepEqual(ownSkips(sample), [], sample)
   for (const sample of [`try { noble = await import('x') } catch { }`, `try { a() ; b = await import('x')\n} catch (e) { }`, `try { b = require('x') } catch { }`,
-    `const m = await import('x').catch(() => null)`, `const m = await (import('x')).catch(() => null)`]) assert.ok(caught(sample), sample)
-  assert.equal(caught(`const m = await import('x')\ntry { m.a() } finally { b() }`), false)
+    `const m = await import('x').catch(() => null)`, `const m = await (import('x')).catch(() => null)`]) assert.ok(catchesImport(sample), sample)
+  assert.equal(catchesImport(`const m = await import('x')\ntry { m.a() } finally { b() }`), false)
   const files = labTests()
   assert.ok(files.length >= TEST_FILES.length)
   for (const f of files.filter(f => f !== 'lab-guards.test.mjs')) {
     const source = code(`test/${f}`)
-    assert.deepEqual(badSkips(source), [], `${f} decides a skip by itself`)
-    assert.ok(!caught(source), `${f} catches an error of an import or a build`)
+    assert.deepEqual(ownSkips(source), [], `${f} decides a skip by itself`)
+    assert.ok(!catchesImport(source), `${f} catches an error of an import or a build`)
   }
 })
 
@@ -189,7 +180,7 @@ test('LG6. committed lab text carries no internal planning label, working-notes 
   for (const sample of ['T' + 'L6 item', 'see ' + 'do' + 'cs/x.md', 'D' + '108', 'P' + 'M asked']) assert.match(sample, LABELS, sample)
   for (const sample of ['LC12', 'LG4', 'HV-T27', '12 units', 'D1 database']) assert.doesNotMatch(sample, LABELS, sample)
   const files = [...PAGE_FILES, ...readdirSync('src/lab').map(f => `src/lab/${f}`), 'src/assets.ts', ...readdirSync('migrations-lab').map(f => `migrations-lab/${f}`),
-    ...readdirSync('deploy').filter(f => f.startsWith('lab')).map(f => `deploy/${f}`), ...labTests().map(f => `test/${f}`), 'test/packages.mjs', 'wrangler.lab.jsonc']
+    ...readdirSync('deploy').filter(f => f.startsWith('lab')).map(f => `deploy/${f}`), ...labTests().map(f => `test/${f}`), 'test/packages.mjs', 'test/package-guards.test.mjs', 'wrangler.lab.jsonc']
   assert.ok(files.includes('lab/asset-gate.ts') && files.includes('deploy/lab-values.mjs') && files.includes('deploy/lab.production.template.jsonc'))
   for (const f of files) {
     const text = readFileSync(f, 'utf8')

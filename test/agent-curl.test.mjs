@@ -10,6 +10,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { agentWorld } from './agent-world.mjs'
+import { MCP_ROUTE, without } from './packages.mjs'
 import { handle } from '../src/app/app.ts'
 import { ENV, PLACEHOLDER, restExamples, mcpCallExample, mcpConfigExample, SAMPLE_INSTRUCTION } from '../app/src/lib/agentGuide.ts'
 
@@ -17,8 +18,8 @@ const which = name => { const r = spawnSync('sh', ['-c', `command -v ${name}`], 
 const CURL = which('curl')
 const BASH = which('bash')
 const skip = CURL && BASH ? false : 'curl or bash is not installed'
-let mcpSkip = skip
-if (!skip) { try { await import('@modelcontextprotocol/server') } catch { mcpSkip = 'MCP SDK not installed (run npm ci)' } }
+// The raw MCP example also reaches the SDK, so with nothing installed it skips as well (test/packages.mjs).
+const mcpSkip = skip || without(MCP_ROUTE)
 
 // Synthetic sentinels: unique strings that must never show up where they should not.
 const SERVICE = {id: 'sentinel-access-id-3c9e1f.access', secret: 'sentinel-access-secret-5a7d2b'}

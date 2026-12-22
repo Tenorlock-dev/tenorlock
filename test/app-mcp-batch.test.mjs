@@ -1,8 +1,8 @@
 // Private /mcp takes one JSON-RPC message per HTTP POST. A top-level array is refused with 400
 // batch_not_supported after the Origin check, both rate limits, authentication, the grant lookup and the body
 // limit, and before the MCP SDK: no tool runs, nothing refreshes, no RPC request leaves and nothing is written.
-// The refusals need no SDK (the SDK is never loaded for them); the single-message checks do, and are skipped
-// without node_modules.
+// The refusals need no SDK (the SDK is never loaded for them); the single-message checks do, and skip
+// with nothing installed (test/packages.mjs).
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ALICE } from './app-world.mjs'
@@ -11,10 +11,10 @@ import { newAgent } from './app-world.mjs'
 import { handle } from '../src/app/app.ts'
 import { TOOLS } from '../src/app/agent.ts'
 import { MAX_MCP_BYTES } from '../src/app/http.ts'
+import { MCP_CLIENT, MCP_ROUTE, without } from './packages.mjs'
 
-let sdk
-try { sdk = await import('@modelcontextprotocol/client') } catch { sdk = null }
-const skip = sdk ? false : 'MCP SDK not installed (run npm ci)'
+const skip = without([MCP_CLIENT, ...MCP_ROUTE])
+const noRoute = without(MCP_ROUTE)
 const ORIGIN = 'https://app.tenorlock.example'
 const post = (w, headers, body) => handle(new Request(ORIGIN + '/mcp', {method: 'POST', headers: {'content-type': 'application/json',
   accept: 'application/json, text/event-stream', ...headers}, body}), w.env, w.deps, () => {})
@@ -91,7 +91,7 @@ test('MB2. the earlier checks keep their order: Origin, authentication, grants a
   assert.equal(after, before + 1)
 })
 
-test('MB3. single messages still work: a request answers, a notification and a response are accepted with 202', {skip}, async () => {
+test('MB3. single messages still work: a request answers, a notification and a response are accepted with 202', {skip: noRoute}, async () => {
   const {w, a, headers} = await ready()
   const init = await post(w, headers, JSON.stringify(INIT))
   assert.equal(init.status, 200)
@@ -114,6 +114,7 @@ test('MB4. the SDK client still connects, lists the six tools and calls one (one
     if (request.method === 'POST') assert.ok(!/^\s*\[/.test(await request.clone().text()), 'the SDK never sends an array')
     return handle(new Request(request, {headers: h}), w.env, w.deps, () => {})
   }
+  const sdk = await import('@modelcontextprotocol/client')
   const client = new sdk.Client({name: 'tenorlock-scripted', version: '0'})
   await client.connect(new sdk.StreamableHTTPClientTransport(new URL(ORIGIN + '/mcp'), {fetch}))
   assert.equal((await client.listTools()).tools.length, 6)

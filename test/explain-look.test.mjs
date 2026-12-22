@@ -8,9 +8,10 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { explain, lookOf } from '../app/src/lib/explain.ts'
+import { VUE, without } from './packages.mjs'
 
-let vueSkip = false
-try { await import('vue') } catch { vueSkip = 'Vue not installed (run npm ci)' }
+// Rendering the page needs Vue. With nothing installed that test skips (test/packages.mjs).
+const vueSkip = without(VUE)
 
 const USDG = 'eip155:46630/erc20:0x0000000000000000000000000000000000000000'
 const WALLET = '00000000-0000-4000-8000-000000000001'
@@ -90,17 +91,21 @@ async function renderExplain(dir, result) {
 const articleText = html => html.slice(html.indexOf('<article'), html.indexOf('</article>')).replace(/<!--[^]*?-->/g, '')
   .replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim()
 
+// The one approved change: a negative amount's ASCII hyphen-minus becomes a true minus sign.
+const expectedText = name => BEFORE[name].replace(/ -(?=\d)/g, ' \u2212')
+
+test('XL3 (recorded text). only the negative Available row differs from the recorded text', () => {
+  for (const name of Object.keys(STATES)) assert.equal(expectedText(name) !== BEFORE[name], name === 'indeterminate shortfall', 'only the negative Available row changes')
+})
+
 test('XL3. the five states read exactly as before the visual alignment, apart from the true minus sign', {skip: vueSkip}, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tenorlock-explain-'))
   try {
     for (const [name, a] of Object.entries(STATES)) {
-      // The one approved change: a negative amount's ASCII hyphen-minus becomes a true minus sign.
-      const expected = BEFORE[name].replace(/ -(?=\d)/g, ' \u2212')
       const html = await renderExplain(dir, a)
-      assert.equal(articleText(html), expected, name)
+      assert.equal(articleText(html), expectedText(name), name)
       // The breakdown bar is drawn for a determinate answer only, hidden from assistive technology, with no text.
       assert.equal(html.includes('data-bar'), name.startsWith('determinate'), name)
-      assert.equal(expected !== BEFORE[name], name === 'indeterminate shortfall', 'only the negative Available row changes')
     }
   } finally { rmSync(dir, {recursive: true, force: true}) }
 })

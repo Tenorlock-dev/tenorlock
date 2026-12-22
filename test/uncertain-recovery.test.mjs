@@ -6,11 +6,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { ALICE, ORIGIN, world } from './app-world.mjs'
+import { VUE, without } from './packages.mjs'
 import { ENDED_TEXT, INTERRUPTED_TEXT } from '../app/src/lib/session.ts'
 
-// The tests below load the dashboard store, which needs Vue. Without `npm ci` they skip, like the MCP tests.
-let vueSkip = false
-try { await import('vue') } catch { vueSkip = 'Vue not installed (run npm ci)' }
+// The tests that load the dashboard store need Vue. With nothing installed they skip (test/packages.mjs).
+const vueSkip = without(VUE)
 
 const APPROVED = 'The records could not be checked. Your earlier change may or may not have been applied.'
 const src = path => readFileSync(new URL(`../app/src/${path}`, import.meta.url), 'utf8')
@@ -126,6 +126,9 @@ test('U7. when the session ends while a change is unresolved, the ended page kee
   assert.equal(t.s.ended, 'signed_out')
   assert.equal(t.s.interruptedWrite, true, 'the ended page shows its "may or may not have been applied" notice')
   assert.deepEqual([t.s.me, t.s.wallets, t.s.uncertainText, t.s.error], [null, [], '', ''])
+})
+
+test('U7 (texts). the ended page\'s general notice says the change may or may not have been applied, and names nothing from the workspace', () => {
   assert.match(INTERRUPTED_TEXT, /may or may not have been applied/)
   for (const text of [INTERRUPTED_TEXT, ...ENDED_TEXT.signed_out.body]) assert.doesNotMatch(text, /wsp_|0x[0-9a-f]{6}|@/)
 })

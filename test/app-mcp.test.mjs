@@ -1,7 +1,7 @@
 // P7: MCP for agents on the private app, through the official SDK client in-process.
 // Parity with the REST mirror, tools/list and annotations, error codes, authentication before the SDK, and the
 // local half of the client spike: the client sends the Access service-token headers and the bearer together.
-// Needs `npm ci`; without node_modules these tests are skipped, never failed.
+// With nothing installed, the tests that reach the SDK skip (test/packages.mjs); the refusals before it still run.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ALICE } from './app-world.mjs'
@@ -10,10 +10,10 @@ import { newAgent } from './app-world.mjs'
 import { handle } from '../src/app/app.ts'
 import { AGENT_TOOLS } from '../src/app/agent.ts'
 import { MAX_MCP_BYTES } from '../src/app/http.ts'
+import { MCP_CLIENT, MCP_ROUTE, without } from './packages.mjs'
 
-let sdk
-try { sdk = await import('@modelcontextprotocol/client') } catch { sdk = null }
-const skip = sdk ? false : 'MCP SDK not installed (run npm ci)'
+const skip = without([MCP_CLIENT, ...MCP_ROUTE])
+const noRoute = without(MCP_ROUTE)
 const ORIGIN = 'https://app.tenorlock.example'
 const SERVICE = {id: 'synthetic-client-id.access', secret: 'synthetic-client-secret'}
 
@@ -35,6 +35,7 @@ function accessEdge(w, service = 'svc-a.access') {
   return {fetch, seen}
 }
 async function connect(w, token) {
+  const sdk = await import('@modelcontextprotocol/client')
   const edge = accessEdge(w)
   const client = new sdk.Client({name: 'tenorlock-scripted', version: '0'})
   await client.connect(new sdk.StreamableHTTPClientTransport(new URL(ORIGIN + '/mcp'), {fetch: edge.fetch,
@@ -97,11 +98,12 @@ test('M3. errors carry the REST code: out of scope, not found, invalid argument;
   assert.ok(unknown.isError, 'an unknown argument is refused by the schema')
 })
 
-test('M4. authentication and limits run before the SDK: every refusal is the app\'s JSON error', {skip}, async () => {
-  const {w, a, token, agentId} = await agentWorld()
-  const init = JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'x', version: '0'}}})
+const init = JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'x', version: '0'}}})
+const status = async r => [r.status, (await r.json()).error]
+
+test('M4. authentication and limits run before the SDK: every refusal is the app\'s JSON error', async () => {
+  const {w, a, token} = await agentWorld()
   const jwt = await w.serviceJwt('svc-a.access')
-  const status = async r => [r.status, (await r.json()).error]
   assert.deepEqual(await status(await raw(w, {}, init)), [401, 'unauthenticated'], 'no JWT')
   assert.deepEqual(await status(await raw(w, {'cf-access-jwt-assertion': jwt}, init)), [401, 'unauthenticated'], 'no bearer')
   assert.deepEqual(await status(await raw(w, {authorization: 'Bearer ' + token}, init)), [401, 'unauthenticated'], 'no service token')
@@ -112,6 +114,12 @@ test('M4. authentication and limits run before the SDK: every refusal is the app
   assert.deepEqual(await status(big), [413, 'payload_too_large'])
   const none = await newAgent(w, ALICE, grantsFor([a.wallet], []))
   assert.deepEqual(await status(await raw(w, {'cf-access-jwt-assertion': jwt, authorization: 'Bearer ' + none.token}, init)), [403, 'forbidden_scope'], 'no tool grant')
+  assert.ok(w.logs.every(l => !l.includes(token)), 'the bearer is never logged')
+})
+
+test('M4 (accepted). the same request with both credentials and a grant is answered, without CORS, until the agent is revoked', {skip: noRoute}, async () => {
+  const {w, token, agentId} = await agentWorld()
+  const jwt = await w.serviceJwt('svc-a.access')
   const ok = await raw(w, {'cf-access-jwt-assertion': jwt, authorization: 'Bearer ' + token}, init)
   assert.equal(ok.status, 200)
   assert.equal(ok.headers.get('cache-control'), 'no-store')

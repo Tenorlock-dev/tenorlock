@@ -5,10 +5,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { VUE, without } from './packages.mjs'
 
-// The tests below load the dashboard store, which needs Vue. Without `npm ci` they skip, like the MCP tests.
-let vueSkip = false
-try { await import('vue') } catch { vueSkip = 'Vue not installed (run npm ci)' }
+// The tests that load the dashboard store need Vue. With nothing installed they skip (test/packages.mjs).
+const vueSkip = without(VUE)
 
 const src = path => readFileSync(new URL(`../app/src/${path}`, import.meta.url), 'utf8')
 const freshStore = async tag => {

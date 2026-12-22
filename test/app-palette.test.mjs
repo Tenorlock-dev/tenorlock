@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { APP_BUILD, without } from './packages.mjs'
 
 const read = p => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8')
 const vueFiles = dir => readdirSync(new URL(`../app/src/${dir}`, import.meta.url)).filter(f => f.endsWith('.vue')).map(f => `app/src/${dir}${f}`)
@@ -35,9 +36,9 @@ test('AP2. the stylesheet loads exactly the two token files and switches the def
   assert.doesNotMatch(css.replace(/\/\*[^]*?\*\//g, ''), /#[0-9a-fA-F]{3,8}\b|opacity/, 'no colour or fade outside the tokens')
 })
 
-// The built stylesheet: Tailwind is run on the real sources, so this needs the installed packages.
-let viteSkip = false
-try { await import('vite'); await import('@tailwindcss/vite') } catch { viteSkip = 'Vite not installed (run npm ci)' }
+// The built stylesheet: Tailwind is run on the real sources, so this needs the installed packages. With nothing
+// installed those tests skip (test/packages.mjs).
+const viteSkip = without(APP_BUILD)
 
 // The app's stylesheet as Vite and Tailwind build it, once for the tests that read it.
 let built = null
@@ -102,15 +103,8 @@ test('AP5. a disabled or busy button keeps its readable look on hover; touch tar
   // Coarse pointers: buttons, fields and the section links are 44 px; checkboxes and radio buttons 20 px in ink.
   const coarse = css.slice(css.indexOf('@media (pointer:coarse)'))
   assert.match(coarse, /^@media \(pointer:coarse\)\{\.btn,\.field,\.nav-link,\.choice\{min-height:calc\(var\(--spacing\) \* 11\)\}\}/)
-  // The touch rule sits in the components layer, which every utility overrides: no control may also carry a min-height
-  // utility, or the touch size would never apply. (A height utility cannot defeat it: min-height wins over height.)
+  // The touch rule sits in the components layer, which every utility overrides (AP5 (sources) checks that none does).
   assert.ok(css.indexOf('@media (pointer:coarse)') < css.indexOf('@layer utilities'), 'touch rule in the components layer')
-  for (const file of SOURCES.filter(f => f.endsWith('.vue')))
-    for (const m of read(file).matchAll(/\bclass="([^"]*)"/g)) {
-      const list = m[1].split(/\s+/)
-      if (list.some(c => ['btn', 'field', 'nav-link', 'choice'].includes(c))) assert.ok(!list.some(c => /^min-h-/.test(c)), `${file}: ${m[1]}`)
-    }
-  assert.match(read('app/src/App.vue'), /<a :href="'#' \+ v\.id"[^>]*class="nav-link /)
   // The compact freshness table changes only phone widths: every compact rule is inside the small-screen query, and its
   // text stays at the 13 px pill size.
   const compact = [...css.matchAll(/@media not all and \(width>=40rem\)\{((?:[^{}]*\{[^}]*\})+?)\}/g)].map(m => m[1]).join('')
@@ -118,10 +112,21 @@ test('AP5. a disabled or busy button keeps its readable look on hover; touch tar
     '.table-compact th:last-child,.table-compact td:last-child{padding-right:0}', '.table-compact .pill{padding-inline:var(--spacing)}',
     '.card.card-compact{padding-inline:calc(var(--spacing) * 2)}']) assert.ok(compact.includes(sel), sel)
   assert.equal(css.split('.table-compact').length - 1, compact.split('.table-compact').length - 1, 'no compact rule outside the phone query')
-  assert.match(read('design/tokens/core.css'), /--t-xs: 13px;/)
   // A pill that holds a sentence wraps in the built CSS: the wrap rule follows the pill's no-wrap rule.
   const pill = css.indexOf('.pill{'), wrap = css.indexOf('.pill-wrap{')
   assert.ok(pill >= 0 && wrap > pill, 'pill-wrap after pill')
   assert.match(css.slice(wrap), /^\.pill-wrap\{[^}]*\bmax-width:100%;[^}]*\bwhite-space:normal\}/)
   assert.match(css, /input\[type=checkbox\],\s*input\[type=radio\]\{width:20px;height:20px;accent-color:var\(--tl-ink\)/)
+})
+
+test('AP5 (sources). no control overrides the touch size, the section links carry it, and the compact text size is 13 px', () => {
+  // The touch rule sits in the components layer, which every utility overrides: no control may also carry a min-height
+  // utility, or the touch size would never apply. (A height utility cannot defeat it: min-height wins over height.)
+  for (const file of SOURCES.filter(f => f.endsWith('.vue')))
+    for (const m of read(file).matchAll(/\bclass="([^"]*)"/g)) {
+      const list = m[1].split(/\s+/)
+      if (list.some(c => ['btn', 'field', 'nav-link', 'choice'].includes(c))) assert.ok(!list.some(c => /^min-h-/.test(c)), `${file}: ${m[1]}`)
+    }
+  assert.match(read('app/src/App.vue'), /<a :href="'#' \+ v\.id"[^>]*class="nav-link /)
+  assert.match(read('design/tokens/core.css'), /--t-xs: 13px;/)
 })

@@ -10,10 +10,10 @@ import { ALICE, ORIGIN, world } from './app-world.mjs'
 import { ApiError, EDGE_SIGNIN, SIGNIN_UNVERIFIED, createApi, messageFor } from '../app/src/lib/api.ts'
 import { ENDED_TEXT, endLife, guardApi, isSessionEnded, newLife, screenFor } from '../app/src/lib/session.ts'
 import { classify } from '../app/src/lib/pending.ts'
+import { VUE, without } from './packages.mjs'
 
-// The tests below load the dashboard store, which needs Vue. Without `npm ci` they skip, like the MCP tests.
-let vueSkip = false
-try { await import('vue') } catch { vueSkip = 'Vue not installed (run npm ci)' }
+// The tests that load the dashboard store need Vue. With nothing installed they skip (test/packages.mjs).
+const vueSkip = without(VUE)
 
 const JSON_HEADERS = {'content-type': 'application/json'}
 // What a browser hands back for an unfollowed redirect: an opaque answer with status 0 and no readable body.

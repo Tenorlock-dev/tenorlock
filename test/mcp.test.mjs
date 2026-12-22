@@ -1,17 +1,16 @@
 // Milestone 2 through the official MCP SDK client, in-process against the Worker's /mcp route.
-// Needs `npm ci`. On a checkout without node_modules these tests are skipped, never failed.
+// With nothing installed, the tests that use the SDK skip (test/packages.mjs).
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import worker from '../src/worker.ts'
 import { database } from '../scripts/database.mjs'
+import { MCP_CLIENT, MCP_ROUTE, without } from './packages.mjs'
 
-let sdk
-try { sdk = await import('@modelcontextprotocol/client') } catch { sdk = null }
-const skip = sdk ? false : 'MCP SDK not installed (run npm ci)'
+const skip = without([MCP_CLIENT, ...MCP_ROUTE])
 const ctx = { waitUntil() {}, passThroughOnException() {} }
 
 async function connect(env) {
-  const { Client, StreamableHTTPClientTransport } = sdk
+  const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client')
   // Route the client's HTTP requests straight into worker.fetch. Node's Request has no Host header.
   const fetchToWorker = (input, init) => {
     const request = new Request(input, init)
@@ -68,7 +67,7 @@ test('invalid argument, storage failure and shortfall stay distinguishable', { s
   await broken.close()
 })
 
-test('/mcp keeps REST routes and their errors unchanged', { skip }, async () => {
+test('/mcp keeps REST routes and their errors unchanged', async () => {
   const env = database().env
   assert.equal((await worker.fetch(new Request('http://localhost/api/v1/demo', { method: 'POST' }), env)).status, 405)
   assert.equal((await worker.fetch(new Request('http://localhost/mcp/extra', { method: 'POST' }), env)).status, 405)

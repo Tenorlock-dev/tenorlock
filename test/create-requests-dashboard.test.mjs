@@ -8,12 +8,12 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { ALICE, ORIGIN, world } from './app-world.mjs'
+import { VUE, without } from './packages.mjs'
 import { ApiError, createApi, messageFor } from '../app/src/lib/api.ts'
 import { createForm, forgetCreateForms, keyedCreate, setKeyMaker, takeRefill } from '../app/src/lib/requestKey.ts'
 
-// The tests that load the dashboard store or its components need Vue. Without `npm ci` they skip, like the MCP tests.
-let vueSkip = false
-try { await import('vue') } catch { vueSkip = 'Vue not installed (run npm ci)' }
+// The tests that load the dashboard store or its components need Vue. With nothing installed they skip (test/packages.mjs).
+const vueSkip = without(VUE)
 const counter = () => { let n = 0; return () => `key-${String(++n).padStart(16, '0')}` }
 const WALLET = '0x1111111111111111111111111111111111111111'
 

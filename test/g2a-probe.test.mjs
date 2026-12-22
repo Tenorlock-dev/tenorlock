@@ -8,12 +8,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { run, initJournal, Journal, parseJournal, checkOrigin, transport, classify, liveObservation, redactor, unknownBearer, Stop, CAP, PER_MINUTE, SHAPES, mcpInitialized } from '../scripts/g2a-probe.mjs'
+import { MCP_CLIENT, without } from './packages.mjs'
 
-// PR5 to PR7 reach the bound stage, which runs the MCP SDK flow; without the SDK they skip, like the other SDK
-// tests, so the dependency-free path stays green.
-let sdk
-try { sdk = await import('@modelcontextprotocol/client') } catch { sdk = null }
-const skip = sdk ? false : 'MCP SDK not installed (run npm ci)'
+// PR5 and PR6 reach the bound stage, which runs the MCP SDK flow. With nothing installed they skip
+// (test/packages.mjs); the order rules, checked before anything is sent, still run in PR7.
+const skip = without(MCP_CLIENT)
 const ROOT = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
 const APPROVED = {version: 1, account_id: '0'.repeat(31) + '1', staging_host: 'staging.synthetic.example', d1: {}}
 const hex = n => randomBytes(n).toString('hex')
@@ -192,6 +191,8 @@ test('PR4. the transport: other origins never sent, redirects never followed, 42
 })
 
 test('PR5. the whole G2a sequence passes against the stand-in, in order, with SDK traffic counted', {skip}, async () => {
+  // Loaded before the flow: a slow first load in the middle of it can outlast the stand-in's idle connection.
+  await import('@modelcontextprotocol/client')
   const s = await setup()
   const {w, go} = s
   try {
@@ -242,6 +243,7 @@ test('PR5. the whole G2a sequence passes against the stand-in, in order, with SD
 const readdirOut = (dir, group) => readdirSync(dir).find(f => f.endsWith(`-${group}.json`))
 
 test('PR6. fail closed: an accepted crossed pair stops the run, and nothing more runs until the owner has reviewed it', {skip}, async () => {
+  await import('@modelcontextprotocol/client')
   const s = await setup()
   try {
     for (const x of ['A', 'B']) { await s.go('unbound', {pair: x}); s.w.bind(x); await s.go('bound', {pair: x}) }
@@ -256,16 +258,17 @@ test('PR6. fail closed: an accepted crossed pair stops the run, and nothing more
   } finally { await s.close() }
 })
 
-test('PR7. order: bound needs the same token and bearer as unbound; a stage cannot skip its predecessor', {skip}, async () => {
+test('PR7. order: bound needs the same token and bearer as unbound; a stage cannot skip its predecessor', async () => {
   const s = await setup()
   try {
+    await assert.rejects(s.go('bound', {pair: 'A'}), /needs a passed unbound A first/)
     await s.go('unbound', {pair: 'A'})
     s.w.bind('A')
     const other = unknownBearer()
     s.w.agents.set(other, {name: 'A2', ws: 'wsA', revoked: false, wallets: new Set()})
     await assert.rejects(run({mode: 'local', origin: s.origin, statePath: s.state, env: {...s.w.env, TLK_BEARER_A: other}, outPath: join(s.dir, 'x.json'), group: 'bound', opts: {pair: 'A'}, write: () => {}}), /same token and bearer/)
-    await s.go('bound', {pair: 'A'})
-    await s.go('revoke-agent', {stage: 'before'})
+    await assert.rejects(s.go('crossed'), /both pairs bound/)
+    assert.equal((await s.go('revoke-agent', {stage: 'before'})).result, 'pass')
     await s.go('smoke')
     await assert.rejects(s.go('revoke-agent', {stage: 'after'}), /directly follow/)
     await assert.rejects(s.go('disable-token', {stage: 'reenabled'}), /directly follow a passed disable-token after/)
