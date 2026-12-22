@@ -7,6 +7,8 @@ import { ALICE, BOB, setup, newAgent } from './app-world.mjs'
 import { A1, A2, ALL_TOOLS, agentWorld, call, grantsFor, usdg } from './agent-world.mjs'
 import { AGENT_TOOLS } from '../src/app/agent.ts'
 import { TOOLS as GRANTABLE } from '../src/app/store.ts'
+import { handle } from '../src/app/app.ts'
+import { MCP_ROUTE, without } from './packages.mjs'
 
 const q = (path, params) => path + '?' + new URLSearchParams(params)
 const P = Object.fromEntries(AGENT_TOOLS.map(t => [t.name, t.path]))
@@ -266,8 +268,9 @@ test('P7-10. a refused agent request never refreshes or writes, even when the ob
 test('P7-11. MCP refuses any browser Origin before rate limiting, authentication or the SDK; a client without Origin is served', async () => {
   const {w, token} = await agentWorld()
   const init = JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'x', version: '0'}}})
-  const post = async (headers, creds = true) => w.call('POST', '/mcp', {raw: init, headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream',
-    ...(creds ? {'cf-access-jwt-assertion': await w.serviceJwt('svc-a.access'), authorization: 'Bearer ' + token} : {}), ...headers}})
+  const sent = async (headers, creds = true) => ({'content-type': 'application/json', accept: 'application/json, text/event-stream',
+    ...(creds ? {'cf-access-jwt-assertion': await w.serviceJwt('svc-a.access'), authorization: 'Bearer ' + token} : {}), ...headers})
+  const post = async (headers, creds) => w.call('POST', '/mcp', {raw: init, headers: await sent(headers, creds)})
   const limiter = () => [...w.counts.values()].reduce((x, y) => x + y, 0)
   for (const origin of ['https://evil.example', 'https://app.tenorlock.example', 'null', 'http://127.0.0.1:8788']) {
     for (const creds of [true, false]) {
@@ -278,11 +281,17 @@ test('P7-11. MCP refuses any browser Origin before rate limiting, authentication
       assert.deepEqual([limiter(), w.jwksCalls.n], [counted, jwks], `${origin}: refused before the rate limiter and key fetch`)
     }
   }
-  // Without Origin (every non-browser MCP client), the request goes on to authentication, and with valid
-  // credentials to the SDK. Without the SDK installed this stops at the import, which is not an origin refusal.
-  const ok = await post({}).catch(e => ({status: 'sdk-missing', error: String(e)}))
-  assert.ok(ok.status === 200 || ok.status === 500 || ok.status === 'sdk-missing', JSON.stringify(ok))
-  assert.notEqual(ok.status, 403)
+  // Without Origin (every non-browser MCP client), the request goes on to authentication and, with valid credentials, to
+  // the SDK, which answers it. With nothing installed (test/packages.mjs) the SDK cannot be loaded, which is the app's own
+  // internal error. Sent directly, because the SDK answers with an event stream and w.call reads JSON.
+  const served = await handle(new Request('https://app.tenorlock.example/mcp', {method: 'POST', headers: await sent({}), body: init}), w.env, w.deps, () => {})
+  const answer = await served.text()
+  assert.notEqual(served.status, 403)
+  if (without(MCP_ROUTE)) assert.deepEqual([served.status, JSON.parse(answer)], [500, {error: 'internal_error'}])
+  else {
+    assert.equal(served.status, 200, answer)
+    assert.match(answer, /"serverInfo":\{"name":"tenorlock"/)
+  }
   assert.equal((await post({}, false)).status, 401)
 })
 
