@@ -1,18 +1,20 @@
 // The holder lab's production and rehearsal settings. PLACEHOLDERS ONLY: no real ID, key, address or hostname ever
 // enters this tracked file. It is an overlay, not a Wrangler configuration: it has no entry point (only the rehearsal
-// block names its own Worker), it is not named wrangler.*, and no script reads it, so no command can deploy it as it
-// is. At onboarding, a renderer (not yet written, and only with the owner's approval) merges one block onto
-// wrangler.lab.jsonc, fills the {{PLACEHOLDERS}}, keeps the rehearsal's own Worker name (production keeps the base
-// name), rewrites main, assets.directory and migrations_dir as absolute paths into the checkout (Wrangler resolves
-// them from the config file's folder), and writes the result outside the repository, after checkLabBlocks
-// (deploy/lab-values.mjs) has accepted its values. Every Wrangler command for the lab then names that rendered file
-// with -c; without it Wrangler would pick up the repository's main configuration and act on another Worker.
+// block names its own Worker), it is not named wrangler.*, and no package script reads it, so no command can deploy it
+// as it is. The renderer, deploy/lab-render.mjs (run only with the owner's approval), merges one block onto
+// wrangler.lab.jsonc, fills the {{PLACEHOLDERS}} from a private values file, keeps the rehearsal's own Worker name
+// (production keeps the base name), rewrites main, assets.directory and migrations_dir as absolute paths into the
+// checkout (Wrangler resolves them from the config file's folder), and writes the result outside the repository, after
+// deploy/lab-values.mjs has accepted its values. It checks the finished configuration against fixed settings of its
+// own, so a changed limit, chain, binding or route here is refused there. Every Wrangler command for the lab then names
+// that rendered file with -c; without it Wrangler would pick up the repository's main configuration and act on another
+// Worker.
 // The lab's public token facts (LAB_CHAIN_ID, TOKEN_ADDRESS, TOKEN_DECIMALS, LAB_ORIGIN) are defined here, in the
 // production block. The website's release check reads them from the rendered production file, whose vars are at the
 // top level, and compares them with its token facts.
 //
-// Host layout: the lab is its own Worker on its own hostname, {{LAB_HOST}} (for example a "lab." subdomain of the
-// public site), attached as a custom domain. It serves only the lab page, its gated modules and /api/lab/*; the public
+// Host layout: the lab is its own Worker on its own hostname, {{LAB_HOST}} (the one planned host per environment is
+// fixed in deploy/lab-values.mjs), attached as a custom domain. It serves only the lab page, its gated modules and /api/lab/*; the public
 // site links to it and shares no cookie, storage or code path with it.
 //
 // Secrets, all four piped into the first deploy as JSON
@@ -42,7 +44,8 @@
       "PASS_TTL_S": "86400", "FANOUT_PER_DAY": "5", "RPC_DAILY_CAP": "{{REHEARSAL_RPC_DAILY_CAP}}", "HOLDER_UNLOCK": "off", "TURNSTILE_MODE": ""
     }
   },
-  // Production: the mainnet chain. HOLDER_UNLOCK stays "off" until the owner switches the holder features on.
+  // Production: the mainnet chain. HOLDER_UNLOCK stays "off" here; only the renderer's --holder-features on, given for
+  // one render, switches the holder features on in that rendered file.
   "production": {
     "routes": [{"pattern": "{{LAB_HOST}}", "custom_domain": true}],
     "d1_databases": [

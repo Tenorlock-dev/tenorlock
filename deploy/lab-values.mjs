@@ -6,15 +6,20 @@
 //                     never the all-zero one, one another Worker here uses, or the production database for the rehearsal
 //   the namespace ID  a rate-limit namespace is a positive integer, never another Worker's or the production one for
 //                     the rehearsal
-//   the lab host      a lowercase subdomain of the owner's own (three labels or more), never an IP address, a
-//                     workers.dev or pages.dev name, the public site's apex or www host, any host the caller lists or
-//                     the other block's lab host
-// A renderer calls checkLabBlocks with both blocks' values and the public site's hosts before it writes anything.
+//   the lab host      exactly the one host planned for that environment (LAB_HOSTS). On its own, and still in force
+//                     if LAB_HOSTS is edited: a lowercase subdomain of the owner's own (three labels or more), never an
+//                     IP address, a workers.dev or pages.dev name, the public site's apex or www host, any host the
+//                     caller lists or the other block's lab host
+// The renderer (deploy/lab-render.mjs) calls checkLabBlocks with both blocks' values and the public site's hosts, or
+// checkLabRehearsal while no production resource exists, before it writes anything.
 export const LAB_VALUE_NAMES = {
   production: ['HOLDER_THRESHOLD', 'LAB_DB_ID', 'LAB_HOST', 'RATE_LIMIT_NAMESPACE_ID', 'RPC_DAILY_CAP', 'TOKEN_ADDRESS', 'TOKEN_DECIMALS'],
   rehearsal: ['REHEARSAL_HOLDER_THRESHOLD', 'REHEARSAL_LAB_DB_ID', 'REHEARSAL_LAB_HOST', 'REHEARSAL_RATE_LIMIT_NAMESPACE_ID',
     'REHEARSAL_RPC_DAILY_CAP', 'REHEARSAL_TOKEN_ADDRESS', 'REHEARSAL_TOKEN_DECIMALS']
 }
+// The one hostname of each environment. A planning choice: to change a host, edit this one line
+// (test LWR12 pins the same two names).
+export const LAB_HOSTS = Object.freeze({production: 'lab.tenorlock.com', rehearsal: 'lab-rehearsal.tenorlock.com'})
 // The public site's apex: it and its www host are never a lab host, whatever the caller passes.
 export const PUBLIC_APEX = ['tenorlock.com']
 // IDs other Workers of this repository already use (its other Wrangler configurations; a test keeps this list
@@ -39,6 +44,8 @@ const PLAIN = /^[A-Za-z0-9.-]+$/
 
 const publicHost = host => PUBLIC_APEX.some(apex => host === apex || host === `www.${apex}`)
 const platformHost = host => PLATFORM_DOMAINS.some(domain => host === domain || host.endsWith(`.${domain}`))
+// The second layer: what no lab host may be, whatever LAB_HOSTS says.
+const refusedHost = (host, taken) => !HOST.test(host) || !SUBDOMAIN.test(host) || taken.includes(host) || publicHost(host) || platformHost(host)
 
 export class LabValuesError extends Error {
   constructor(field) { super(`lab values: ${field}`); this.field = field }
@@ -58,8 +65,7 @@ export function checkLabValues(kind, values, {taken}) {
     const role = name.replace(/^REHEARSAL_/, '')
     if (role === 'LAB_DB_ID' && (!UUID.test(value) || value === NO_DATABASE || REPOSITORY_IDS.databases.includes(value))) throw new LabValuesError(name)
     if (role === 'RATE_LIMIT_NAMESPACE_ID' && (!NAMESPACE.test(value) || REPOSITORY_IDS.namespaces.includes(value))) throw new LabValuesError(name)
-    if (role === 'LAB_HOST' && (!HOST.test(value) || !SUBDOMAIN.test(value) || taken.includes(value) || publicHost(value) || platformHost(value)))
-      throw new LabValuesError(name)
+    if (role === 'LAB_HOST' && (refusedHost(value, taken) || value !== LAB_HOSTS[kind])) throw new LabValuesError(name)
   }
 }
 
@@ -72,4 +78,10 @@ export function checkLabBlocks(blocks, {publicHosts}) {
   checkLabValues('rehearsal', rehearsal, {taken: [...publicHosts, production.LAB_HOST]})
   if (rehearsal.REHEARSAL_LAB_DB_ID === production.LAB_DB_ID) throw new LabValuesError('REHEARSAL_LAB_DB_ID')
   if (rehearsal.REHEARSAL_RATE_LIMIT_NAMESPACE_ID === production.RATE_LIMIT_NAMESPACE_ID) throw new LabValuesError('REHEARSAL_RATE_LIMIT_NAMESPACE_ID')
+}
+
+// The rehearsal on its own, for the stage before any production resource exists. There is no production ID to compare
+// with yet; the production host is known already and stays refused.
+export function checkLabRehearsal(rehearsal, {publicHosts}) {
+  checkLabValues('rehearsal', rehearsal, {taken: [...publicHosts, LAB_HOSTS.production]})
 }

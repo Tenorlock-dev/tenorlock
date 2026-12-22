@@ -103,6 +103,16 @@ const strings = v => typeof v === 'string' ? [v] : Array.isArray(v) ? v.flatMap(
 const fill = (v, values) => typeof v === 'string' ? v.replace(/\{\{([A-Z_]+)\}\}/g, (_, k) => values[k]) : Array.isArray(v) ? v.map(x => fill(x, values))
   : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x, values)])) : v
 
+// The value checker as it would be after an edit of its one line of planned hosts: its own source with that line changed,
+// loaded from memory. The checker itself takes no such option, so nothing but an edit of the file can do this.
+async function checkerWithHosts(hosts) {
+  const lines = readFileSync('deploy/lab-values.mjs', 'utf8').split('\n')
+  const at = lines.flatMap((l, i) => l.startsWith('export const LAB_HOSTS = ') ? [i] : [])
+  assert.equal(at.length, 1, 'the planned hosts are one line')
+  lines[at[0]] = `export const LAB_HOSTS = Object.freeze(${JSON.stringify(hosts)})`
+  return import('data:text/javascript,' + encodeURIComponent(lines.join('\n')))
+}
+
 test('LWR5. the lab production template: two overlay blocks, placeholders only, nothing deployable, unlock off', () => {
   assert.deepEqual(Object.keys(TEMPLATE), ['rehearsal', 'production'])
   for (const [kind, block] of Object.entries(TEMPLATE)) {
@@ -142,12 +152,15 @@ test('LWR5. the lab production template: two overlay blocks, placeholders only, 
   assert.match(TEMPLATE_RAW, /VITE_TURNSTILE_SITEKEY/)
 })
 
-test('LWR6. the template cannot be deployed by accident: no Wrangler file name, no script, no reader in the code', () => {
+test('LWR6. the template cannot be deployed by accident: no Wrangler file name, no package script, and only the renderer reads it', () => {
   assert.doesNotMatch(TEMPLATE_PATH, /wrangler/)
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
   assert.doesNotMatch(JSON.stringify(pkg.scripts), /lab\.production|deploy\//)
   for (const f of ['lab/dev.mjs', 'lab/build.mjs', 'lab/preview.mjs', 'src/lab/worker.ts', 'src/lab/config.ts', 'src/lab/main.ts'])
     assert.doesNotMatch(readFileSync(f, 'utf8'), /lab\.production\.template/, f)
+  const readers = ['scripts', 'deploy', 'lab', 'src/lab'].flatMap(dir => readdirSync(dir).filter(f => /\.(mjs|ts)$/.test(f)).map(f => `${dir}/${f}`))
+    .filter(f => /readFileSync|read\(/.test(readFileSync(f, 'utf8')) && /lab\.production\.template/.test(readFileSync(f, 'utf8')))
+  assert.deepEqual(readers, ['deploy/lab-render.mjs'])
 })
 
 test('LWR7. fail closed with the placeholders as they are; complete with synthetic values, for both blocks', async () => {
@@ -188,7 +201,8 @@ test('LWR7. fail closed with the placeholders as they are; complete with synthet
 })
 
 test('LWR8. the values a renderer may fill are checked before any file is written: database and namespace IDs, and a lab host of its own', async () => {
-  const { checkLabValues, checkLabBlocks, LabValuesError, LAB_VALUE_NAMES } = await import('../deploy/lab-values.mjs')
+  // The planned hosts set to example names, so that every rule below is tested apart from the two real hosts (LWR12).
+  const { checkLabValues, checkLabBlocks, LabValuesError, LAB_VALUE_NAMES } = await checkerWithHosts({production: 'lab.example.test', rehearsal: 'lab-rehearsal.example.test'})
   for (const kind of ['production', 'rehearsal']) assert.deepEqual([...LAB_VALUE_NAMES[kind]].sort(), [...PLACEHOLDERS[kind]].sort(), 'the checker knows exactly the template placeholders')
   assert.deepEqual(Object.keys(LAB_VALUE_NAMES).sort(), Object.keys(PLACEHOLDERS).sort())
   const PUBLIC = ['example.test', 'www.example.test']
@@ -204,14 +218,22 @@ test('LWR8. the values a renderer may fill are checked before any file is writte
   }
   const bad = (kind, change, field) => assert.throws(() => checkLabValues(kind, {...good[kind], ...change}, {taken: PUBLIC}),
     e => e.message === `lab values: ${field}`, `${kind} ${JSON.stringify(change)}`)
+  // A bad host is refused, and is still refused by the other rules if the planned host were edited to that very name.
+  const badHost = async (kind, host) => {
+    const field = kind === 'production' ? 'LAB_HOST' : 'REHEARSAL_LAB_HOST'
+    bad(kind, {[field]: host}, field)
+    const edited = await checkerWithHosts({production: 'lab.example.test', rehearsal: 'lab-rehearsal.example.test', [kind]: host})
+    assert.equal(edited.LAB_HOSTS[kind], host)
+    assert.throws(() => edited.checkLabValues(kind, {...good[kind], [field]: host}, {taken: PUBLIC}), e => e.message === `lab values: ${field}`, `${kind} planned as ${host}`)
+  }
   // An empty database ID would let Wrangler provision a new database; anything but a lowercase UUID is refused.
   for (const id of ['', ' ', '{{LAB_DB_ID}}', 'synthetic-id', '00000000-0000-4000-8000-00000000000G', '00000000-0000-4000-8000-000000000001 '])
     bad('production', {LAB_DB_ID: id}, 'LAB_DB_ID')
   for (const ns of ['', '0', '-1', '1.5', '1e3', '01', 'abc', '12345678901']) bad('production', {RATE_LIMIT_NAMESPACE_ID: ns}, 'RATE_LIMIT_NAMESPACE_ID')
   // The lab host is never the public site's apex or any of its hosts, never a placeholder, and always a plain lowercase name.
   for (const host of ['example.test', 'www.example.test', 'EXAMPLE.test', '', 'lab', 'https://lab.example.test', 'lab.example.test/', '{{LAB_HOST}}', 'lab..example.test'])
-    bad('production', {LAB_HOST: host}, 'LAB_HOST')
-  bad('rehearsal', {REHEARSAL_LAB_HOST: 'www.example.test'}, 'REHEARSAL_LAB_HOST')
+    await badHost('production', host)
+  await badHost('rehearsal', 'www.example.test')
   // Every placeholder of the block needs a value, nothing else is accepted, and no value may still hold a placeholder.
   const {RPC_DAILY_CAP: _, ...missing} = good.production
   assert.throws(() => checkLabValues('production', missing, {taken: PUBLIC}), /lab values: RPC_DAILY_CAP/)
@@ -228,7 +250,7 @@ test('LWR8. the values a renderer may fill are checked before any file is writte
   for (const id of ['00000000-0000-4000-8000-00000000000A', '00000000-0000-0000-0000-000000000000', JSON.parse(JSON.stringify(CONFIG.d1_databases[0].database_id))])
     bad('production', {LAB_DB_ID: id}, 'LAB_DB_ID')
   // A host is a name, not an address.
-  for (const host of ['192.0.2.1', '10.0.0.1', 'lab.example.123']) bad('production', {LAB_HOST: host}, 'LAB_HOST')
+  for (const host of ['192.0.2.1', '10.0.0.1', 'lab.example.123']) await badHost('production', host)
   // The taken list itself must be real hostnames, or the comparison would be meaningless.
   for (const taken of [['https://example.test'], ['Example.test'], ['example.test', ''], 'example.test'])
     assert.throws(() => checkLabValues('production', good.production, {taken}), /lab values: taken/, JSON.stringify(taken))
@@ -243,12 +265,18 @@ test('LWR8. the values a renderer may fill are checked before any file is writte
   pair({REHEARSAL_RATE_LIMIT_NAMESPACE_ID: good.production.RATE_LIMIT_NAMESPACE_ID}, 'REHEARSAL_RATE_LIMIT_NAMESPACE_ID')
   pair({REHEARSAL_LAB_HOST: good.production.LAB_HOST}, 'REHEARSAL_LAB_HOST')
   pair({REHEARSAL_LAB_HOST: 'example.test'}, 'REHEARSAL_LAB_HOST')
+  // The same two host cases with the planned hosts edited to match: both environments on one host, and the apex.
+  for (const host of [good.production.LAB_HOST, 'example.test']) {
+    const edited = await checkerWithHosts({production: good.production.LAB_HOST, rehearsal: host})
+    const values = {...good.rehearsal, REHEARSAL_LAB_HOST: host}
+    assert.throws(() => edited.checkLabBlocks({...good, rehearsal: values}, {publicHosts: PUBLIC}), e => e.field === 'REHEARSAL_LAB_HOST', host)
+    assert.throws(() => edited.checkLabRehearsal(values, {publicHosts: PUBLIC}), e => e.field === 'REHEARSAL_LAB_HOST', `${host}, rehearsal alone`)
+  }
   assert.throws(() => checkLabBlocks({production: good.production}, {publicHosts: PUBLIC}), /lab values: rehearsal/)
   // The public site's own apex and www host are refused whatever the caller passes, and so is any host that is not a
   // subdomain (two labels) or that is a platform default domain.
   for (const host of ['tenorlock.com', 'www.tenorlock.com', 'labsite.test', 'lab.workers.dev', 'tenorlock-holder-lab.someone.workers.dev', 'lab.pages.dev'])
-    bad('production', {LAB_HOST: host}, 'LAB_HOST')
-  assert.doesNotThrow(() => checkLabValues('production', {...good.production, LAB_HOST: 'lab.tenorlock.com'}, {taken: PUBLIC}))
+    await badHost('production', host)
   // IDs another Worker of this repository already uses are refused: its databases and its rate-limit namespace.
   for (const id of ['0147f845-bb9f-4392-9cb4-3120580fad8c', '05a23682-1455-4715-91b5-62d1f8950fe0', '00000000-0000-0000-0000-000000000001'])
     bad('production', {LAB_DB_ID: id}, 'LAB_DB_ID')
@@ -259,7 +287,7 @@ test('LWR8. the values a renderer may fill are checked before any file is writte
 })
 
 test('LWR9. the value checker knows every ID and public host used by the other Worker configurations of the repository', async () => {
-  const { REPOSITORY_IDS, PUBLIC_APEX, checkLabValues } = await import('../deploy/lab-values.mjs')
+  const { LAB_HOSTS, REPOSITORY_IDS, PUBLIC_APEX, checkLabValues } = await import('../deploy/lab-values.mjs')
   // Every Wrangler configuration in the repository except the lab's own (dependencies and local state excluded).
   const configs = []
   const scan = dir => { for (const e of readdirSync(dir, {withFileTypes: true})) {
@@ -281,12 +309,16 @@ test('LWR9. the value checker knows every ID and public host used by the other W
   for (const id of found.namespaces) assert.ok(REPOSITORY_IDS.namespaces.includes(id), `namespace ${id} is not known to the checker`)
   for (const host of found.hosts) assert.ok(PUBLIC_APEX.includes(host.replace(/^www\./, '')), `host ${host} is not known to the checker`)
   // And each of them is refused in practice, in both blocks.
-  const base = {LAB_DB_ID: '00000000-0000-4000-8000-000000000001', RATE_LIMIT_NAMESPACE_ID: '1001', LAB_HOST: 'lab.example.test',
+  const base = {LAB_DB_ID: '00000000-0000-4000-8000-000000000001', RATE_LIMIT_NAMESPACE_ID: '1001', LAB_HOST: LAB_HOSTS.production,
     TOKEN_ADDRESS: '0x7e57000000000000000000000000000000000001', TOKEN_DECIMALS: '18', HOLDER_THRESHOLD: '1000', RPC_DAILY_CAP: '1000'}
+  assert.doesNotThrow(() => checkLabValues('production', base, {taken: ['example.test']}))
   for (const id of found.databases) assert.throws(() => checkLabValues('production', {...base, LAB_DB_ID: id}, {taken: ['example.test']}), /LAB_DB_ID/, id)
   for (const id of found.namespaces) assert.throws(() => checkLabValues('production', {...base, RATE_LIMIT_NAMESPACE_ID: id}, {taken: ['example.test']}), /RATE_LIMIT_NAMESPACE_ID/, id)
-  for (const host of found.hosts) for (const h of [host, `www.${host}`])
+  for (const host of found.hosts) for (const h of [host, `www.${host}`]) {
     assert.throws(() => checkLabValues('production', {...base, LAB_HOST: h}, {taken: ['example.test']}), /LAB_HOST/, h)
+    const edited = await checkerWithHosts({production: h, rehearsal: 'lab-rehearsal.example.test'})
+    assert.throws(() => edited.checkLabValues('production', {...base, LAB_HOST: h}, {taken: ['example.test']}), /LAB_HOST/, `planned as ${h}`)
+  }
 })
 
 const VERIFIED_WRANGLER = '4.176.0', RECHECK = 'the documented order was verified against this Wrangler; re-check it after an upgrade'
@@ -317,4 +349,41 @@ test('LWR11. an empty or missing secret in the first deploy fails closed: the co
     for (const value of ['', undefined])
       assert.throws(() => labConfig(settings({[name]: value})), e => e instanceof LabConfigError && e.field === name, `${name}=${value}`)
   }
+})
+
+test('LWR12. each environment accepts exactly its one planned host: a swap, any other name and any option a caller invents are refused', async () => {
+  const { LAB_HOSTS, checkLabValues, checkLabBlocks, checkLabRehearsal } = await import('../deploy/lab-values.mjs')
+  assert.deepEqual(LAB_HOSTS, {production: 'lab.tenorlock.com', rehearsal: 'lab-rehearsal.tenorlock.com'})
+  assert.throws(() => { LAB_HOSTS.production = 'lab.example.test' }, TypeError, 'the planned hosts cannot be changed by a caller')
+  const publicHosts = ['tenorlock.com', 'www.tenorlock.com']
+  const facts = {TOKEN_ADDRESS: '0x7e57000000000000000000000000000000000001', TOKEN_DECIMALS: '18', HOLDER_THRESHOLD: '1000', RPC_DAILY_CAP: '1000'}
+  const good = {
+    production: {...facts, LAB_DB_ID: '00000000-0000-4000-8000-000000000001', RATE_LIMIT_NAMESPACE_ID: '1001', LAB_HOST: LAB_HOSTS.production},
+    rehearsal: Object.fromEntries(Object.entries({...facts, LAB_DB_ID: '00000000-0000-4000-8000-000000000002', RATE_LIMIT_NAMESPACE_ID: '1002', LAB_HOST: LAB_HOSTS.rehearsal})
+      .map(([k, v]) => [`REHEARSAL_${k}`, v]))
+  }
+  assert.doesNotThrow(() => checkLabBlocks(good, {publicHosts}))
+  assert.doesNotThrow(() => checkLabRehearsal(good.rehearsal, {publicHosts}))
+  const others = ['lab.example.test', 'app.tenorlock.com', 'lab2.tenorlock.com', 'x.lab.tenorlock.com', 'LAB.tenorlock.com', 'lab.tenorlock.com.', 'lab.tenorlock.com.example.test',
+    'lab-tenorlock.com', 'lab.tenorlock.co', 'tenorlock.com', 'www.tenorlock.com', 'lab.workers.dev']
+  for (const host of [...others, LAB_HOSTS.rehearsal]) {
+    const production = {...good.production, LAB_HOST: host}
+    assert.throws(() => checkLabValues('production', production, {taken: publicHosts}), e => e.field === 'LAB_HOST', host)
+    assert.throws(() => checkLabBlocks({...good, production}, {publicHosts}), e => e.field === 'LAB_HOST', host)
+    // No option opens another host.
+    for (const option of [{hosts: {production: host}}, {LAB_HOSTS: {production: host}}, {planned: host}, {test: true}])
+      assert.throws(() => checkLabValues('production', production, {taken: publicHosts, ...option}, option), e => e.field === 'LAB_HOST', host)
+  }
+  for (const host of [...others, LAB_HOSTS.production]) {
+    const rehearsal = {...good.rehearsal, REHEARSAL_LAB_HOST: host}
+    assert.throws(() => checkLabValues('rehearsal', rehearsal, {taken: publicHosts}), e => e.field === 'REHEARSAL_LAB_HOST', host)
+    assert.throws(() => checkLabBlocks({...good, rehearsal}, {publicHosts}), e => e.field === 'REHEARSAL_LAB_HOST', host)
+    assert.throws(() => checkLabRehearsal(rehearsal, {publicHosts}), e => e.field === 'REHEARSAL_LAB_HOST', host)
+  }
+  // Both environments swapped at once.
+  assert.throws(() => checkLabBlocks({production: {...good.production, LAB_HOST: LAB_HOSTS.rehearsal}, rehearsal: {...good.rehearsal, REHEARSAL_LAB_HOST: LAB_HOSTS.production}}, {publicHosts}), /LAB_HOST/)
+  // The rehearsal alone is checked as fully as with production, and never against nothing.
+  for (const [name, value] of [['REHEARSAL_LAB_DB_ID', ''], ['REHEARSAL_RATE_LIMIT_NAMESPACE_ID', '4601'], ['REHEARSAL_TOKEN_DECIMALS', ' 18'], ['LAB_DB_ID', 'x']])
+    assert.throws(() => checkLabRehearsal({...good.rehearsal, [name]: value}, {publicHosts}), e => e.field === name, name)
+  assert.throws(() => checkLabRehearsal(null, {publicHosts}), /lab values: values/)
 })
