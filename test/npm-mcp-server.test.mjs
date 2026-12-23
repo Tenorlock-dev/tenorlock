@@ -1,0 +1,145 @@
+// The built file of @tenorlock-dev/mcp as a running program: protocol, streams, answers, and no network.
+import test, { after } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { MCP_CLIENT, MCP_ROUTE, without } from './packages.mjs'
+import { TOOL, TOOL_NAME, checkPayment } from '../src/public-mcp/check-payment.ts'
+import { assess, formatUnits, parseHumanAmount } from '../src/core.ts'
+
+const skip = without(['vite', ...MCP_ROUTE, MCP_CLIENT])
+const TEMP = mkdtempSync(join(tmpdir(), 'tenorlock-npm-run-'))
+after(() => rmSync(TEMP, {recursive: true, force: true}))
+let file
+const built = async () => file ??= (await (await import('../packages/mcp/build.mjs')).buildPackage(TEMP)).file
+
+const ARGS = {unit: 'USD', balance: '9000', reserve: '1000', payment: '1200', commitments: [{amount: '3200', due: '2026-12-28'}, {amount: '4300'}]}
+const message = (id, method, params) => ({jsonrpc: '2.0', id, method, params})
+const HELLO = message('hello', 'initialize', {protocolVersion: '2025-11-25', capabilities: {}, clientInfo: {name: 'test', version: '0'}})
+const call = (id, args) => message(id, 'tools/call', {name: TOOL_NAME, arguments: args})
+const VERSION = JSON.parse(readFileSync(new URL('../packages/mcp/package.json', import.meta.url), 'utf8')).version
+const line = m => (typeof m === 'string' ? m : JSON.stringify(m)) + '\n'
+
+// Starts the program, sends the messages, at most eight ahead of the answers when `paced`, closes its input once every expected answer is there, and waits for its end.
+async function session(messages, {expect = messages.length, node = [], wait = 0, paced = false} = {}) {
+  const child = spawn(process.execPath, [...node, await built()], {env: {PATH: process.env.PATH}})
+  let out = '', err = '', ended = false, sent = 0, got = 0
+  const send = () => { while (sent < messages.length && (!paced || sent < got + 8)) child.stdin.write(line(messages[sent++])) }
+  const end = () => { if (!ended) { ended = true; setTimeout(() => child.stdin.end(), wait) } }
+  child.stdin.on('error', () => {})
+  child.stderr.setEncoding('utf8').on('data', d => { err += d })
+  child.stdout.setEncoding('utf8').on('data', d => { out += d; got += d.split('\n').length - 1; send(); if (got >= expect) end() })
+  if (!expect) end()
+  const late = setTimeout(() => child.kill('SIGKILL'), 50_000)
+  send()
+  const [code, signal] = await new Promise(done => child.on('close', (...how) => done(how)))
+  clearTimeout(late)
+  const lines = out.split('\n').filter(Boolean)
+  return {code, signal, out, err, answers: new Map(lines.map(l => JSON.parse(l)).map(m => { assert.equal(m.jsonrpc, '2.0'); return [m.id, m] }))}
+}
+
+test('NPS1. start, tool list and calls with the official client, in both protocol generations', {skip}, async () => {
+  const { Client } = await import('@modelcontextprotocol/client')
+  const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio')
+  for (const [options, version] of [[{}, '2025-11-25'], [{versionNegotiation: {mode: 'auto'}}, '2026-07-28']]) {
+    const client = new Client({name: 'test', version: '0'}, options)
+    await client.connect(new StdioClientTransport({command: process.execPath, args: [await built()], stderr: 'ignore'}))
+    try {
+      assert.equal(client.getNegotiatedProtocolVersion(), version)
+      assert.deepEqual([client.getServerVersion().name, client.getServerVersion().version], ['tenorlock', VERSION])
+      assert.match(client.getInstructions(), /Ask the user for any missing figure/)
+      const {tools} = await client.listTools()
+      assert.deepEqual(tools.map(t => t.name), ['check_payment'])
+      assert.deepEqual([tools[0].description, tools[0].inputSchema, tools[0].annotations], [TOOL.description, JSON.parse(JSON.stringify(TOOL.inputSchema)), TOOL.annotations])
+      const good = await client.callTool({name: TOOL_NAME, arguments: ARGS})
+      assert.deepEqual([good.isError, good.structuredContent.fits, good.structuredContent.shortfall], [undefined, false, '700'])
+      assert.ok(Math.abs(Date.parse(good.structuredContent.as_of) - Date.now()) < 60_000, 'the clock of this computer')
+      assert.deepEqual(good.structuredContent, checkPayment(ARGS, Date.parse(good.structuredContent.as_of)).structuredContent)
+      // A missing figure is a question for the user, never zero.
+      for (const field of Object.keys(ARGS)) {
+        const {[field]: _, ...rest} = ARGS
+        const bad = await client.callTool({name: TOOL_NAME, arguments: rest})
+        assert.deepEqual([bad.isError, bad.structuredContent.problems.map(p => [p.field, p.code])], [true, [[field, 'missing']]])
+      }
+      for (const [change, code] of [[{payment: '1,200'}, 'ambiguous_separator'], [{balance: 9000}, 'not_text'], [{reserve: '-1'}, 'signed_amount'], [{commitments: [{amount: '0'}]}, 'zero_amount'], [{commitments: [{amount: '1', due: '2026-02-30'}]}, 'invalid_date'], [{iban: 'x'}, 'unknown_field']]) {
+        const bad = await client.callTool({name: TOOL_NAME, arguments: {...ARGS, ...change}})
+        assert.deepEqual([bad.isError, bad.structuredContent.problems[0].code], [true, code])
+      }
+    } finally { await client.close() }
+  }
+})
+
+test('NPS2. 1,200 generated cases: the same answers as the tool itself, and the figures of the engine itself', {skip}, async () => {
+  let seed = 20261223
+  const random = n => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return Math.floor(seed / 2 ** 32 * n) }
+  const digits = n => Array.from({length: n}, () => random(10)).join('')
+  const amount = () => { const places = [0, 0, 2, 6, 18][random(5)]; return String(random(10 ** (1 + random(7)))) + (places ? '.' + digits(places) : '') }
+  const due = () => new Date(Date.now() + (random(90) - 25) * 86_400_000).toISOString().slice(0, 10)
+  const wrong = [a => { delete a[Object.keys(a)[random(5)]] }, a => { a.balance = '1,000' }, a => { a.payment = random(1000) }, a => { a.reserve = '-' + amount() }, a => { a.unit = '$' },
+    a => { a.commitments = {} }, a => { a.commitments = Array(101).fill({amount: '1'}) }, a => { a.commitments = [{amount: amount(), due: '2026-13-01'}] }, a => { a.commitments = [{due: due()}] }, a => { a.name = 'x' }]
+  const cases = Array.from({length: 1200}, (_, i) => {
+    const args = {unit: ['USD', 'EUR', 'USDC'][random(3)], balance: amount(), reserve: amount(), payment: amount(),
+      commitments: Array.from({length: random(20) ? random(8) : 100}, () => ({amount: '1' + amount(), ...(random(6) ? {due: due()} : {})}))}
+    if (i % 5 === 0) wrong[random(wrong.length)](args)
+    return JSON.parse(JSON.stringify(args))
+  })
+  const {answers, code, err} = await session([HELLO, ...cases.map((args, i) => call(i, args))], {paced: true})
+  assert.deepEqual([code, err, answers.size], [0, '', cases.length + 1])
+  let good = 0
+  for (const [i, args] of cases.entries()) {
+    const local = answers.get(i).result
+    const now = local.isError ? Date.now() : Date.parse(local.structuredContent.as_of)
+    assert.deepEqual(local, JSON.parse(JSON.stringify(checkPayment(args, now))), `case ${i}`)
+    if (local.isError) continue
+    good++
+    const units = text => parseHumanAmount(text, 18, 'amount'), human = value => formatUnits(value, 18)
+    const r = assess(units(args.balance), units(args.reserve), args.commitments.map(c => units(c.amount)), units(args.payment)), d = local.structuredContent
+    assert.deepEqual([d.fits, d.committed, d.available, d.after_payment, d.shortfall], [r.fits, human(r.committed), human(r.available), human(r.after), human(r.shortfall)], `case ${i}`)
+  }
+  assert.deepEqual([good, cases.length - good], [960, 240])
+})
+
+test('NPS3. only protocol messages on standard output; diagnostics are fixed texts; broken and huge input does no harm', {skip}, async () => {
+  const FIGURE = '7703177', args = {...ARGS, balance: FIGURE}
+  const NOTE = 'tenorlock-mcp: A message was unreadable or too large and got no answer.\n'
+  const quiet = await session([HELLO, call(1, args)])
+  assert.deepEqual([quiet.code, quiet.signal, quiet.err], [0, null, ''])
+  // The SDK skips a line that is no JSON without a word, and reports JSON that is no message.
+  const broken = [FIGURE, '[]', '{}', `{"jsonrpc":"2.0","id":5,"method":${FIGURE}}`]
+  const r = await session([HELLO, `{"balance":${FIGURE}`, ...broken, call(1, args)], {expect: 2})
+  assert.deepEqual([r.code, r.err, r.answers.get(1).result.structuredContent.balance], [0, NOTE.repeat(broken.length), FIGURE])
+  // Refusals and protocol errors: no figure in them, and nothing in the diagnostics.
+  const refused = await session([HELLO, call(1, {...args, balance: FIGURE + ' USD'}), call(2, {...args, balance: FIGURE.repeat(150_000)}), call(3, {...args, commitments: Array(200_000).fill({amount: FIGURE})}),
+    message(4, 'tools/call', {name: 'other', arguments: args}), message(5, 'other/method', args), call(6, ARGS)])
+  assert.deepEqual([1, 2, 3].map(id => refused.answers.get(id).result.structuredContent.problems[0].code), ['invalid_amount', 'invalid_amount', 'too_many'])
+  assert.deepEqual([4, 5].map(id => refused.answers.get(id).error.code), [-32602, -32601])
+  assert.equal(refused.answers.get(6).result.structuredContent.shortfall, '700')
+  assert.deepEqual([refused.code, refused.err, refused.out.includes(FIGURE)], [0, '', false])
+  // A line above 10 MB: the program says so and ends in order.
+  const huge = await session([HELLO, FIGURE.repeat(1_600_000)], {expect: 9})
+  assert.deepEqual([huge.code, huge.signal, huge.err, huge.answers.size], [0, null, NOTE, 1])
+})
+
+test('NPS4. it ends by itself when the app closes the connection, also in the middle of a message', {skip}, async () => {
+  for (const messages of [[], [HELLO], [HELLO, '{"jsonrpc":"2.0","id":2,"meth']]) {
+    const start = Date.now(), r = await session(messages, {expect: Math.min(messages.length, 1)})
+    assert.deepEqual([r.code, r.signal, r.err.includes('jsonrpc')], [0, null, false])
+    assert.ok(Date.now() - start < 10_000)
+  }
+})
+
+// Writes a word to standard error for every attempt to reach a network or to start a program.
+const RECORDER = `import net from 'node:net'; import dns from 'node:dns'; import dgram from 'node:dgram'; import cp from 'node:child_process'; import {syncBuiltinESMExports} from 'node:module'
+const watch = (o, k) => { const f = o[k]; o[k] = function (...a) { process.stderr.write('ATTEMPT ' + k + '\\n'); return f.apply(this, a) } }
+watch(net.Socket.prototype, 'connect'); watch(net.Server.prototype, 'listen'); watch(dns, 'lookup'); watch(dgram, 'createSocket'); watch(cp, 'spawn'); watch(globalThis, 'fetch'); syncBuiltinESMExports()\n`
+const recorder = extra => ['--import', 'data:text/javascript,' + encodeURIComponent(RECORDER + extra)]
+
+test('NPS5. no attempt to reach a network, by a recorder that notices one', {skip}, async () => {
+  const messages = [HELLO, message(1, 'tools/list', {}), call(2, ARGS), call(3, {}), message(4, 'other/method', {})]
+  const r = await session(messages, {node: recorder(''), wait: 300})
+  assert.deepEqual([r.code, r.err, r.answers.size], [0, '', messages.length])
+  const planted = await session(messages, {node: recorder(`setTimeout(() => { net.connect(9, '127.0.0.1').on('error', () => {}); fetch('http://127.0.0.1:9').catch(() => {}) }, 1)`), wait: 300})
+  for (const word of ['connect', 'fetch']) assert.match(planted.err, new RegExp('ATTEMPT ' + word))
+})

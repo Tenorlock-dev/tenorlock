@@ -1,0 +1,16 @@
+{
+  "name": "@tenorlock-dev/mcp",
+  "version": "0.1.0",
+  "description": "A local MCP server for AI agents to check payment affordability against existing commitments and reserves.",
+  "keywords": ["mcp", "mcp-server", "model-context-protocol", "payments", "budget", "commitments"],
+  "homepage": "https://tenorlock.com",
+  "repository": {"type": "git", "url": "git+https://github.com/Tenorlock-dev/tenorlock.git", "directory": "packages/mcp"},
+  "bugs": {"url": "https://github.com/Tenorlock-dev/tenorlock/issues"},
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {"tenorlock-mcp": "dist/tenorlock-mcp.mjs"},
+  "files": ["dist/tenorlock-mcp.mjs", "CHANGELOG.md", "THIRD-PARTY-NOTICES.txt"],
+  "scripts": {"prepublishOnly": "echo Publish the packed file, not this folder. && exit 1"},
+  "engines": {"node": ">=22.20.0"},
+  "publishConfig": {"access": "public"}
+}
