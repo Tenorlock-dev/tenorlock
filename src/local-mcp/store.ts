@@ -1,0 +1,317 @@
+// The workspace file on this computer: where it lies, opening, one transaction for one call, and changing its format.
+// The only file that touches SQLite. SQLite is loaded with the first call that needs the workspace, never before.
+import { randomBytes } from 'node:crypto'
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { homedir, platform, uptime } from 'node:os'
+import { basename, dirname, isAbsolute, join } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import { holdsNow, type Book, type Uptime } from '../claims.ts'
+import { APPLICATION_ID, FORMAT, FORMAT_1 } from './format.ts'
+
+export type Row = Record<string, any>
+export type StoreCode = 'busy' | 'foreign_file' | 'newer_format' | 'damaged' | 'cannot_open' | 'cannot_save' | 'invalid_folder' | 'old_node'
+export class StoreError extends Error {
+  code: StoreCode
+  say: string                                      // names a more exact text than the code does
+  constructor(code: StoreCode, cause?: unknown, say: string = code) { super(code, {cause}); this.code = code; this.say = say }
+}
+
+export const FILE = 'workspace.db', VARIABLE = 'TENORLOCK_DATA_DIR'
+export const NO_HASH = '0'.repeat(64)
+const KEPT_BACKUPS = 2, WAIT_MS = 5000
+
+// The usual place for the data of a program on each system. The variable names another folder.
+export function workspaceFile(env: Record<string, string | undefined>, system = platform(), home = homedir()): string {
+  const own = env[VARIABLE]
+  if (own) { if (!isAbsolute(own)) throw new StoreError('invalid_folder'); return join(own, FILE) }
+  if (system === 'darwin') return join(home, 'Library/Application Support/tenorlock', FILE)
+  if (system === 'win32') return join(env.LOCALAPPDATA || join(home, 'AppData/Local'), 'tenorlock', FILE)
+  return join(env.XDG_DATA_HOME && isAbsolute(env.XDG_DATA_HOME) ? env.XDG_DATA_HOME : join(home, '.local/share'), 'tenorlock', FILE)
+}
+
+export type Clock = {now(): number, up(): Uptime}
+let boot: string | null | undefined
+// Linux names the running system. Elsewhere there is no such name, and a smaller uptime is the only sign of a restart.
+function bootId(): string | null {
+  if (boot === undefined) try { boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || null } catch { boot = null }
+  return boot
+}
+export const systemClock: Clock = {now: Date.now, up: () => ({boot_id: bootId(), up_ms: Math.floor(uptime() * 1000)})}
+export const utc = (ms: number) => new Date(ms).toISOString().slice(0, 19) + 'Z'
+export const newId = (prefix: string) => `${prefix}_${randomBytes(16).toString('hex')}`
+
+const errcode = (e: unknown) => { const n = (e as {errcode?: unknown} | null)?.errcode; return typeof n === 'number' ? n & 0xff : null }
+const isBusy = (e: unknown) => errcode(e) === 5 || errcode(e) === 6
+// What SQLite or the file system said, as one of a few names. Anything else is a fault in this program and passes through.
+function named(e: unknown, saving: boolean): unknown {
+  if (isBusy(e)) return new StoreError('busy', e)
+  const n = errcode(e), io = (e as {code?: unknown} | null)?.code
+  if (n === 11) return new StoreError('damaged', e)
+  if (n === 26) return new StoreError('foreign_file', e)
+  if (n === 8 || n === 10 || n === 13 || n === 14) return new StoreError(saving ? 'cannot_save' : 'cannot_open', e)
+  if (typeof io === 'string' && /^E(ACCES|PERM|ROFS|NOSPC|DQUOT|IO|NOTDIR|ISDIR|NOENT|EXIST|LOOP|NAMETOOLONG|MFILE|NFILE|FBIG)$/.test(io)) return new StoreError(saving ? 'cannot_save' : 'cannot_open', e)
+  return e
+}
+// Only a file that is truly missing means that nothing is saved. A folder that cannot be entered, a link that leads nowhere
+// or something else in the place of the file is an error: the figures may be there and only out of reach.
+function isThere(file: string): boolean {
+  const missing = (e: unknown) => (e as {code?: string}).code === 'ENOENT'
+  try { if (statSync(file).isFile()) return true; throw new StoreError('cannot_open') } catch (e) { if (!missing(e)) throw e }
+  for (let at = file; ; at = dirname(at)) {
+    try { lstatSync(at) } catch (e) { if (missing(e) && dirname(at) !== at) continue; throw e }
+    statSync(at)                                   // the nearest thing that exists: fails for a link that leads nowhere
+    return at === file
+  }
+}
+// Gives a finished file its real name, unless that name is taken. So nobody ever finds half a file under it.
+export function giveName(temporary: string, name: string, link = linkSync): boolean {
+  const taken = (e: unknown) => { if ((e as {code?: string}).code === 'EEXIST') return true; throw e }
+  try { link(temporary, name) } catch {
+    // The name is taken, or this drive cannot give a file a second name. Then the name is taken first and the file is moved over it.
+    try { writeFileSync(name, '', {flag: 'wx', mode: 0o600}) } catch (x) { return !taken(x) }
+    try { renameSync(temporary, name) } catch (x) { rmSync(name, {force: true}); throw x }
+    return true
+  }
+  rmSync(temporary, {force: true})
+  return true
+}
+const sleep = (ms: number) => new Promise(done => setTimeout(done, ms))
+const value = (db: DatabaseSync, sql: string) => Object.values(db.prepare(sql).get() as Row)[0]
+const configure = (db: DatabaseSync) => db.exec('PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON; PRAGMA secure_delete = ON; PRAGMA trusted_schema = OFF')
+
+// One transaction. The time was read after the lock was held, so nobody decides with a time from before somebody else's change.
+export type Tx = {
+  now: string, ms: number, up: Uptime, run_id: string, created: boolean,
+  all(sql: string, ...values: any[]): Row[], get(sql: string, ...values: any[]): Row | undefined, run(sql: string, ...values: any[]): number,
+  revision: {changed: boolean, set: number | null},                 // set: the number an opened records file brings with it
+  insert(table: Table, row: Row, kind?: string): Row, change(table: Table, id: string, patch: Row, kind: string): Row, book(): Book
+}
+type Table = 'accounts' | 'balances' | 'reserves' | 'budgets' | 'commitments' | 'holds' | 'payments'
+const ENTITY: Record<Table, string> = {accounts: 'account', balances: 'balance', reserves: 'reserve', budgets: 'budget', commitments: 'commitment', holds: 'hold', payments: 'payment'}
+
+// A label is a text of the user. Only the fact that there is one, or that it changed, goes into the history.
+const forHistory = ({label, ...row}: Row) => ({...row, ...(label === undefined ? {} : {label: label === null ? null : 'set'})})
+
+function transaction(db: DatabaseSync, clock: Clock, run_id: string, created: boolean): Tx {
+  const ms = clock.now(), now = utc(ms), up = clock.up()
+  const all = (sql: string, ...values: any[]) => db.prepare(sql).all(...values) as Row[]
+  const get = (sql: string, ...values: any[]) => db.prepare(sql).get(...values) as Row | undefined
+  const run = (sql: string, ...values: any[]) => { const r = db.prepare(sql).run(...values); return Number(r.changes) }
+  const revision: Tx['revision'] = {changed: false, set: null}
+  const log = (table: Table, id: string, row_revision: number, kind: string, row: Row) => {
+    revision.changed = true
+    run('INSERT INTO changes (entity, entity_id, revision, kind, state, agent, run_id, at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)', ENTITY[table], id, row_revision, kind, JSON.stringify(forHistory(row)), run_id, now)
+  }
+  const tx: Tx = {
+    now, ms, up, run_id, created, all, get, run, revision,
+    insert(table, row, kind = 'create') {
+      const names = Object.keys(row)
+      const {lastInsertRowid} = db.prepare(`INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).run(...names.map(n => row[n]))
+      const saved = row.id === undefined ? {seq: Number(lastInsertRowid), ...row} : row
+      log(table, String((saved as Row).id ?? (saved as Row).seq), row.revision ?? 1, kind, saved)
+      return saved
+    },
+    // Guarded by the revision read in this same transaction, and always with one line of history.
+    change(table, id, patch, kind) {
+      const before = get(`SELECT * FROM ${table} WHERE id = ?`, id)!, names = Object.keys(patch), revision = before.revision + 1
+      if (run(`UPDATE ${table} SET ${names.map(n => n + ' = ?').join(', ')}, revision = ? WHERE id = ? AND revision = ?`, ...names.map(n => patch[n]), revision, id, before.revision) !== 1)
+        throw new Error('a row changed inside a transaction')
+      const after = get(`SELECT * FROM ${table} WHERE id = ?`, id)!
+      log(table, id, revision, kind, after)
+      return after
+    },
+    // The rows the rules need: the newest usable balance and any later failed one, the newest reserve, everything else.
+    // Holds are shown as they are at this moment, also while only reading.
+    book() {
+      const seen = get('SELECT boot_id, up_ms FROM meta') as Uptime
+      return {
+        accounts: all('SELECT id, unit FROM accounts'),
+        balances: all(`SELECT * FROM balances WHERE seq IN (SELECT max(seq) FROM balances GROUP BY account_id UNION SELECT max(seq) FROM balances WHERE status = 'ok' GROUP BY account_id)`),
+        reserves: all('SELECT * FROM reserves WHERE seq IN (SELECT max(seq) FROM reserves GROUP BY account_id)'),
+        budgets: all('SELECT * FROM budgets'), commitments: all('SELECT * FROM commitments ORDER BY rowid'), payments: all('SELECT * FROM payments ORDER BY rowid'),
+        holds: holdsNow(all('SELECT * FROM holds ORDER BY rowid') as Book['holds'][number][], seen, up).holds
+      } as unknown as Book
+    }
+  }
+  return tx
+}
+
+// What has expired is stored before anything else is decided, in every account, and with it the uptime of this moment.
+function beginWrite(tx: Tx): void {
+  const seen = tx.get('SELECT boot_id, up_ms FROM meta') as Uptime
+  for (const h of holdsNow(tx.all(`SELECT * FROM holds WHERE state = 'active'`) as Book['holds'][number][], seen, tx.up).changed)
+    tx.change('holds', h.id, {state: h.state, left_ms: h.left_ms, boot_id: h.boot_id, up_ms: h.up_ms}, h.state === 'expired' ? 'expire' : 'amend')
+  tx.run('UPDATE meta SET boot_id = ?, up_ms = ?', tx.up.boot_id, tx.up.up_ms)
+}
+
+// ---- Changing the format of a file that is in use.
+// `apply` may rebuild tables. Every trigger is taken off before and put back after it, together with the indexes that a
+// rebuilt table lost, and the result is compared with the list from before: a rebuild loses them without a word.
+export type Step = {to: number, min_reader: number, min_writer: number, apply(db: DatabaseSync): void}
+const STEPS: readonly Step[] = []                    // there is one format so far
+export function rebuildTable(db: DatabaseSync, table: string, change: (sql: string) => string, columns = '*'): void {
+  const sql = (db.prepare(`SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?`).get(table) as Row).sql as string
+  db.exec(change(sql.replace(`CREATE TABLE ${table}`, `CREATE TABLE ${table}_new`)))
+  db.exec(`INSERT INTO ${table}_new SELECT ${columns} FROM ${table}; DROP TABLE ${table}; ALTER TABLE ${table}_new RENAME TO ${table}`)
+}
+function upgrade(db: DatabaseSync, file: string, steps: readonly Step[]): void {
+  const version = Number(value(db, 'PRAGMA user_version')), todo = steps.filter(s => s.to > version)
+  if (!todo.length) return
+  const copy = backup(db, file, version)
+  const objects = () => db.prepare(`SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND type IN ('index', 'trigger') ORDER BY name`).all() as Row[]
+  db.exec('PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON')      // has no effect inside a transaction, so before it
+  try {
+    db.exec('BEGIN IMMEDIATE')
+    if (Number(value(db, 'PRAGMA user_version')) !== version) { db.exec('ROLLBACK'); rmSync(copy, {force: true}); return }   // another process was first
+    for (const step of todo) {
+      const before = objects()
+      for (const o of before) if (o.type === 'trigger') db.exec(`DROP TRIGGER ${o.name}`)
+      step.apply(db)
+      const left = new Set(objects().map(o => o.name))
+      for (const o of before) if (!left.has(o.name)) db.exec(o.sql)
+      const after = new Map(objects().map(o => [o.name, o.sql]))
+      if (before.some(o => after.get(o.name) !== o.sql)) throw new Error('an index or trigger was lost')
+      db.prepare('UPDATE meta SET min_reader = ?, min_writer = ?').run(step.min_reader, step.min_writer)
+      db.exec(`PRAGMA user_version = ${step.to}`)
+    }
+    if (db.prepare('PRAGMA foreign_key_check').all().length) throw new Error('a link between two rows was lost')
+    db.exec('COMMIT')
+    // Only now, and only older ones: another process may have made a copy at the same moment, and takes it away itself.
+    const all = backups(file)
+    for (const old of all.slice(0, Math.max(0, all.indexOf(copy) + 1 - KEPT_BACKUPS))) rmSync(old, {force: true})
+  } catch (e) { if (db.isTransaction) db.exec('ROLLBACK'); rmSync(copy, {force: true}); throw e } finally { db.exec('PRAGMA legacy_alter_table = OFF; PRAGMA foreign_keys = ON') }
+}
+const time = (name: string) => name.replace(/^.*\.format-\d+\./, '')
+export const backups = (file: string): string[] => existsSync(dirname(file))
+  ? readdirSync(dirname(file)).filter(n => n.startsWith(basename(file) + '.format-') && n.endsWith('.bak')).sort((a, b) => time(a) < time(b) ? -1 : 1).map(n => join(dirname(file), n)) : []
+function backup(db: DatabaseSync, file: string, version: number): string {
+  const copy = `${file}.format-${version}.${new Date().toISOString().replace(/[:.]/g, '-')}.${randomBytes(3).toString('hex')}.bak`
+  writeFileSync(copy, '', {flag: 'wx', mode: 0o600})        // SQLite would create it readable for others
+  try { db.prepare('VACUUM INTO ?').run(copy) } catch (e) { rmSync(copy, {force: true}); throw e }     // busy: no empty copy stays behind
+  return copy
+}
+
+export type Options = {file: string, clock?: Clock, run_id?: string, steps?: readonly Step[], format?: number, wait_ms?: number}
+export type Store = ReturnType<typeof openStore>
+// One of these per process. The file is opened with the first call that needs it and then stays open: opening and closing
+// it a second time would drop the locks this process holds on it.
+export function openStore({file, clock = systemClock, run_id = newId('run'), steps = STEPS, format = FORMAT, wait_ms = WAIT_MS}: Options) {
+  let db: DatabaseSync | null = null, place = '', Database: typeof DatabaseSync | null = null, line: Promise<unknown> = Promise.resolve()
+
+  // Which file the path leads to at this moment. A deleted file could still be read and would answer with figures that are gone.
+  const placeNow = () => { try { const s = statSync(file, {bigint: true}); return `${s.dev} ${s.ino}` } catch { return '' } }
+
+  const found = (create: boolean) => { try { return isThere(file) } catch (e) { throw named(e, create) } }
+  // A new file is finished under another name first. If the program is stopped meanwhile, nothing stands in the way of the next one.
+  function make(Database: typeof DatabaseSync) {
+    mkdirSync(dirname(file), {recursive: true, mode: 0o700})
+    const temporary = `${file}.new-${randomBytes(6).toString('hex')}`, up = clock.up()
+    try {
+      writeFileSync(temporary, '', {flag: 'wx', mode: 0o600})              // SQLite would create it readable for others
+      const fresh = new Database(temporary)
+      try {
+        configure(fresh)
+        fresh.exec('BEGIN IMMEDIATE')
+        fresh.exec(FORMAT_1)
+        fresh.prepare('INSERT INTO meta (id, workspace_id, scale, min_reader, min_writer, boot_id, up_ms, created_at) VALUES (1, ?, 18, 1, 1, ?, ?, ?)').run(newId('wsp'), up.boot_id, up.up_ms, utc(clock.now()))
+        fresh.exec(`PRAGMA application_id = ${APPLICATION_ID}; PRAGMA user_version = 1; COMMIT`)
+      } finally { fresh.close() }
+      giveName(temporary, file)                                            // false: another program was first, and its file is used
+    } finally { rmSync(temporary, {force: true}); rmSync(temporary + '-journal', {force: true}) }
+  }
+
+  async function open(create: boolean): Promise<DatabaseSync | null> {
+    if (db && place === placeNow()) return db
+    db?.close(); db = null
+    // A journal without its file is left from a program that was stopped while it saved, and a file that was then taken away.
+    // SQLite would play it into a new file of that name. Looked for first: a running program makes the file before the journal.
+    const journal = existsSync(file + '-journal'), there = found(create)
+    if (!there && journal) throw new StoreError('cannot_open', undefined, 'journal_left')
+    if (!there && !create) return null
+    // Before anything is made on the disk. Missing in old versions of Node, and called DatabaseSync before it was Database.
+    if (!Database) try { const sqlite = await import('node:sqlite') as any; Database = (sqlite.Database ?? sqlite.DatabaseSync) as typeof DatabaseSync } catch (e) { throw new StoreError('old_node', e) }
+    if (!there) make(Database)
+    if (statSync(file).size === 0) throw new StoreError('damaged')         // SQLite would take it for a new one
+    const opened = new Database(file, {timeout: 10})
+    try {
+      configure(opened)
+      if (Number(value(opened, 'PRAGMA application_id')) !== APPLICATION_ID) throw new StoreError('foreign_file')
+      if (value(opened, 'PRAGMA integrity_check(1)') !== 'ok' || opened.prepare('PRAGMA foreign_key_check').get()) throw new StoreError('damaged')
+      if (Number(value(opened, 'PRAGMA user_version')) < format) upgrade(opened, file, steps)
+      place = placeNow()
+      return db = opened
+    } catch (e) { opened.close(); throw e }
+  }
+
+  // Asked in every transaction, because a newer program may change the file while this one is running.
+  function admitted(on: DatabaseSync, writing: boolean) {
+    if (Number(value(on, 'PRAGMA application_id')) !== APPLICATION_ID) throw new StoreError('damaged')       // emptied or overwritten since it was opened
+    if (Number(value(on, 'PRAGMA user_version')) <= format) return
+    if (Number(value(on, `SELECT ${writing ? 'min_writer' : 'min_reader'} FROM meta`)) > format) throw new StoreError('newer_format')
+  }
+
+  // Calls of this process run one after the other. Waiting for another process never blocks the program: it sleeps between tries.
+  function call<T>(writing: boolean, create: boolean, work: (tx: Tx) => T): Promise<T | null> {
+    const next = line.then(async () => {
+      const until = performance.now() + wait_ms
+      const again = async (e: unknown) => { if (!isBusy(e) || performance.now() > until) throw e; await sleep(5 + Math.random() * 40) }
+      let failed: unknown
+      for (;;) {
+        let created = false
+        try {
+          created = !db && !found(create)
+          const on = await open(create)
+          if (!on) return null
+          on.exec(writing ? 'BEGIN IMMEDIATE' : 'BEGIN')
+          admitted(on, writing)                    // in a reading transaction this takes the lock
+          const tx = transaction(on, clock, run_id, created)
+          let result: T | undefined, refusal: unknown = null
+          if (!writing) result = work(tx)
+          else {
+            beginWrite(tx)
+            on.exec('SAVEPOINT work')
+            // A refusal undoes the work, but not the expiries above: what has expired stays expired.
+            tx.revision.changed = false              // a hold that ran out is no change of the records
+            try {
+              result = work(tx)
+              if (tx.revision.set !== null) tx.run('UPDATE meta SET revision = ?', tx.revision.set)
+              else if (tx.revision.changed) tx.run('UPDATE meta SET revision = revision + 1')
+            } catch (e) { if (!on.isTransaction) throw e; on.exec('ROLLBACK TO work'); refusal = e }
+          }
+          on.exec('COMMIT')                        // busy while others still read: then all of it is done again
+          if (refusal) { failed = refusal; break }
+          return result as T
+        } catch (e) {
+          if (db?.isTransaction) db.exec('ROLLBACK')
+          if (errcode(e) === 8 || errcode(e) === 10) { db?.close(); db = null }              // the file was moved or deleted: open what is there now
+          try { await again(e) } catch (final) { failed = final; break }
+        }
+      }
+      throw named(failed, writing)
+    })
+    line = next.catch(() => {})
+    return next
+  }
+  return {
+    file, run_id,
+    read: <T>(work: (tx: Tx) => T) => call(false, false, work),
+    write: async <T>(work: (tx: Tx) => T) => (await call(true, true, work)) as T,
+    // Writes only into a workspace that exists. Null: there is none.
+    writeIfThere: <T>(work: (tx: Tx) => T) => call(true, false, work),
+    // Takes a label out of the backups as well. A backup that cannot be cleaned is deleted, because the user asked for the text to go.
+    // Answers with the places where it may still be, and never fails: what was asked for is already saved.
+    async forget(id: string): Promise<string[]> {
+      const left: string[] = []
+      let copies: string[]
+      try { copies = backups(file) } catch { return [dirname(file)] }
+      for (const copy of copies) {
+        let old: DatabaseSync | null = null
+        try { old = new Database!(copy, {timeout: 1000}); configure(old); old.prepare('UPDATE commitments SET label = NULL WHERE id = ?').run(id)
+          old.prepare(`UPDATE requests SET body_sha256 = ? WHERE entity = 'commitment' AND entity_id = ?`).run(NO_HASH, id); old.close() }
+        catch { try { old?.close() } catch { /* already closed */ } try { rmSync(copy, {force: true}) } catch { left.push(copy) } }
+      }
+      return left
+    },
+    close() { db?.close(); db = null }
+  }
+}

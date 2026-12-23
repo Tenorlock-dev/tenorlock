@@ -11,7 +11,7 @@
     "test": "node --test test/*.test.mjs",
     "db:local": "wrangler d1 migrations apply tenorlock-lab --local",
     "dev:worker": "wrangler dev --local",
-    "check": "tsc --noEmit && tsc --noEmit -p lab/tsconfig.tools.json && vue-tsc --noEmit -p app",
+    "check": "tsc --noEmit && tsc --noEmit -p lab/tsconfig.tools.json && vue-tsc --noEmit -p app && tsc --noEmit -p src/local-mcp && tsc --noEmit -p packages/mcp",
     "build": "ASTRO_TELEMETRY_DISABLED=1 astro build",
     "dev:site": "ASTRO_TELEMETRY_DISABLED=1 astro dev",
     "preview": "wrangler dev --local",

@@ -1,0 +1,125 @@
+{
+  "format": "tenorlock-records",
+  "version": 1,
+  "scale": 18,
+  "workspace_id": "wsp_00000000000000000000000000000001",
+  "revision": 7,
+  "saved_at": "2027-03-10T11:00:00Z",
+  "accounts": [
+    {
+      "id": "acc_00000000000000000000000000000001",
+      "unit": "USD",
+      "label": "Main",
+      "is_default": true,
+      "status": "open",
+      "revision": 1,
+      "created_at": "2027-03-01T09:00:00Z",
+      "balance": {
+        "amount": "1000000000000000000000",
+        "as_of": "2027-03-08T08:00:00Z",
+        "recorded_at": "2027-03-08T08:05:00Z"
+      },
+      "reserve": {
+        "amount": "150000000000000000000",
+        "recorded_at": "2027-03-01T09:00:00Z"
+      }
+    },
+    {
+      "id": "acc_00000000000000000000000000000002",
+      "unit": "EUR",
+      "label": null,
+      "is_default": true,
+      "status": "open",
+      "revision": 1,
+      "created_at": "2027-03-01T09:00:00Z",
+      "balance": {
+        "amount": "80000000000000000000",
+        "as_of": "2027-03-08T08:00:00Z",
+        "recorded_at": "2027-03-08T08:05:00Z"
+      },
+      "reserve": null
+    },
+    {
+      "id": "acc_00000000000000000000000000000003",
+      "unit": "USD",
+      "label": null,
+      "is_default": false,
+      "status": "open",
+      "revision": 1,
+      "created_at": "2027-03-01T09:00:00Z",
+      "balance": {
+        "amount": "20000000000000000000",
+        "as_of": "2027-03-08T08:00:00Z",
+        "recorded_at": "2027-03-08T08:05:00Z"
+      },
+      "reserve": {
+        "amount": "0",
+        "recorded_at": "2027-03-01T09:00:00Z"
+      }
+    },
+    {
+      "id": "acc_00000000000000000000000000000004",
+      "unit": "CHF",
+      "label": null,
+      "is_default": true,
+      "status": "closed",
+      "revision": 2,
+      "created_at": "2027-03-01T09:00:00Z",
+      "balance": null,
+      "reserve": {
+        "amount": "5000000000000000000",
+        "recorded_at": "2027-03-01T09:00:00Z"
+      }
+    }
+  ],
+  "commitments": [
+    {
+      "id": "obl_00000000000000000000000000000001",
+      "account_id": "acc_00000000000000000000000000000001",
+      "category": "promise",
+      "status": "open",
+      "outstanding": "700000000000000000000",
+      "due_at": "2027-03-31T23:59:59Z",
+      "label": "Rent",
+      "revision": 1,
+      "created_at": "2027-03-01T09:00:00Z"
+    },
+    {
+      "id": "obl_00000000000000000000000000000002",
+      "account_id": "acc_00000000000000000000000000000002",
+      "category": "promise",
+      "status": "open",
+      "outstanding": "30000000000000000000",
+      "due_at": "2027-03-31T23:59:59Z",
+      "label": "Rent",
+      "revision": 1,
+      "created_at": "2027-03-01T09:00:00Z"
+    },
+    {
+      "id": "obl_00000000000000000000000000000003",
+      "account_id": "acc_00000000000000000000000000000003",
+      "category": "promise",
+      "status": "open",
+      "outstanding": "25000000000000000000",
+      "due_at": "2027-03-31T23:59:59Z",
+      "label": "Rent",
+      "revision": 1,
+      "created_at": "2027-03-01T09:00:00Z"
+    }
+  ],
+  "payments": [
+    {
+      "id": "pay_00000000000000000000000000000001",
+      "account_id": "acc_00000000000000000000000000000003",
+      "amount": "5000000000000000000",
+      "paid_at": "2027-03-09T10:00:00Z",
+      "commitment_id": null,
+      "covered": null,
+      "in_balance": "no",
+      "conflict": null,
+      "status": "recorded",
+      "revision": 1,
+      "created_at": "2027-03-09T10:01:00Z"
+    }
+  ]
+}

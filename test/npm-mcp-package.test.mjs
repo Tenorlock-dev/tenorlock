@@ -43,27 +43,27 @@ async function pack() {
   return packed = {work, tarball, built, files, open: join(work, 'open/package')}
 }
 
-test('NPK1. the build gives the same bytes twice, from the one engine and the one tool, and loads no package', {skip}, async () => {
+test('NPK1. the build gives the same bytes twice, from the one engine and the shared rules, and loads no package', {skip}, async () => {
   const {buildPackage, FILE} = await load()
   const [a, b] = [folder('a'), folder('b')]
   const {own} = await buildPackage(a)
   await buildPackage(b)
   const code = readFileSync(join(a, FILE), 'utf8')
   assert.ok(code === readFileSync(join(b, FILE), 'utf8'))
-  assert.deepEqual(own, ['packages/mcp/main.ts', 'src/core.ts', 'src/public-mcp/check-payment.ts', 'src/public-mcp/server.ts'])
+  assert.deepEqual(own, ['packages/mcp/main.ts', 'packages/mcp/package.json', 'src/claims.ts', 'src/core.ts', 'src/local-mcp/format.ts', 'src/local-mcp/server.ts', 'src/local-mcp/store.ts',
+    'src/local-mcp/tools.ts', 'src/local-mcp/workspace.ts', 'src/public-mcp/check-payment.ts', 'src/public-mcp/server.ts', 'src/records.ts'])
   assert.match(code, /^#!\/usr\/bin\/env node\n/)
-  assert.deepEqual([...code.matchAll(/^import .* from ["']([^"']+)["']/gm)].map(m => m[1]), ['node:process'])
+  assert.deepEqual([...code.matchAll(/^import .* from ["']([^"']+)["']/gm)].map(m => m[1]), ['node:process', 'node:crypto', 'node:fs', 'node:os', 'node:path'])
+  // The part for saved figures is loaded with the first call that needs it. Nothing else is loaded while running.
+  assert.deepEqual([...code.matchAll(/await import\(([^)]*)\)/g)].map(m => m[1]), ['"node:sqlite"'])
   assert.ok(statSync(join(a, FILE)).mode & 0o111)
   // The start file holds no calculation: it only connects the shared server.
   assert.doesNotMatch(text('packages/mcp/main.ts'), /BigInt|assess|balance|reserve/)
 })
 
-test('NPK2. a version that differs from the server\'s, and software missing from the notices, stop the build', {skip}, async () => {
-  const {versionProblem, builtIn, noticed} = await load()
-  const server = text('src/public-mcp/server.ts')
-  assert.equal(versionProblem(text('packages/mcp/package.json'), server), null)
-  assert.match(versionProblem('{"version": "0.1.1"}', server), /0\.1\.1.*0\.1\.0/)
-  assert.ok(versionProblem('{"version": "0.1.0"}', 'nothing here'))
+test('NPK2. software missing from the notices stops the build, and the version comes from package.json', {skip}, async () => {
+  const {builtIn, noticed} = await load()
+  assert.doesNotMatch(text('packages/mcp/main.ts'), /\d+\.\d+\.\d+/)      // the running program is asked for it in NPS1
   const notices = text('packages/mcp/THIRD-PARTY-NOTICES.txt')
   const {built} = await pack()
   assert.deepEqual(noticed(notices), built.parts)

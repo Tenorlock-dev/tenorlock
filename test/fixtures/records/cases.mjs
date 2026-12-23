@@ -1,0 +1,126 @@
+// Shared cases for the records file, version 1. Every program that opens or saves such a file runs all of them.
+//
+// valid:   files that can be read. "figures" are the results by account number, as people write them. available is null when
+//          something is not entered. available_if_included appears when nobody could say whether a payment is in the balance:
+//          then a program must show both, or say that the answer is unclear.
+//          A program that does not support one of the "features" must refuse the file and name exactly the ones it lacks.
+//          times_in_future: places of times ahead of NOW. The program opens the records and asks to check the computer's clock.
+//          balance_needed: accounts whose balance still counts an undone payment. The program asks for the balance again.
+// refused: changes to a valid file that every program refuses, with the reason. Each change replaces the first match.
+// All cases are read at the time NOW.
+import { readFileSync } from 'node:fs'
+
+export const NOW = '2027-03-10T12:00:00Z'
+export const accountId = n => 'acc_' + String(n).padStart(32, '0')
+const text = name => readFileSync(new URL(`./${name}.json`, import.meta.url), 'utf8')
+
+const one = (available, extra = {}) => ({1: {available, ...extra}})
+export const valid = [
+  {name: 'empty', figures: {}},
+  {name: 'nothing-entered', figures: one(null, {missing: ['balance', 'reserve']})},
+  {name: 'plain', figures: one('150')},
+  {name: 'plain-other-writing', figures: one('150'), sameAs: 'plain'},
+  {name: 'paid-not-in-balance', figures: one('150')},
+  {name: 'paid-in-balance', figures: one('150')},
+  {name: 'payment-undone', figures: one('150')},
+  {name: 'part-payment-undone', figures: one('700')},
+  {name: 'payment-on-cancelled', figures: one('700')},
+  {name: 'payment-above-balance', figures: one('-350')},
+  {name: 'payment-above-commitment', figures: one('79.5'), decimals: 1},
+  {name: 'payment-in-doubt', figures: one('150', {available_if_included: '850'}), features: ['payments_in_doubt']},
+  {name: 'payment-without-commitment', figures: one('109.75'), features: ['payments_without_commitment'], decimals: 2},
+  {name: 'settled-without-payment', figures: one('850'), features: ['settled_without_payment']},
+  {name: 'decimals-6', figures: one('0.700001'), decimals: 6},
+  {name: 'decimals-18', figures: one('0.876543210987654322'), decimals: 18},
+  {name: 'largest-amount', figures: one('-0.000000000000000001'), decimals: 18},
+  {name: 'dates', figures: one('985')},
+  {name: 'undated', figures: one('100'), features: ['undated_commitments']},
+  {name: 'several-accounts', features: ['payments_without_commitment', 'several_units', 'several_accounts_in_one_unit', 'closed_accounts'], figures: {
+    1: {available: '150'}, 2: {available: null, missing: ['reserve']}, 3: {available: '-10'}, 4: {available: null, missing: ['balance']}}},
+  {name: 'labels', figures: one('994')},
+  {name: 'clock-was-ahead', figures: one('150'), times_in_future: ['accounts[0].reserve.recorded_at', 'commitments[0].created_at']},
+  {name: 'undone-in-balance', figures: one('-550'), balance_needed: [accountId(1)]}
+].map(c => ({features: [], decimals: 0, times_in_future: [], balance_needed: [], ...c, text: text(c.name)}))
+
+const cut = (name, share) => { const t = text(name); return t.slice(0, Math.floor(t.length * share)) }
+const change = (name, from, to) => {
+  const t = text(name)
+  if (!t.includes(from)) throw new Error(`case is out of date: ${name} does not contain ${from}`)
+  return t.replace(from, () => to)
+}
+const ACC2 = accountId(2), BIG = '1' + '0'.repeat(36)
+export const refused = [
+  // not a whole file of this kind
+  {why: 'empty text', text: '', code: 'not_json'},
+  {why: 'cut in the middle', text: cut('several-accounts', 0.5), code: 'not_json'},
+  {why: 'only the last bracket is missing', text: text('plain').trimEnd().slice(0, -1), code: 'not_json'},
+  {why: 'two files in one', text: text('plain') + text('plain'), code: 'not_json'},
+  {why: 'another format', text: change('plain', '"tenorlock-records"', '"tenorlock.obligations/v1"'), code: 'not_records'},
+  {why: 'a list', text: '[]', code: 'not_records'},
+  {why: 'just null', text: 'null', code: 'not_records'},
+  {why: 'made by a newer version', text: change('plain', '"version": 1', '"version": 2,\n  "goals": []'), code: 'newer_version', field: 'version'},
+  {why: 'version as text', text: change('plain', '"version": 1', '"version": "1"'), code: 'invalid_version', field: 'version'},
+  {why: 'another scale', text: change('plain', '"scale": 18', '"scale": 6'), code: 'invalid_value', field: 'scale'},
+  // fields
+  {why: 'unknown field at the top', text: change('plain', '"scale": 18', '"scale": 18, "goals": []'), code: 'unknown_field', field: 'goals'},
+  {why: 'unknown field in a row', text: change('plain', '"category"', '"counterparty": "A", "category"'), code: 'unknown_field', field: 'commitments[0].counterparty'},
+  {why: 'a field named __proto__', text: change('plain', '"category"', '"__proto__": null, "category"'), code: 'unknown_field', field: 'commitments[0].__proto__'},
+  {why: 'missing list of payments', text: change('plain', ',\n  "payments": []', ''), code: 'missing_field', field: 'payments'},
+  {why: 'missing balance, which is not the same as null', text: change('nothing-entered', '"balance": null,', ''), code: 'missing_field', field: 'accounts[0].balance'},
+  {why: 'the same field twice', text: change('plain', '"outstanding": "700', '"outstanding": "1", "outstanding": "700'), code: 'duplicate_field', field: 'outstanding'},
+  {why: 'the same field twice, written differently', text: change('plain', '"outstanding": "700', '"outstandin\\u0067": "1", "outstanding": "700'), code: 'duplicate_field', field: 'outstanding'},
+  {why: 'a list in place of an entry', text: change('plain', '"payments": []', '"payments": [[]]'), code: 'invalid_object', field: 'payments[0]'},
+  {why: 'an entry in place of a list', text: change('plain', '"payments": []', '"payments": {}'), code: 'invalid_list', field: 'payments'},
+  // amounts
+  {why: 'an amount as a number', text: change('plain', '"outstanding": "700000000000000000000"', '"outstanding": 700'), code: 'invalid_amount', field: 'commitments[0].outstanding'},
+  {why: 'an amount with a dot', text: change('plain', '"700000000000000000000"', '"700.50"'), code: 'invalid_amount', field: 'commitments[0].outstanding'},
+  {why: '19 decimal places', text: change('decimals-18', '"123456789012345678"', '"0.1234567890123456789"'), code: 'invalid_amount', field: 'commitments[0].outstanding'},
+  {why: 'a zero in front', text: change('plain', '"700000000000000000000"', '"0700"'), code: 'invalid_amount', field: 'commitments[0].outstanding'},
+  {why: 'a negative balance', text: change('plain', '"amount": "1000', '"amount": "-1000'), code: 'invalid_amount', field: 'accounts[0].balance.amount'},
+  {why: '37 digits', text: change('plain', '"700000000000000000000"', `"${BIG}"`), code: 'amount_out_of_range', field: 'commitments[0].outstanding'},
+  {why: 'an open commitment over nothing', text: change('plain', '"700000000000000000000"', '"0"'), code: 'zero_amount', field: 'commitments[0].outstanding'},
+  {why: 'a payment of nothing', text: change('paid-not-in-balance', '"amount": "700000000000000000000"', '"amount": "0"'), code: 'zero_amount', field: 'payments[0].amount'},
+  // dates
+  {why: '29 February in a year without one', text: change('dates', '2028-02-29', '2027-02-29'), code: 'invalid_time', field: 'commitments[0].due_at'},
+  {why: 'a time zone other than UTC', text: change('dates', '2027-03-30T22:00:00Z', '2027-03-31T00:00:00+02:00'), code: 'invalid_time', field: 'commitments[2].due_at'},
+  {why: 'no time zone', text: change('plain', '2027-03-31T23:59:59Z', '2027-03-31T23:59:59'), code: 'invalid_time', field: 'commitments[0].due_at'},
+  {why: 'a date without a time', text: change('plain', '2027-03-31T23:59:59Z', '2027-03-31'), code: 'invalid_time', field: 'commitments[0].due_at'},
+  {why: 'parts of a second', text: change('plain', '2027-03-31T23:59:59Z', '2027-03-31T23:59:59.000Z'), code: 'invalid_time', field: 'commitments[0].due_at'},
+  {why: 'an empty date', text: change('plain', '2027-03-31T23:59:59Z', ''), code: 'invalid_time', field: 'commitments[0].due_at'},
+  {why: 'a balance newer than the moment it was entered', text: change('plain', '"as_of": "2027-03-08', '"as_of": "2027-03-09'), code: 'contradiction', field: 'accounts[0].balance.as_of'},
+  // IDs, links and states
+  {why: 'an ID of the wrong kind', text: change('plain', '"id": "obl_', '"id": "acc_'), code: 'invalid_id', field: 'commitments[0].id'},
+  {why: 'the same commitment twice', text: change('payment-above-commitment', 'obl_00000000000000000000000000000002', 'obl_00000000000000000000000000000001'), code: 'duplicate_id', field: 'commitments[1].id'},
+  {why: 'a commitment of an unknown account', text: change('plain', `"account_id": "${accountId(1)}"`, `"account_id": "${ACC2}"`), code: 'unknown_reference', field: 'commitments[0].account_id'},
+  {why: 'a payment for an unknown commitment', text: change('paid-not-in-balance', '"commitment_id": "obl_00000000000000000000000000000001"', '"commitment_id": "obl_00000000000000000000000000000009"'), code: 'unknown_reference', field: 'payments[0].commitment_id'},
+  {why: 'the same account twice', text: change('several-accounts', `"id": "${ACC2}"`, `"id": "${accountId(1)}"`), code: 'duplicate_id', field: 'accounts[1].id'},
+  {why: 'the same payment twice', text: change('part-payment-undone', 'pay_00000000000000000000000000000002', 'pay_00000000000000000000000000000001'), code: 'duplicate_id', field: 'payments[1].id'},
+  {why: 'revision zero', text: change('plain', '"revision": 7', '"revision": 0'), code: 'invalid_value', field: 'revision'},
+  {why: 'a revision with decimal places that would be lost', text: change('plain', '"revision": 7', '"revision": 7.0000000000000000001'), code: 'invalid_value', field: 'revision'},
+  {why: 'a revision written as 7.0', text: change('plain', '"revision": 7', '"revision": 7.0'), code: 'invalid_value', field: 'revision'},
+  {why: 'a revision after which no save would be possible', text: change('plain', '"revision": 7', '"revision": 1000000000001'), code: 'invalid_value', field: 'revision'},
+  {why: 'half a revision', text: change('plain', '"revision": 7', '"revision": 7.5'), code: 'invalid_value', field: 'revision'},
+  {why: 'an unknown status', text: change('plain', '"category": "promise",\n      "status": "open"', '"category": "promise",\n      "status": "paid"'), code: 'invalid_value', field: 'commitments[0].status'},
+  {why: 'a unit in small letters', text: change('plain', '"USD"', '"usd"'), code: 'invalid_unit', field: 'accounts[0].unit'},
+  {why: 'in the balance, but no balance', text: change('payment-in-doubt', /"balance": \{[^}]*\}/.exec(text('payment-in-doubt'))[0], '"balance": null').replace('"unknown"', '"yes"'), code: 'contradiction', field: 'payments[0].in_balance'},
+  {why: 'perhaps in the balance, but no balance', text: change('payment-in-doubt', /"balance": \{[^}]*\}/.exec(text('payment-in-doubt'))[0], '"balance": null'), code: 'contradiction', field: 'payments[0].in_balance'},
+  {why: 'more taken off than paid', text: change('paid-not-in-balance', '"covered": "700', '"covered": "701'), code: 'contradiction', field: 'payments[0].covered'},
+  {why: 'a commitment, but not how much was taken off', text: change('paid-not-in-balance', '"covered": "700000000000000000000"', '"covered": null'), code: 'contradiction', field: 'payments[0].covered'},
+  {why: 'taken off a closed commitment', text: change('payment-on-cancelled', '"covered": "0"', '"covered": "1"'), code: 'contradiction', field: 'payments[0].conflict'},
+  {why: 'two default accounts of one unit', text: change('several-accounts', '"is_default": false', '"is_default": true'), code: 'contradiction', field: 'accounts[2].is_default'},
+  // labels
+  {why: 'an empty label', text: change('plain', '"Rent"', '""'), code: 'invalid_label', field: 'commitments[0].label'},
+  {why: 'a label of 61 characters', text: change('labels', 'x'.repeat(60), 'x'.repeat(61)), code: 'invalid_label', field: 'commitments[4].label'},
+  {why: 'a label that changes the writing direction', text: change('plain', '"Rent"', '"Rent \\u202e 001"'), code: 'invalid_label', field: 'commitments[0].label'},
+  {why: 'a wallet address in a label', text: change('plain', '"Rent"', `"to 0x${'ab'.repeat(20)}"`), code: 'invalid_label', field: 'commitments[0].label'},
+  {why: 'a label damaged by a wrong text encoding', text: change('plain', '"Rent"', '"Miete f\ufffdr M\ufffdrz"'), code: 'invalid_label', field: 'commitments[0].label'},
+  {why: 'a label that looks empty', text: change('plain', '"Rent"', '"\u3164"'), code: 'invalid_label', field: 'commitments[0].label'},
+  // kept for later
+  {why: 'holds', text: change('plain', '"payments": []', '"payments": [], "holds": [{"id": "hld_1"}]'), code: 'unsupported', names: ['holds']},
+  {why: 'budgets', text: change('plain', '"payments": []', '"payments": [], "budgets": [{"id": "bud_1"}]'), code: 'unsupported', names: ['budgets']},
+  {why: 'a commitment made from a hold, on a budget', text: change('plain', '"category"', '"from_hold": "hld_1", "budget_id": "bud_1", "budget_period": "all", "category"'), code: 'unsupported', names: ['holds', 'budgets']},
+  {why: 'a payment later than its hold', text: change('payment-on-cancelled', '"already_settled"', '"late"'), code: 'unsupported', names: ['holds']},
+  {why: 'an account at a wallet address', text: change('plain', '"unit": "USD"', '"unit": "USD", "chain_id": 46630, "address": "0x1"'), code: 'unsupported', names: ['wallet_accounts']},
+  {why: 'a balance read from a chain', text: change('plain', '"as_of"', '"source": "chain", "block_number": "5", "block_hash": "0x1", "block_time": "1", "finality": "finalized", "as_of"'), code: 'unsupported', names: ['wallet_accounts']},
+  {why: 'a payment reference and an import source', text: change('paid-not-in-balance', '"in_balance"', '"external_ref": "A-1", "in_balance"').replace('"category"', '"source_ns": "books", "source_id": "1", "category"'), code: 'unsupported', names: ['payment_references', 'import_sources']}
+].map(c => ({field: null, names: [], ...c}))

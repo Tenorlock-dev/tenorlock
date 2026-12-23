@@ -1,6 +1,6 @@
 {
   "name": "@tenorlock-dev/mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A local MCP server for AI agents to check payment affordability against existing commitments and reserves.",
   "keywords": ["mcp", "mcp-server", "model-context-protocol", "payments", "budget", "commitments"],
   "homepage": "https://tenorlock.com",

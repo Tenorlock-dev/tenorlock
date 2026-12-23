@@ -9,16 +9,17 @@ export const INSTRUCTIONS = 'TENORLOCK checks whether a payment fits after open 
 
 // checkPayment checks the input itself, so that every refusal has a field and a fixed text and repeats no value. The SDK
 // is given the schema to publish and passes the arguments on unchecked.
-const inputSchema = {'~standard': {version: 1 as const, vendor: 'tenorlock',
+export const published = (schema: unknown) => ({'~standard': {version: 1 as const, vendor: 'tenorlock',
   validate: (value: unknown) => ({value}),
-  jsonSchema: {input: () => structuredClone(TOOL.inputSchema) as unknown as Record<string, unknown>, output: () => ({type: 'object'})}}}
+  jsonSchema: {input: () => structuredClone(schema) as Record<string, unknown>, output: () => ({type: 'object'})}}})
 
 const UNEXPECTED: ToolResult = {isError: true, content: [{type: 'text', text: 'Internal error. Nothing was calculated.'}],
   structuredContent: {error: 'internal_error'}}
 
-export function createPublicServer(now: () => number) {
-  const server = new McpServer(SERVER_INFO, {instructions: INSTRUCTIONS, capabilities: {tools: {listChanged: false}}})
-  server.registerTool(TOOL_NAME, {title: TOOL.title, description: TOOL.description, annotations: TOOL.annotations, inputSchema},
+// A program with further tools has a version and instructions of its own. This function registers check_payment only.
+export function createPublicServer(now: () => number, {version = SERVER_INFO.version, instructions = INSTRUCTIONS} = {}) {
+  const server = new McpServer({...SERVER_INFO, version}, {instructions, capabilities: {tools: {listChanged: false}}})
+  server.registerTool(TOOL_NAME, {title: TOOL.title, description: TOOL.description, annotations: TOOL.annotations, inputSchema: published(TOOL.inputSchema)},
     // An unexpected error would reach the caller with its raw text, because the SDK passes that on.
     (args: unknown) => { try { return checkPayment(args, now()) } catch { return UNEXPECTED } })
   return server

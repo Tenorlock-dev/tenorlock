@@ -1,0 +1,396 @@
+// The TENORLOCK records file, version 1: one person's commitments, recorded payments, balances and reserves as JSON text.
+// Every program that opens or saves such a file uses this module, so there is one format and one set of checks.
+// Pure, like core.ts: no storage, no clock. It reads, checks and writes. Which rows count is decided elsewhere.
+//
+// Nothing is repaired, converted, rounded or left out. A file is either read whole or refused with a reason:
+//   - A field that is missing, unknown or written twice refuses the file.
+//   - null means "not entered" and stays null. It never becomes zero.
+//   - Each program says which features it supports. A file that contains anything else is refused by the name of it.
+//   - A time that lies in the future is kept as it is and reported: the clock of a computer was or is wrong, the records are not.
+//     New entries with such a date are refused where they are entered.
+// The file holds no wallet address, sign-in, agent name or result.
+// A program must decode a file strictly as UTF-8 (TextDecoder with fatal: true) and refuse what cannot be decoded.
+import { CATEGORIES, DomainError, STATUSES, parseAtomic, parseInstant, utcInstant, type Category, type Status } from './core.ts'
+
+export const RECORDS_FORMAT = 'tenorlock-records'
+export const RECORDS_VERSION = 1
+export const RECORDS_SCALE = 18            // every amount: whole number as text, 1 = 0.000000000000000001 of the unit
+export const MAX_LABEL = 60                // characters, the same in every program
+export const MAX_ACCOUNTS = 100
+export const MAX_ROWS = 10_000             // commitments and payments, each
+export const MAX_FILE_LENGTH = 12_000_000  // characters of the whole text, checked before anything is parsed; a full file has about 10 million
+export const MAX_DEPTH = 8                 // lists and entries inside each other. This version needs 4; the rest is for a newer one to be recognised
+export const MAX_REVISION = 1_000_000_000_000   // far below the highest whole number, so that the next save is always possible
+export const CLOCK_TOLERANCE_MS = 300_000  // two computers rarely agree exactly on the time
+
+export type Balance = {amount: string, as_of: string | null, recorded_at: string}   // as_of null: the date was not stated
+export type Reserve = {amount: string, recorded_at: string}
+export type Account = {
+  id: string, unit: string, label: string | null, is_default: boolean, status: 'open' | 'closed', revision: number, created_at: string,
+  balance: Balance | null, reserve: Reserve | null                                   // the newest of each
+}
+export type Commitment = {
+  id: string, account_id: string, category: Category, status: Status, outstanding: string, due_at: string | null, label: string | null,
+  revision: number, created_at: string
+}
+// in_balance: is this payment already part of the balance above? 'unknown' means that nobody could say.
+// covered: how much of the payment was taken off its commitment. conflict: the commitment was already closed.
+// A voided payment with in_balance 'yes' was undone after the balance was said to contain it. So that balance is wrong and must
+// be entered again (contents.balance_needed). Whoever saves the new balance sets the in_balance of these payments to 'no'.
+// Without a balance no recorded payment can be in it: removing the balance sets them all to 'no', and the next one asks again.
+export type Payment = {
+  id: string, account_id: string, amount: string, paid_at: string | null, commitment_id: string | null, covered: string | null,
+  in_balance: 'yes' | 'no' | 'unknown', conflict: 'already_settled' | null, status: 'recorded' | 'voided', revision: number, created_at: string
+}
+// revision counts the changed saves inside one program: a save that finds a higher number than the one it started from must stop.
+// Between two programs it proves nothing. Both go on counting from the same file, so neither the higher number nor the later
+// saved_at shows which set is newer or what the other one lacks. compareRecords() shows that.
+export type Records = {
+  format: typeof RECORDS_FORMAT, version: typeof RECORDS_VERSION, scale: typeof RECORDS_SCALE,
+  workspace_id: string, revision: number, saved_at: string, accounts: Account[], commitments: Commitment[], payments: Payment[]
+}
+
+// What a valid file may contain beyond one open account with dated commitments and their payments.
+export const FEATURES = ['undated_commitments', 'payments_in_doubt', 'payments_without_commitment', 'several_units',
+  'several_accounts_in_one_unit', 'closed_accounts', 'settled_without_payment'] as const
+export type Feature = typeof FEATURES[number]
+// Names kept free for later. No program can read them yet, so a file that uses one is refused whatever the program supports.
+export const RESERVED = ['holds', 'budgets', 'wallet_accounts', 'payment_references', 'import_sources'] as const
+export type Reserved = typeof RESERVED[number]
+export type Limit = 'decimals' | 'open_commitments'
+
+export type Program = {supports: readonly Feature[], maxDecimals?: number, maxOpenCommitments?: number}
+export type Contents = {
+  accounts: number, units: string[], commitments: Record<Status, number>, payments: Record<Payment['status'], number>,
+  decimals: number, features: Feature[],
+  times_in_future: string[],   // the places of all times but due dates that lie ahead of now: "check the clock of this computer"
+  balance_needed: string[]     // the accounts whose balance still counts an undone payment and must be entered again
+}
+export type RefusalCode = 'too_large' | 'not_json' | 'duplicate_field' | 'not_records' | 'newer_version' | 'invalid_version' |
+  'invalid_object' | 'invalid_list' | 'too_many_rows' | 'unknown_field' | 'missing_field' | 'invalid_value' | 'invalid_id' | 'duplicate_id' |
+  'unknown_reference' | 'invalid_unit' | 'invalid_amount' | 'amount_out_of_range' | 'zero_amount' | 'invalid_time' |
+  'invalid_label' | 'contradiction' | 'unsupported'
+// field: where the fault is, such as "commitments[2].due_at". names: only with 'unsupported', everything the program cannot read.
+// found: the same names with the number of entries that need them, and the place of the first one.
+//   decimals: the amounts with too many places. open_commitments: all open ones, and the first one that is too much.
+export type Found = {name: Feature | Reserved | Limit, count: number, first: string}
+export type Refusal = {ok: false, code: RefusalCode, field: string | null, names: Found['name'][], found?: Found[]}
+export type ReadResult = {ok: true, records: Records, contents: Contents} | Refusal
+export type WriteResult = {ok: true, text: string, contents: Contents} | Refusal
+
+class Refused extends Error {
+  code: RefusalCode
+  field: string | null
+  constructor(code: RefusalCode, field: string | null) { super(code); this.code = code; this.field = field }
+}
+const refuse = (code: RefusalCode, field: string | null = null): never => { throw new Refused(code, field) }
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+// A field name can come from a foreign file: shortened, and without characters that could disturb a message.
+const child = (at: string, key: string) => (at ? at + '.' : '') + key.slice(0, 40).replace(/[^A-Za-z0-9_-]/g, '?')
+
+// One rule for labels in every program. Labels are shown to people and read by AI apps, so invisible and direction-changing
+// characters are refused. A wallet address is refused because the file promises to hold none.
+export type LabelProblem = 'empty' | 'too_long' | 'characters' | 'address'
+// What is visible is not asked for by its class: every program knows another version of Unicode, and a new emoji must not make a
+// file unreadable in an older one. Only marks and spaces alone are no label, also with a joiner between them.
+// Everything that is not drawn. Four of them are needed inside words and emoji and have a rule of their own.
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\ufffd]/u, JOINER = /[\u200c\u200d]/g, STYLE = /[\ufe0e\ufe0f]/g
+export function labelProblem(value: unknown): LabelProblem | null {
+  if (typeof value !== 'string') return 'characters'
+  if (value.length > 2 * MAX_LABEL) return 'too_long'       // before anything slower
+  if (value.trim() === '') return 'empty'
+  if ([...value].length > MAX_LABEL) return 'too_long'
+  const drawn = value.replace(JOINER, '').replace(STYLE, '')
+  if (value !== value.trim() || HIDDEN.test(drawn) || !/[^\p{M}\p{Z}]/u.test(drawn)) return 'characters'
+  // A joiner stands between two other characters, a style mark behind one, and never two of them in a row.
+  if (/(?:^|[\s\u200c\u200d])[\u200c\u200d]|[\u200c\u200d](?:\s|$)|(?:^|[\s\u200c\u200d\ufe0e\ufe0f])[\ufe0e\ufe0f]/.test(value)) return 'characters'
+  return /[0-9a-f]{40}/i.test(value) ? 'address' : null
+}
+
+// How many decimal places an amount uses: '1500000000000000000' (1.5) uses 1.
+export const decimalsUsed = (amount: string): number => amount === '0' ? 0 : Math.max(0, RECORDS_SCALE - /0*$/.exec(amount)![0].length)
+
+// One walk over the characters of a text, without a regular expression: those run out of memory on a text of millions.
+// Before parsing: nesting that no records file has is refused, because building it costs seconds and gigabytes.
+// After parsing (names): JSON.parse keeps the last of two fields with the same name and drops the first without a word, and it
+// rounds 7.0000000000000000001 to 7. The text is valid JSON then, so a text followed by a colon is a field name.
+const QUOTE = 34, BACKSLASH = 92, COLON = 58
+const isSpace = (c: number) => c === 32 || (c >= 9 && c <= 13)
+const isNumber = (c: number) => (c >= 48 && c <= 57) || c === 43 || c === 45 || c === 46 || c === 69 || c === 101   // 0-9 + - . E e
+function walk(text: string, names: boolean): void {
+  const open: Set<string>[] = []
+  let depth = 0, field = ''
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c === QUOTE) {
+      let end = i
+      for (let escaped = true; escaped;) {
+        end = text.indexOf('"', end + 1)
+        if (end < 0) return                                 // cut off: JSON.parse says so
+        let slashes = 0
+        while (text.charCodeAt(end - 1 - slashes) === BACKSLASH) slashes++
+        escaped = slashes % 2 === 1
+      }
+      if (names) {
+        let next = end + 1
+        while (isSpace(text.charCodeAt(next))) next++
+        if (text.charCodeAt(next) === COLON) {
+          field = JSON.parse(text.slice(i, end + 1)) as string
+          const known = open[depth] ??= new Set()
+          if (known.has(field)) refuse('duplicate_field', child('', field))
+          known.add(field)
+        }
+      }
+      i = end
+    } else if (c === 123 || c === 91) {                     // { [
+      if (++depth > MAX_DEPTH) refuse('not_records')
+      delete open[depth]
+    } else if (c === 125 || c === 93) depth--               // } ]
+    else if (names && isNumber(c) && (c === 45 || c < 58 && c > 47)) {
+      let end = i + 1
+      while (isNumber(text.charCodeAt(end))) end++
+      const written = text.slice(i, end)
+      if (String(Number(written)) !== written) refuse('invalid_value', child('', field))
+      i = end - 1
+    }
+  }
+}
+
+// Is it a records file at all, and of a version this module knows? Before anything else is judged.
+function checkHead(value: unknown): void {
+  if (!isObject(value) || value.format !== RECORDS_FORMAT) return refuse('not_records')
+  if (!Number.isSafeInteger(value.version) || (value.version as number) < 1) refuse('invalid_version', 'version')
+  if ((value.version as number) > RECORDS_VERSION) refuse('newer_version', 'version')
+}
+
+type Check = (value: unknown, at: string) => void
+type Place = {value: string, at: string}
+type Fields = Record<string, Check>
+type ReservedFields = Record<string, Reserved>
+
+// Checks a whole value and returns a clean copy in a fixed order. Throws Refused for the first fault.
+function check(value: unknown, now: string): {records: Records, contents: Contents, found: Found[], amounts: Place[], open: string[]} {
+  const latest = utcInstant(now) + CLOCK_TOLERANCE_MS
+  const times_in_future: string[] = []
+  // What needs a later version. A list of its own says how many there are; without one the rows that mention it are counted.
+  const reserved = new Map<Reserved, {rows: Set<string>, listed: number | null, first: string}>()
+  const reserve = (name: Reserved, at: string, listed: number | null = null) => {
+    const seen = reserved.get(name) ?? {rows: new Set<string>(), listed, first: at}
+    seen.rows.add(at.split('.')[0])
+    reserved.set(name, seen)
+  }
+
+  const orNull = (inner: Check): Check => (v, at) => { if (v !== null) inner(v, at) }
+  const oneOf = (list: readonly unknown[]): Check => (v, at) => { if (!list.includes(v)) refuse('invalid_value', at) }
+  const amount: Check = (v, at) => {
+    try { parseAtomic(v, 'amount') } catch (e) { refuse(e instanceof DomainError && e.code === 'amount_out_of_range' ? e.code : 'invalid_amount', at) }
+  }
+  const aboveZero: Check = (v, at) => { amount(v, at); if (v === '0') refuse('zero_amount', at) }
+  // Only the one written form is accepted: UTC, whole seconds, a real date. A time with another zone is refused, not converted.
+  const instant: Check = (v, at) => {
+    try { if (parseInstant(v) === v) return } catch { /* refused below */ }
+    refuse('invalid_time', at)
+  }
+  const past: Check = (v, at) => { instant(v, at); if (utcInstant(v) > latest) times_in_future.push(at) }
+  const counter: Check = (v, at) => { if (!Number.isSafeInteger(v) || (v as number) < 1 || (v as number) > MAX_REVISION) refuse('invalid_value', at) }
+  const id = (prefix: string): Check => (v, at) => {
+    if (typeof v !== 'string' || !new RegExp(`^${prefix}_[0-9a-f]{32}$`).test(v)) refuse('invalid_id', at)
+  }
+  const unit: Check = (v, at) => { if (typeof v !== 'string' || !/^[A-Z][A-Z0-9]{0,9}$/.test(v)) refuse('invalid_unit', at) }
+  const label: Check = (v, at) => { if (labelProblem(v)) refuse('invalid_label', at) }
+
+  // Exactly the listed fields. A reserved name may be there as long as it says nothing: null, or an empty list.
+  const object = (fields: Fields, later: ReservedFields = {}): Check => (v, at) => {
+    if (!isObject(v)) return refuse('invalid_object', at || null)
+    for (const key of Object.keys(v)) {
+      if (Object.hasOwn(fields, key)) continue
+      if (!Object.hasOwn(later, key)) refuse('unknown_field', child(at, key))
+      const inside = v[key]
+      if (inside === null || inside === undefined || (Array.isArray(inside) && inside.length === 0)) continue
+      if (at === '' && Array.isArray(inside)) reserve(later[key], `${key}[0]`, inside.length)
+      else reserve(later[key], child(at, key))
+    }
+    for (const key of Object.keys(fields)) {
+      if (!Object.hasOwn(v, key) || v[key] === undefined) refuse('missing_field', child(at, key))
+      fields[key](v[key], child(at, key))
+    }
+  }
+  const list = (max: number, entry: Check): Check => (v, at) => {
+    if (!Array.isArray(v)) return refuse('invalid_list', at)
+    if (v.length > max) refuse('too_many_rows', at)
+    for (let i = 0; i < v.length; i++) entry(v[i], `${at}[${i}]`)
+  }
+
+  checkHead(value)
+  object({
+    format: oneOf([RECORDS_FORMAT]), version: oneOf([RECORDS_VERSION]), scale: oneOf([RECORDS_SCALE]),
+    workspace_id: id('wsp'), revision: counter, saved_at: past,
+    accounts: list(MAX_ACCOUNTS, object({
+      id: id('acc'), unit, label: orNull(label), is_default: oneOf([true, false]), status: oneOf(['open', 'closed']), revision: counter, created_at: past,
+      balance: orNull(object({amount, as_of: orNull(past), recorded_at: past}, {source: 'wallet_accounts', block_number: 'wallet_accounts',
+        block_hash: 'wallet_accounts', block_time: 'wallet_accounts', finality: 'wallet_accounts'})),
+      reserve: orNull(object({amount, recorded_at: past}))
+    }, {chain_id: 'wallet_accounts', address: 'wallet_accounts', asset_ref: 'wallet_accounts', asset_decimals: 'wallet_accounts'})),
+    // Zero would be a commitment that cannot be paid, or one that opens again at nothing. Only a settled one has nothing left.
+    commitments: list(MAX_ROWS, (row, at) => object({
+      id: id('obl'), account_id: id('acc'), category: oneOf(CATEGORIES), status: oneOf(STATUSES),
+      outstanding: isObject(row) && row.status === 'settled' ? amount : aboveZero, due_at: orNull(instant), label: orNull(label), revision: counter, created_at: past
+    }, {budget_id: 'budgets', budget_period: 'budgets', from_hold: 'holds', source_ns: 'import_sources', source_id: 'import_sources'})(row, at)),
+    payments: list(MAX_ROWS, object({
+      id: id('pay'), account_id: id('acc'), amount: aboveZero, paid_at: orNull(past), commitment_id: orNull(id('obl')), covered: orNull(amount),
+      in_balance: oneOf(['yes', 'no', 'unknown']), status: oneOf(['recorded', 'voided']), revision: counter, created_at: past,
+      conflict: (v, at) => {   // the other conflicts only arise with holds
+        if (v === 'other_hold' || v === 'late' || v === 'separate_payment') reserve('holds', at)
+        else oneOf([null, 'already_settled'])(v, at)
+      }
+    }, {hold_id: 'holds', budget_id: 'budgets', budget_period: 'budgets', external_ref: 'payment_references'}))
+  }, {holds: 'holds', budgets: 'budgets'})(value, '')
+  const file = value as unknown as Records
+
+  // Links between the rows. Each fault names the row that points to the wrong place.
+  const accounts = new Map<string, Account>(), commitments = new Map<string, Commitment>(), payments = new Set<string>()
+  const defaults = new Set<string>(), paid = new Set<string>(), toCorrect = new Set<string>()
+  file.accounts.forEach((a, i) => {
+    const at = `accounts[${i}]`
+    if (accounts.has(a.id)) refuse('duplicate_id', at + '.id')
+    if (a.is_default && defaults.has(a.unit)) refuse('contradiction', at + '.is_default')
+    if (a.balance?.as_of && a.balance.as_of > a.balance.recorded_at) refuse('contradiction', at + '.balance.as_of')
+    if (a.is_default) defaults.add(a.unit)
+    accounts.set(a.id, a)
+  })
+  file.commitments.forEach((c, i) => {
+    const at = `commitments[${i}]`
+    if (commitments.has(c.id)) refuse('duplicate_id', at + '.id')
+    if (!accounts.has(c.account_id)) refuse('unknown_reference', at + '.account_id')
+    commitments.set(c.id, c)
+  })
+  file.payments.forEach((p, i) => {
+    const at = `payments[${i}]`
+    if (payments.has(p.id)) refuse('duplicate_id', at + '.id')
+    payments.add(p.id)
+    const account = accounts.get(p.account_id) ?? refuse('unknown_reference', at + '.account_id')
+    if (p.commitment_id !== null && commitments.get(p.commitment_id)?.account_id !== p.account_id) refuse('unknown_reference', at + '.commitment_id')
+    if ((p.commitment_id === null) !== (p.covered === null)) refuse('contradiction', at + '.covered')
+    if (p.covered !== null && parseAtomic(p.covered) > parseAtomic(p.amount)) refuse('contradiction', at + '.covered')
+    if (p.conflict === 'already_settled' && p.covered !== '0') refuse('contradiction', at + '.conflict')
+    if (p.status === 'recorded' && p.in_balance !== 'no' && account.balance === null) refuse('contradiction', at + '.in_balance')
+    if (p.status === 'recorded' && p.commitment_id !== null && p.covered !== '0') paid.add(p.commitment_id)
+    if (p.status === 'voided' && p.in_balance === 'yes' && account.balance !== null) toCorrect.add(account.id)
+  })
+
+  const where = <T>(rows: T[], name: string, test: (row: T, i: number) => boolean) => rows.flatMap((row, i) => test(row, i) ? [`${name}[${i}]`] : [])
+  const units = [...new Set(file.accounts.map(a => a.unit))]
+  const uses: Record<Feature, string[]> = {
+    undated_commitments: where(file.commitments, 'commitments', c => c.due_at === null),
+    payments_in_doubt: where(file.payments, 'payments', p => p.status === 'recorded' && p.in_balance === 'unknown'),
+    payments_without_commitment: where(file.payments, 'payments', p => p.commitment_id === null),
+    several_units: where(file.accounts, 'accounts', a => a.unit !== units[0]),
+    several_accounts_in_one_unit: where(file.accounts, 'accounts', (a, i) => file.accounts.findIndex(b => b.unit === a.unit) < i),
+    closed_accounts: where(file.accounts, 'accounts', a => a.status === 'closed'),
+    settled_without_payment: where(file.commitments, 'commitments', c => c.status === 'settled' && (c.outstanding !== '0' || !paid.has(c.id)))
+  }
+  const found: Found[] = [
+    ...RESERVED.flatMap(name => { const r = reserved.get(name); return r ? [{name, count: r.listed ?? r.rows.size, first: r.first}] : [] }),
+    ...FEATURES.filter(f => uses[f].length).map(name => ({name, count: uses[name].length, first: uses[name][0]}))
+  ]
+  const amounts: Place[] = []
+  const add = (value: string | null | undefined, at: string) => { if (value) amounts.push({value, at}) }
+  file.accounts.forEach((a, i) => { add(a.balance?.amount, `accounts[${i}].balance.amount`); add(a.reserve?.amount, `accounts[${i}].reserve.amount`) })
+  file.commitments.forEach((c, i) => add(c.outstanding, `commitments[${i}].outstanding`))
+  file.payments.forEach((p, i) => { add(p.amount, `payments[${i}].amount`); add(p.covered, `payments[${i}].covered`) })
+  const contents: Contents = {
+    accounts: file.accounts.length, units: units.sort(),
+    commitments: {open: 0, settled: 0, cancelled: 0}, payments: {recorded: 0, voided: 0},
+    decimals: amounts.reduce((most, a) => Math.max(most, decimalsUsed(a.value)), 0), features: FEATURES.filter(f => uses[f].length),
+    times_in_future, balance_needed: [...toCorrect]
+  }
+  for (const c of file.commitments) contents.commitments[c.status]++
+  for (const p of file.payments) contents.payments[p.status]++
+
+  // A copy with a fixed order of fields, so the same records always give the same text.
+  const records: Records = {
+    format: RECORDS_FORMAT, version: RECORDS_VERSION, scale: RECORDS_SCALE, workspace_id: file.workspace_id, revision: file.revision, saved_at: file.saved_at,
+    accounts: file.accounts.map(a => ({
+      id: a.id, unit: a.unit, label: a.label, is_default: a.is_default, status: a.status, revision: a.revision, created_at: a.created_at,
+      balance: a.balance && {amount: a.balance.amount, as_of: a.balance.as_of, recorded_at: a.balance.recorded_at},
+      reserve: a.reserve && {amount: a.reserve.amount, recorded_at: a.reserve.recorded_at}
+    })),
+    commitments: file.commitments.map(c => ({
+      id: c.id, account_id: c.account_id, category: c.category, status: c.status, outstanding: c.outstanding, due_at: c.due_at, label: c.label,
+      revision: c.revision, created_at: c.created_at
+    })),
+    payments: file.payments.map(p => ({
+      id: p.id, account_id: p.account_id, amount: p.amount, paid_at: p.paid_at, commitment_id: p.commitment_id, covered: p.covered,
+      in_balance: p.in_balance, conflict: p.conflict, status: p.status, revision: p.revision, created_at: p.created_at
+    }))
+  }
+  return {records, contents, found, amounts, open: where(file.commitments, 'commitments', c => c.status === 'open')}
+}
+
+const failed = (error: unknown): Refusal => {
+  if (error instanceof Refused) return {ok: false, code: error.code, field: error.field, names: []}
+  throw error
+}
+const isReserved = (f: Found) => (RESERVED as readonly string[]).includes(f.name)
+const unsupported = (found: Found[]): Refusal => ({ok: false, code: 'unsupported', field: null, names: found.map(f => f.name), found})
+
+// Reads the text of a file, or the same text kept in a browser. now: the present time, as YYYY-MM-DDTHH:MM:SSZ.
+export function readRecords(text: string, program: Program, now: string): ReadResult {
+  try {
+    if (text.length > MAX_FILE_LENGTH) refuse('too_large')
+    const body = text.startsWith('\ufeff') ? text.slice(1) : text   // some editors put this mark in front of a text
+    walk(body, false)
+    let value: unknown
+    try { value = JSON.parse(body) } catch { refuse('not_json') }    // foreign, damaged or cut off
+    checkHead(value)
+    walk(body, true)
+    const {records, contents, found, amounts, open} = check(value, now)
+    const missing = found.filter(f => isReserved(f) || !(program.supports as readonly string[]).includes(f.name))
+    const {maxDecimals = RECORDS_SCALE, maxOpenCommitments = MAX_ROWS} = program
+    const finer = amounts.filter(a => decimalsUsed(a.value) > maxDecimals)
+    if (finer.length) missing.push({name: 'decimals', count: finer.length, first: finer[0].at})
+    if (open.length > maxOpenCommitments) missing.push({name: 'open_commitments', count: open.length, first: open[maxOpenCommitments]})
+    return missing.length ? unsupported(missing) : {ok: true, records, contents}
+  } catch (error) { return failed(error) }
+}
+
+// Writes the text of a file. It passes through the same checks, so no program can save a file that cannot be opened again,
+// and a row with something the file has no place for is refused instead of losing it.
+export function writeRecords(value: Records, now: string): WriteResult {
+  try {
+    const {records, contents, found} = check(value, now)
+    if (found.some(isReserved)) return unsupported(found.filter(isReserved))
+    return {ok: true, text: JSON.stringify(records, null, 2) + '\n', contents}   // always shorter than MAX_FILE_LENGTH, see the row limits
+  } catch (error) { return failed(error) }
+}
+
+// Two record sets side by side, by ID and whatever the order of the rows: what only one of them has, and what differs.
+// `fields` names what a person entered or what counts, such as 'outstanding' or 'balance.amount'. The bookkeeping (revision and the
+// times of saving) is left out: two sets that differ in nothing else are the same records. Two times of saving do count, because
+// they stand in for a date nobody stated: 'balance.recorded_at' where as_of is null in both, 'created_at' where paid_at is.
+export type Difference<T> = {first: T, second: T, fields: string[]}
+export type Compared<T> = {only_first: T[], only_second: T[], different: Difference<T>[]}
+export type Comparison = {
+  same: boolean, same_workspace: boolean, accounts: Compared<Account>, commitments: Compared<Commitment>, payments: Compared<Payment>
+}
+export function compareRecords(first: Records, second: Records): Comparison {
+  const compare = <T extends {id: string}>(a: T[], b: T[], view: (row: T, other: T) => Record<string, unknown>): Compared<T> => {
+    const inFirst = new Set(a.map(row => row.id)), inSecond = new Map(b.map(row => [row.id, row]))
+    return {
+      only_first: a.filter(row => !inSecond.has(row.id)), only_second: b.filter(row => !inFirst.has(row.id)),
+      different: a.flatMap(row => {
+        const other = inSecond.get(row.id)
+        if (!other) return []
+        const x = view(row, other), y = view(other, row), fields = Object.keys(x).filter(key => x[key] !== y[key])
+        return fields.length ? [{first: row, second: other, fields}] : []
+      })
+    }
+  }
+  const accounts = compare(first.accounts, second.accounts, (a, other) => ({unit: a.unit, label: a.label, is_default: a.is_default, status: a.status,
+    'balance.amount': a.balance?.amount ?? null, 'balance.as_of': a.balance?.as_of ?? null,
+    'balance.recorded_at': a.balance?.as_of === null && other.balance?.as_of === null ? a.balance.recorded_at : null, 'reserve.amount': a.reserve?.amount ?? null}))
+  const commitments = compare(first.commitments, second.commitments, ({revision, created_at, ...c}) => c)
+  const payments = compare(first.payments, second.payments, ({revision, created_at, ...p}, other) => ({...p, created_at: p.paid_at === null && other.paid_at === null ? created_at : null}))
+  const same = [accounts, commitments, payments].every(c => !c.only_first.length && !c.only_second.length && !c.different.length)
+  return {same, same_workspace: first.workspace_id === second.workspace_id, accounts, commitments, payments}
+}

@@ -2,11 +2,12 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MCP_CLIENT, MCP_ROUTE, without } from './packages.mjs'
 import { TOOL, TOOL_NAME, checkPayment } from '../src/public-mcp/check-payment.ts'
+import { LOCAL_TOOLS, inputSchema } from '../src/local-mcp/tools.ts'
 import { assess, formatUnits, parseHumanAmount } from '../src/core.ts'
 
 const skip = without(['vite', ...MCP_ROUTE, MCP_CLIENT])
@@ -23,8 +24,8 @@ const VERSION = JSON.parse(readFileSync(new URL('../packages/mcp/package.json', 
 const line = m => (typeof m === 'string' ? m : JSON.stringify(m)) + '\n'
 
 // Starts the program, sends the messages, at most eight ahead of the answers when `paced`, closes its input once every expected answer is there, and waits for its end.
-async function session(messages, {expect = messages.length, node = [], wait = 0, paced = false} = {}) {
-  const child = spawn(process.execPath, [...node, await built()], {env: {PATH: process.env.PATH}})
+async function session(messages, {expect = messages.length, node = [], wait = 0, paced = false, env = {}} = {}) {
+  const child = spawn(process.execPath, [...node, await built()], {env: {PATH: process.env.PATH, TENORLOCK_DATA_DIR: join(TEMP, 'untouched'), ...env}})
   let out = '', err = '', ended = false, sent = 0, got = 0
   const send = () => { while (sent < messages.length && (!paced || sent < got + 8)) child.stdin.write(line(messages[sent++])) }
   const end = () => { if (!ended) { ended = true; setTimeout(() => child.stdin.end(), wait) } }
@@ -51,7 +52,8 @@ test('NPS1. start, tool list and calls with the official client, in both protoco
       assert.deepEqual([client.getServerVersion().name, client.getServerVersion().version], ['tenorlock', VERSION])
       assert.match(client.getInstructions(), /Ask the user for any missing figure/)
       const {tools} = await client.listTools()
-      assert.deepEqual(tools.map(t => t.name), ['check_payment'])
+      assert.deepEqual(tools.map(t => t.name), ['check_payment', ...Object.keys(LOCAL_TOOLS)])
+      for (const t of tools.slice(1)) assert.deepEqual([t.description, t.inputSchema], [LOCAL_TOOLS[t.name].description, JSON.parse(JSON.stringify(inputSchema(LOCAL_TOOLS[t.name])))], t.name)
       assert.deepEqual([tools[0].description, tools[0].inputSchema, tools[0].annotations], [TOOL.description, JSON.parse(JSON.stringify(TOOL.inputSchema)), TOOL.annotations])
       const good = await client.callTool({name: TOOL_NAME, arguments: ARGS})
       assert.deepEqual([good.isError, good.structuredContent.fits, good.structuredContent.shortfall], [undefined, false, '700'])
@@ -142,4 +144,30 @@ test('NPS5. no attempt to reach a network, by a recorder that notices one', {ski
   assert.deepEqual([r.code, r.err, r.answers.size], [0, '', messages.length])
   const planted = await session(messages, {node: recorder(`setTimeout(() => { net.connect(9, '127.0.0.1').on('error', () => {}); fetch('http://127.0.0.1:9').catch(() => {}) }, 1)`), wait: 300})
   for (const word of ['connect', 'fetch']) assert.match(planted.err, new RegExp('ATTEMPT ' + word))
+})
+
+const tool = (id, name, args = {}) => message(id, 'tools/call', {name, arguments: args})
+// Older versions of Node announce their built-in database as experimental, once and on standard error.
+const NODE_NOTE = /^\(node:\d+\) ExperimentalWarning: SQLite is an experimental feature.*\n\(Use `node --trace-warnings.*\n$/
+const withoutNote = err => err.replace(NODE_NOTE, '')
+
+test('NPS6. check_payment needs nothing of the saved figures: it opens no file and works when saving is impossible', {skip}, async () => {
+  const untouched = await session([HELLO, message(1, 'tools/list', {}), call(2, ARGS)])
+  assert.deepEqual([untouched.code, untouched.err, existsSync(join(TEMP, 'untouched'))], [0, '', false])
+  writeFileSync(join(TEMP, 'a-file'), 'not a folder')
+  mkdirSync(join(TEMP, 'foreign')); writeFileSync(join(TEMP, 'foreign/workspace.db'), 'Some other text. '.repeat(100))
+  const save = tool(1, 'add_commitment', {unit: 'USD', amount: '5'})
+  for (const [options, code] of [[{node: ['--no-experimental-sqlite']}, 'old_node'], [{env: {TENORLOCK_DATA_DIR: join(TEMP, 'a-file')}}, 'cannot_save'], [{env: {TENORLOCK_DATA_DIR: 'relative'}}, 'invalid_folder'], [{env: {TENORLOCK_DATA_DIR: join(TEMP, 'foreign')}}, 'foreign_file']]) {
+    const r = await session([HELLO, call(0, ARGS), save, call(2, ARGS)], options)
+    assert.deepEqual([r.code, withoutNote(r.err), r.answers.get(1).result.structuredContent.error, ...[0, 2].map(id => r.answers.get(id).result.structuredContent.shortfall)], [0, '', code, '700', '700'], code)
+  }
+  assert.equal(existsSync(join(TEMP, 'untouched')), false)
+})
+
+test('NPS7. what one program saves, the next one finds; no network, and no figure or label in the diagnostics', {skip}, async () => {
+  const env = {TENORLOCK_DATA_DIR: join(TEMP, 'kept')}, LABEL = 'Uniquelabel'
+  const first = await session([HELLO, tool(1, 'add_commitment', {unit: 'USD', amount: '7703177', label: LABEL}), tool(2, 'set_reserve', {unit: 'USD', amount: '100'}), tool(3, 'set_balance', {unit: 'USD', amount: '7703377'})], {env, node: recorder(''), wait: 300})
+  const second = await session([HELLO, tool(1, 'check_with_records', {unit: 'USD', amount: '100.01'}), tool(2, 'list_commitments')], {env, node: recorder(''), wait: 300})
+  assert.deepEqual([second.answers.get(1).result.structuredContent.fits, second.answers.get(1).result.structuredContent.shortfall, second.answers.get(2).result.structuredContent.commitments[0].label], [false, '0.01', LABEL])
+  for (const r of [first, second]) assert.deepEqual([r.code, withoutNote(r.err)], [0, ''])
 })

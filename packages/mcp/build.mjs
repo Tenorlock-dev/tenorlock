@@ -1,9 +1,9 @@
-// Builds the one file of the npm package from main.ts, the tool in src/public-mcp and the engine in src/core.ts.
+// Builds the one file of the npm package from main.ts, the tools in src/public-mcp and src/local-mcp, and the shared rules.
 //
 //   node packages/mcp/build.mjs [folder]     writes tenorlock-mcp.mjs into packages/mcp/dist, or into the given folder
 //
-// It refuses to build when the versions differ, when the file would still load a package or name a folder outside this
-// repository, or when the third-party notices do not name exactly the software that is built in.
+// The version comes from package.json. It refuses to build when the file would still load a package or name a folder outside
+// this repository, or when the third-party notices do not name exactly the software that is built in.
 import { build } from 'vite'
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -12,11 +12,6 @@ import { join, resolve } from 'node:path'
 const here = fileURLToPath(new URL('.', import.meta.url)), root = join(here, '../..')
 const read = path => readFileSync(path, 'utf8')
 export const FILE = 'tenorlock-mcp.mjs'
-
-export function versionProblem(packageJson, serverSource) {
-  const wanted = JSON.parse(packageJson).version, found = /SERVER_INFO = \{[^}]*\bversion: '([^']+)'/.exec(serverSource)?.[1]
-  return wanted === found ? null : `package.json has version ${wanted}, the server says ${found}`
-}
 
 // The software in a list of source files: the packages they lie in, and what those packages have built in themselves.
 // The MCP SDK marks each built-in file with a comment that names the package and its version.
@@ -42,8 +37,6 @@ const withoutAssets = {name: 'without-assets', enforce: 'pre',
   load: id => id === '\0no-assets' ? 'export const CHAIN_ID = 0, ASSETS = Object.freeze([])' : null}
 
 export async function buildPackage(folder = join(here, 'dist')) {
-  const problem = versionProblem(read(join(here, 'package.json')), read(join(root, 'src/public-mcp/server.ts')))
-  if (problem) throw new Error(problem)
   const result = await build({configFile: false, envDir: false, root: here, logLevel: 'warn', plugins: [withoutAssets],
     ssr: {noExternal: true, target: 'node'},
     build: {ssr: 'main.ts', write: false, target: 'node22', minify: false, sourcemap: false,

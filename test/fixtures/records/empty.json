@@ -1,0 +1,11 @@
+{
+  "format": "tenorlock-records",
+  "version": 1,
+  "scale": 18,
+  "workspace_id": "wsp_00000000000000000000000000000001",
+  "revision": 7,
+  "saved_at": "2027-03-10T11:00:00Z",
+  "accounts": [],
+  "commitments": [],
+  "payments": []
+}
