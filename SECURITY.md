@@ -1,10 +1,10 @@
 # Security policy
 
 ## Scope
-TENORLOCK is an early prototype. It reads the public Robinhood Chain Testnet only, and every wallet, obligation, workspace and identity in this repository is synthetic. It holds no keys, signs nothing and moves no funds. The npm package `@tenorlock-dev/mcp` is different in one point: it calculates with the figures its user supplies, on that user's computer.
+TENORLOCK is an early prototype. It reads the public Robinhood Chain Testnet only, and every wallet, obligation, workspace and identity in this repository is synthetic. It holds no keys, signs nothing and moves no funds. The npm package `@tenorlock-dev/mcp` is different: it calculates with the figures its user supplies, on that user's computer. When asked to, it also saves a balance, a reserve, commitments and payments in a file on that computer.
 
 Reports are welcome for anything in this repository, in particular:
-- the npm package `@tenorlock-dev/mcp` (`packages/mcp/` and `src/public-mcp/`), for example a wrong result, a network connection, anything it stores or logs, or a package that pretends to be ours;
+- the npm package `@tenorlock-dev/mcp` (`packages/mcp/`, `src/public-mcp/`, `src/local-mcp/`, `src/claims.ts` and `src/records.ts`), for example a wrong result, a network connection, saved figures that are wrong, lost or readable from another user account, anything that `check_payment` saves, figures in a log, or a package that pretends to be ours;
 - authentication or authorization in the private app (`src/app/`), including workspace isolation and agent grants;
 - the recovery checkpoint (`src/checkpoint/`) and restore safeguards;
 - anything that could make an assessment wrong without saying so, such as missing data treated as zero;
