@@ -67,9 +67,10 @@ test('LP2. six programs at one moment: the same key saves once, one new balance 
   await six[0].ok('set_reserve', {unit: 'USD', amount: '0'})
   await six[0].ok('set_balance', {unit: 'USD', amount: '1000'})
   for (let round = 1; round <= 10; round++) {
-    const added = await Promise.all(six.map(p => p.ok('add_commitment', {unit: 'USD', amount: '10', separate: true, request_key: `same-key-${round}`})))
-    assert.deepEqual([new Set(added.map(a => a.commitment.commitment_id)).size, added.filter(a => !a.repeated).length], [1, 1])
-    const {commitment_id} = added[0].commitment
+    const added = await Promise.all(six.map(p => p.call('add_commitment', {unit: 'USD', amount: '10', separate: true, request_key: `same-key-${round}`})))
+    // One saves. The others are shown what it saved and asked whether they mean the same.
+    const [mine, ...more] = added.filter(r => !r.isError), others = added.filter(r => r.isError).map(r => r.structuredContent), {commitment_id} = mine.structuredContent.commitment
+    assert.deepEqual([more.length, others.length, new Set(others.map(r => r.error)), new Set(others.map(r => r.commitments[0].commitment_id))], [0, 5, new Set(['request_key_reused']), new Set([commitment_id])])
     const changed = await Promise.all(six.map((p, i) => p.call('update_commitment', {commitment_id, revision: 1, amount: String(20 + i)})))
     assert.deepEqual([changed.filter(r => !r.isError).length, new Set(changed.filter(r => r.isError).map(r => r.structuredContent.error))], [1, new Set(['stale_revision'])])
     const set = await Promise.all(six.map((p, i) => p.call('set_balance', {unit: 'USD', amount: String(1000 + i), balance_number: round})))
@@ -88,6 +89,7 @@ test('LP2. six programs at one moment: the same key saves once, one new balance 
 test('LP3. forty sudden ends in the middle of work, each followed by the same request: saved exactly once', async () => {
   const file = place('killed')
   let seed = 20261223, unanswered = 0
+  const seen = {'saved before': 0, 'saved now': 0}
   const random = n => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return Math.floor(seed / 2 ** 32 * n) }
   let p = program(file)
   await p.ok('set_reserve', {unit: 'USD', amount: '0'})
@@ -97,16 +99,18 @@ test('LP3. forty sudden ends in the middle of work, each followed by the same re
     const args = {commitment_id: total, amount: '1', in_balance: 'no', balance_number: 1, request_key: `payment-number-${i}`, separate: true}
     await p.ok('get_overview')                                   // it runs and has the file open
     const answer = p.call('record_payment', args)
-    await new Promise(done => setTimeout(done, random(12)))
+    await new Promise(done => setTimeout(done, i % 2 ? random(12) : 10 + random(60)))
     await p.kill()
     if (await answer === null) unanswered++
     p = program(file)
-    const again = await p.ok('record_payment', args)
-    assert.equal(again.payment.amount, '1')
+    // A new program asks if the ended one had saved it, and saves it if not.
+    const again = await p.call('record_payment', args), {error, payments, payment} = again.structuredContent
+    if (again.isError) assert.deepEqual([error, payments[0].amount], ['request_key_reused', '1']); else assert.equal(payment.amount, '1')
+    seen[again.isError ? 'saved before' : 'saved now']++
     const now = (await p.ok('get_overview')).positions[0]
     assert.deepEqual([now.committed, now.paid_not_in_balance, now.available], [String(1000 - i - 1), String(i + 1), '999000'], `after end ${i + 1}`)
   }
-  assert.ok(unanswered > 0, 'at least one program ended before it could answer')
+  assert.ok(unanswered > 0 && seen['saved before'] > 0, `at least one program ended before it could answer, and one had saved: ${JSON.stringify(seen)}`)
   assert.equal(read(file, 'SELECT count(*) n FROM payments')[0].n, 40)
   assert.equal(read(file, `SELECT count(*) n FROM changes WHERE entity = 'payment'`)[0].n, 40)
   sound(file)
@@ -150,7 +154,8 @@ test('LP3c. sudden ends while the very first entry is saved: the next program ca
     await p.kill()
     if (await answer === null) unanswered++
     p = program(file)
-    await p.ok('add_commitment', args)
+    const again = await p.call('add_commitment', args)
+    if (again.isError) assert.equal(again.structuredContent.error, 'request_key_reused')
     assert.equal((await p.ok('list_commitments')).total, 1)
     sound(file)
     await p.end()

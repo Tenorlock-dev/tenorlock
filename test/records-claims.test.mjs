@@ -10,11 +10,12 @@ const read = text => { const r = readRecords(text, {supports: FEATURES}, NOW); a
 const human = v => v === null ? null : formatUnits(v, RECORDS_SCALE)
 // The rows as the rules expect them. The file holds the newest balance and reserve only, so each account has at most one.
 const book = r => ({
-  accounts: r.accounts, budgets: [], holds: [],
+  accounts: r.accounts, budgets: r.budgets ?? [],
+  holds: (r.holds ?? []).map(x => ({...x, boot_id: null, up_ms: 0, paying_key: x.state === 'paying' ? 'k' : null, paying_after: x.state === 'paying' ? x.newer_balance ? 0 : 1 : null, run_id: 'r'})),
   balances: r.accounts.flatMap((a, i) => a.balance ? [{seq: i + 1, account_id: a.id, source: 'typed', status: 'ok', ...a.balance}] : []),
   reserves: r.accounts.flatMap((a, i) => a.reserve ? [{seq: i + 1, account_id: a.id, amount: a.reserve.amount}] : []),
-  commitments: r.commitments.map(c => ({...c, budget_id: null, budget_period: null, from_hold: null})),
-  payments: r.payments.map(p => ({...p, hold_id: null, budget_id: null, budget_period: null}))
+  commitments: r.commitments.map(c => ({budget_id: null, budget_period: null, from_hold: null, ...c})),
+  payments: r.payments.map(p => ({hold_id: null, budget_id: null, budget_period: null, ...p}))
 })
 const available = (r, n = 1) => human(position(book(r), accountId(n), NOW).available)
 

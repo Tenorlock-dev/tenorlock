@@ -39,6 +39,9 @@ export const valid = [
     1: {available: '150'}, 2: {available: null, missing: ['reserve']}, 3: {available: '-10'}, 4: {available: null, missing: ['balance']}}},
   {name: 'labels', figures: one('994')},
   {name: 'clock-was-ahead', figures: one('150'), times_in_future: ['accounts[0].reserve.recorded_at', 'commitments[0].created_at']},
+  {name: 'budgets-and-holds', figures: one('490', {available_if_included: '510'}), features: ['holds', 'budgets']},
+  {name: 'budget-alone', figures: one('150'), features: ['budgets']},
+  {name: 'payment-after-hold', figures: one('700'), features: ['holds']},
   {name: 'undone-in-balance', figures: one('-550'), balance_needed: [accountId(1)]}
 ].map(c => ({features: [], decimals: 0, times_in_future: [], balance_needed: [], ...c, text: text(c.name)}))
 
@@ -116,11 +119,37 @@ export const refused = [
   {why: 'a label damaged by a wrong text encoding', text: change('plain', '"Rent"', '"Miete f\ufffdr M\ufffdrz"'), code: 'invalid_label', field: 'commitments[0].label'},
   {why: 'a label that looks empty', text: change('plain', '"Rent"', '"\u3164"'), code: 'invalid_label', field: 'commitments[0].label'},
   // kept for later
-  {why: 'holds', text: change('plain', '"payments": []', '"payments": [], "holds": [{"id": "hld_1"}]'), code: 'unsupported', names: ['holds']},
-  {why: 'budgets', text: change('plain', '"payments": []', '"payments": [], "budgets": [{"id": "bud_1"}]'), code: 'unsupported', names: ['budgets']},
-  {why: 'a commitment made from a hold, on a budget', text: change('plain', '"category"', '"from_hold": "hld_1", "budget_id": "bud_1", "budget_period": "all", "category"'), code: 'unsupported', names: ['holds', 'budgets']},
-  {why: 'a payment later than its hold', text: change('payment-on-cancelled', '"already_settled"', '"late"'), code: 'unsupported', names: ['holds']},
   {why: 'an account at a wallet address', text: change('plain', '"unit": "USD"', '"unit": "USD", "chain_id": 46630, "address": "0x1"'), code: 'unsupported', names: ['wallet_accounts']},
   {why: 'a balance read from a chain', text: change('plain', '"as_of"', '"source": "chain", "block_number": "5", "block_hash": "0x1", "block_time": "1", "finality": "finalized", "as_of"'), code: 'unsupported', names: ['wallet_accounts']},
   {why: 'a payment reference and an import source', text: change('paid-not-in-balance', '"in_balance"', '"external_ref": "A-1", "in_balance"').replace('"category"', '"source_ns": "books", "source_id": "1", "category"'), code: 'unsupported', names: ['payment_references', 'import_sources']}
 ].map(c => ({field: null, names: [], ...c}))
+// What a program without budgets and holds refuses by name, whatever is inside: it cannot judge the contents.
+export const unknown = [
+  {why: 'holds', text: change('plain', '"payments": []', '"payments": [], "holds": [{"id": "hld_1"}]'), code: 'unsupported', names: ['holds']},
+  {why: 'budgets', text: change('plain', '"payments": []', '"payments": [], "budgets": [{"id": "bud_1"}]'), code: 'unsupported', names: ['budgets']},
+  {why: 'a commitment made from a hold, on a budget', text: change('plain', '"category"', '"from_hold": "hld_1", "budget_id": "bud_1", "budget_period": "all", "category"'), code: 'unsupported', names: ['holds', 'budgets']},
+  {why: 'a payment later than its hold', text: change('payment-on-cancelled', '"already_settled"', '"late"'), code: 'unsupported', names: ['holds']}
+].map(c => ({field: null, ...c}))
+// Faults inside budgets and holds, for programs that use them. Every other program names what it lacks instead.
+const both = (from, to) => change('budgets-and-holds', from, to), BUD1 = 'bud_' + '1'.padStart(32, '0'), BUD9 = 'bud_' + '9'.padStart(32, '0'), OBL9 = 'obl_' + '9'.padStart(32, '0')
+export const refusedInside = [
+  {why: 'the same budget twice', text: both('"id": "bud_00000000000000000000000000000002"', `"id": "${BUD1}"`), code: 'duplicate_id', field: 'budgets[1].id'},
+  {why: 'a commitment on an unknown budget', text: both(`"budget_id": "${BUD1}"`, `"budget_id": "${BUD9}"`), code: 'unknown_reference', field: 'commitments[0].budget_id'},
+  {why: 'a budget, but not where it counts', text: both(/,\s*"budget_period": "2027-03"/.exec(text('budgets-and-holds'))[0], ''), code: 'contradiction', field: 'commitments[0].budget_period'},
+  {why: 'a month other than that of the due date', text: both('"budget_period": "2027-03"', '"budget_period": "2027-04"'), code: 'contradiction', field: 'commitments[0].budget_period'},
+  {why: 'a month that does not exist', text: both('"budget_period": "2027-03"', '"budget_period": "2027-13"'), code: 'invalid_value', field: 'commitments[0].budget_period'},
+  {why: 'a month on a budget without months', text: both('"period": "month"', '"period": "once"'), code: 'contradiction', field: 'commitments[0].budget_period'},
+  {why: 'a budget for each week', text: both('"period": "month"', '"period": "week"'), code: 'invalid_value', field: 'budgets[0].period'},
+  {why: 'a budget in another currency', text: both(/"id": "bud_0*1",\s*"unit": "USD"/.exec(text('budgets-and-holds'))[0], `"id": "${BUD1}", "unit": "EUR"`), code: 'contradiction', field: 'commitments[0].budget_id'},
+  {why: 'a limit as a number', text: both('"limit_amount": "80000000000000000000"', '"limit_amount": 80'), code: 'invalid_amount', field: 'budgets[1].limit_amount'},
+  {why: 'money on hold for an unknown commitment', text: both(/"commitment_id": "obl_0*1",\s*"budget_id"/.exec(text('budgets-and-holds'))[0], `"commitment_id": "${OBL9}", "budget_id"`), code: 'unknown_reference', field: 'holds[0].commitment_id'},
+  {why: 'a hold that has ended', text: both('"state": "active"', '"state": "expired"'), code: 'invalid_value', field: 'holds[0].state'},
+  {why: 'more time left than asked for', text: both('"left_ms": 1800000', '"left_ms": 3600001'), code: 'contradiction', field: 'holds[0].left_ms'},
+  {why: 'a hold without time that still counts', text: both('"left_ms": 1800000', '"left_ms": 0'), code: 'contradiction', field: 'holds[0].left_ms'},
+  {why: 'a hold for more than 24 hours', text: both('"ttl_ms": 86400000', '"ttl_ms": 86400001'), code: 'invalid_value', field: 'holds[1].ttl_ms'},
+  {why: 'a hold over nothing', text: both('"amount": "50000000000000000000"', '"amount": "0"'), code: 'zero_amount', field: 'holds[1].amount'},
+  {why: 'in doubt, although no payment was started', text: both('"newer_balance": false', '"newer_balance": true'), code: 'contradiction', field: 'holds[0].newer_balance'},
+  {why: 'who made the hold', text: both('"newer_balance": false', '"agent": "A", "newer_balance": false'), code: 'unknown_field', field: 'holds[0].agent'},
+  {why: 'a payment that names a hold', text: both('"in_balance": "no"', '"hold_id": "hld_00000000000000000000000000000009", "in_balance": "no"'), code: 'unknown_reference', field: 'payments[0].hold_id'},
+  {why: 'a payment without a month', text: change('budgets-and-holds', text('budgets-and-holds').slice(text('budgets-and-holds').indexOf('"payments"')), text('budgets-and-holds').slice(text('budgets-and-holds').indexOf('"payments"')).replace('"budget_period": "2027-03"', '"budget_period": "undated"')), code: 'contradiction', field: 'payments[0].budget_period'}
+].map(c => ({names: [], ...c}))

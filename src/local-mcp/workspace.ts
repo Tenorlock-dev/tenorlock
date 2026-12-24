@@ -1,11 +1,12 @@
 // What the tools do with the workspace: each function is the work of one transaction. The rules come from src/claims.ts,
 // the records file from src/records.ts. Nothing is calculated or decided here; this file reads rows and writes decisions.
 import { createHash } from 'node:crypto'
-import { RULES, RuleError, amendCommitment, closeCommitment, commitmentBudget, decide, placeBalance, position, recordPayment, schedule, undoPayment,
-  type Book, type InBalance, type NewBalance } from '../claims.ts'
+import { RULES, RuleError, amendCommitment, budgetPeriods, budgetUse, checkAgain, closeCommitment, commitHold, commitmentBudget, currentBalance, decide, extendHold, holdsOn, notCounted, placeBalance, planHold, position,
+  recordPayment, releaseHold, schedule, startPayment, startedInDoubt, timeLeft, total, undoPayment, type Book, type Decision, type HoldRow, type InBalance, type NewBalance, type PaymentChange } from '../claims.ts'
 import { DomainError } from '../core.ts'
 import { FEATURES, RECORDS_FORMAT, RECORDS_SCALE, RECORDS_VERSION, readRecords, writeRecords, type Records } from '../records.ts'
-import { NO_HASH, newId, type Row, type Tx } from './store.ts'
+import { ScenarioError, simulateLocal, type LocalChange } from '../scenarios.ts'
+import { NO_HASH, newId, utc, type Row, type Tx } from './store.ts'
 
 // A refusal of this file. `info` holds rows the caller needs to do better.
 export class Refusal extends Error {
@@ -14,92 +15,152 @@ export class Refusal extends Error {
   info: Row
   constructor(code: string, field: string | null = null, info: Row = {}) { super(code); this.code = code; this.field = field; this.info = info }
 }
-const REPEAT_MS = 10 * 60_000, KEPT_CHECKS = 5000
+const REPEAT_MS = 10 * 60_000, DAY_MS = 24 * 3_600_000, KEPT_CHECKS = 5000, MAX_BUDGETS = 100
 
 export type Once = {request_key?: string, separate?: boolean}
 export const accountOf = (tx: Tx, unit: string): string | null => tx.get(`SELECT id FROM accounts WHERE unit = ? AND is_default = 1 AND status = 'open'`, unit)?.id ?? null
 const ensureAccount = (tx: Tx, unit: string): string => accountOf(tx, unit)
   ?? tx.insert('accounts', {id: newId('acc'), unit, label: null, is_default: 1, status: 'open', revision: 1, created_at: tx.now}).id
-const one = (tx: Tx, table: 'commitments' | 'payments', id: string): Row => {
+const NAMED = {commitments: 'commitment_id', payments: 'payment_id', holds: 'hold_id', budgets: 'budget_id'} as const
+const one = (tx: Tx, table: keyof typeof NAMED, id: string): Row => {
   const row = tx.get(`SELECT * FROM ${table} WHERE id = ?`, id)
-  if (!row) throw new RuleError('not_found', table === 'commitments' ? 'commitment_id' : 'payment_id', [id])
+  if (!row) throw new RuleError('not_found', NAMED[table], [id])
   return row
+}
+const unitOf = (tx: Tx, account_id: string): string => tx.get('SELECT unit FROM accounts WHERE id = ?', account_id)!.unit
+// Everything a call names must be in one currency. What it names says which one; the field `unit` may repeat it.
+function oneUnit(unit: string | null, named: {field: string, id: string, unit: string}[]): string | null {
+  for (const n of named) { if (unit !== null && unit !== n.unit) throw new RuleError('mixed_units', n.field, [n.id]); unit = n.unit }
+  return unit
 }
 
 // A call that makes something new happens once. The key names what was made, so a repeat is answered with its present
 // state. Without a key, the same call twice within ten minutes by this same program is taken for a repeat, and refused
 // with what it made. `before` looks for the same thing told to another program or at another time.
-function once(tx: Tx, op: string, q: Once, body: unknown, make: () => {entity: string, id: string}, before: () => string | undefined = () => undefined): {id: string, repeated: boolean} {
+type Made = {entity: string, id: string}
+function once(tx: Tx, op: string, q: Once, body: unknown, make: () => Made, before?: () => string | undefined): {id: string, repeated: boolean}
+function once(tx: Tx, op: string, q: Once, body: unknown, make: () => Made | null, before?: () => string | undefined): {id: string | null, repeated: boolean}
+function once(tx: Tx, op: string, q: Once, body: unknown, make: () => Made | null, before: () => string | undefined = () => undefined): {id: string | null, repeated: boolean} {
   const sha = createHash('sha256').update(op + '\n' + JSON.stringify(body)).digest('hex')
   const known = q.request_key === undefined ? undefined : tx.get('SELECT * FROM requests WHERE request_key = ?', q.request_key)
   if (known) {
-    if (known.op !== op || (known.body_sha256 !== sha && known.body_sha256 !== NO_HASH)) throw new Refusal('request_key_reused', 'request_key')
+    if (known.op !== op) throw new Refusal('request_key_reused', 'request_key')
+    // Two agents may choose the same key, or one the same key again next month. Then the second must not take what the first saved for its own.
+    // Only a budget is meant to be shared: the same one told twice is one.
+    if (known.run_id !== tx.run_id && known.entity !== 'budget') throw new Refusal('request_key_reused', 'request_key', {say: known.entity === 'hold' ? 'key_of_another_run' : 'entry_of_another_run', id: known.entity_id, elsewhere: known.entity === 'payment'})
+    if (known.body_sha256 !== sha && known.body_sha256 !== NO_HASH) throw new Refusal('request_key_reused', 'request_key', {id: known.entity_id})
     return {id: known.entity_id, repeated: true}
   }
   if (!q.separate) {
-    // An undone payment is no twin: undoing and recording again is the way to correct one.
+    // An undone payment is no twin: undoing and recording again is the way to correct one. Nor is a hold that was released or ran out.
     const twin = tx.get(`SELECT entity, entity_id, at FROM requests WHERE run_id = ? AND body_sha256 = ?
-      AND NOT EXISTS (SELECT 1 FROM payments WHERE id = entity_id AND status = 'voided') ORDER BY rowid DESC LIMIT 1`, tx.run_id, sha)
+      AND NOT EXISTS (SELECT 1 FROM payments WHERE id = entity_id AND status = 'voided')
+      AND NOT EXISTS (SELECT 1 FROM holds WHERE id = entity_id AND state IN ('released', 'expired')) ORDER BY rowid DESC LIMIT 1`, tx.run_id, sha)
     if (twin && Math.abs(tx.ms - Date.parse(twin.at)) < REPEAT_MS) throw new Refusal('possible_repeat', 'separate', {entity: twin.entity, id: twin.entity_id})
     const other = before()
     if (other) throw new Refusal('possible_repeat', 'separate', {id: other, elsewhere: true})
   }
-  const {entity, id} = make()
+  const made = make()
+  if (!made) return {id: null, repeated: false}
+  const {entity, id} = made
   tx.run('INSERT INTO requests (request_key, op, body_sha256, entity, entity_id, run_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)', q.request_key ?? newId('auto'), op, sha, entity, id, tx.run_id, tx.now)
   return {id, repeated: false}
 }
 
 // ---- Commitments
-export function addCommitment(tx: Tx, q: Once & {unit: string, amount: string, due_at: string | null, category: string, label: string | null}) {
-  const account_id = ensureAccount(tx, q.unit)
-  const {id, repeated} = once(tx, 'add_commitment', q, [q.unit, q.amount, q.due_at, q.category, q.label], () => {
-    const row = tx.insert('commitments', {id: newId('obl'), account_id, category: q.category, status: 'open', outstanding: q.amount, due_at: q.due_at, label: q.label,
-      ...commitmentBudget(tx.book(), account_id, null, q.due_at), from_hold: null, source_ns: null, source_id: null, revision: 1, created_at: tx.now})
-    return {entity: 'commitment', id: row.id}
+// Two agents may each save the same bill. Then it would count twice, and both would be told that it can be paid. So one with the same amount,
+// due date and label is asked about while it is open, and named if it was paid within the last 7 days. The amount is what is still owed or,
+// if a part is paid, what it was in all. Without a label nothing tells two bills apart from one told twice, so then nothing is said.
+function sameBills(tx: Tx, account_id: string, q: {amount: string, due_at: string | null, label: string | null}): Row[] {
+  if (q.label === null) return []
+  const book = tx.book(), label = word(q.label)
+  return tx.all(`SELECT * FROM commitments WHERE account_id = ? AND due_at IS ? AND label IS NOT NULL AND status <> 'cancelled' ORDER BY rowid DESC`, account_id, q.due_at).filter(c => {
+    if (word(c.label) !== label) return false
+    const its = book.payments.filter(p => p.commitment_id === c.id && p.status === 'recorded')
+    return (c.status === 'open' || its.some(p => lately(tx, p as Row))) && [c.outstanding, total([c.outstanding, ...its.map(p => p.covered ?? '0')])].includes(q.amount)
   })
-  return {account_id, repeated, commitment: one(tx, 'commitments', id)}
+}
+export function addCommitment(tx: Tx, q: Once & {unit: string, amount: string, due_at: string | null, category: string, label: string | null, budget_id?: string}) {
+  const account_id = ensureAccount(tx, q.unit)
+  let paid: Row[] = []
+  const {id, repeated} = once(tx, 'add_commitment', q, [q.unit, q.amount, q.due_at, q.category, q.label, ...(q.budget_id ? [q.budget_id] : [])], () => {
+    const row = tx.insert('commitments', {id: newId('obl'), account_id, category: q.category, status: 'open', outstanding: q.amount, due_at: q.due_at, label: q.label,
+      ...commitmentBudget(tx.book(), account_id, q.budget_id ?? null, q.due_at), from_hold: null, source_ns: null, source_id: null, revision: 1, created_at: tx.now})
+    return {entity: 'commitment', id: row.id}
+  }, () => {
+    const same = sameBills(tx, account_id, q)
+    paid = same.filter(c => c.status === 'settled')
+    const open = same.find(c => c.status === 'open')
+    if (open) throw new Refusal('possible_repeat', 'separate', {say: 'commitment_exists', id: open.id})
+    return undefined
+  })
+  return {account_id, repeated, paid, commitment: one(tx, 'commitments', id), agent: tx.get(`SELECT agent FROM changes WHERE entity = 'commitment' AND entity_id = ? ORDER BY seq LIMIT 1`, id)?.agent as string | null}
 }
 const current = (tx: Tx, id: string, revision: number) => {
   const row = one(tx, 'commitments', id)
   if (row.revision !== revision) throw new Refusal('stale_revision', 'revision', {commitment: row})
   return row
 }
-export function updateCommitment(tx: Tx, q: {id: string, revision: number, amount?: string, due_at?: string | null, label?: string | null}) {
+// Payments of which another part counts for their commitment now.
+const recount = (tx: Tx, list: PaymentChange[]) => list.map(({id, ...change}) => tx.change('payments', id, change, 'count'))
+export function updateCommitment(tx: Tx, q: {id: string, revision: number, amount?: string, due_at?: string | null, label?: string | null, budget_id?: string | null}) {
   const row = current(tx, q.id, q.revision)
   // Taking away a text changes no figure, so it is possible in every state. Everything else needs an open commitment.
-  const only_label = q.label === null && q.amount === undefined && q.due_at === undefined
+  const only_label = q.label === null && q.amount === undefined && q.due_at === undefined && q.budget_id === undefined
   if (!only_label && row.status !== 'open') throw new Refusal('commitment_closed', 'commitment_id', {say: 'closed_label', commitment: row})
-  const {id, kind, ...next} = only_label ? {id: q.id, kind: 'label'} : amendCommitment(tx.book(), q.id, {outstanding: q.amount, due_at: q.due_at})
+  const {commitment: {id, kind, ...next}, payments} = only_label ? {commitment: {id: q.id, kind: 'label'}, payments: []} : amendCommitment(tx.book(), q.id, {outstanding: q.amount, due_at: q.due_at, budget_id: q.budget_id})
   const patch = Object.fromEntries(Object.entries({...next, ...(q.label === undefined ? {} : {label: q.label})}).filter(([k, v]) => row[k] !== v))
-  if (!Object.keys(patch).length) return {account_id: row.account_id, commitment: row, forget: q.label === null}      // a backup may still hold it
+  const counted = recount(tx, payments)      // an amount says what is owed beside everything paid so far
+  if (!Object.keys(patch).length) return {account_id: row.account_id, counted, commitment: row, forget: q.label === null}      // a backup may still hold it
   const commitment = tx.change('commitments', id, patch, Object.keys(patch).join() === 'label' ? 'label' : kind)
   const forget = 'label' in patch && row.label !== null
   if (forget) tx.run(`UPDATE requests SET body_sha256 = ? WHERE entity = 'commitment' AND entity_id = ?`, NO_HASH, id)      // a short text can be guessed from its hash
-  return {account_id: row.account_id, commitment, forget}
+  return {account_id: row.account_id, counted, commitment, forget}
 }
 export function endCommitment(tx: Tx, q: {id: string, revision: number, to: 'cancelled' | 'open'}) {
-  const row = current(tx, q.id, q.revision), {id, kind, ...change} = closeCommitment(tx.book(), q.id, q.to)
-  return {account_id: row.account_id, commitment: tx.change('commitments', id, change, kind)}
+  const row = current(tx, q.id, q.revision), {commitment: {id, kind, ...change}, payments, check_outstanding} = closeCommitment(tx.book(), q.id, q.to), changed = recount(tx, payments)
+  return {account_id: row.account_id, counted: q.to === 'open' ? changed : [], in_doubt: check_outstanding.map(p => one(tx, 'payments', p)), commitment: tx.change('commitments', id, change, kind)}
 }
 
 // ---- Balance and reserve
-const day = (time: string) => time.slice(0, 10)
-export type SetBalance = Pick<NewBalance, 'amount' | 'seen' | 'as_of' | 'still_included' | 'correction'> & {unit: string, payments: Record<string, InBalance>, request_key?: string}
+// Which days a payment or a balance may be from, the first and the last. A stated day that had ended in UTC is known exactly. One that had
+// not was saved as the time of that moment, and without a stated day only the time of the report is known. Both are every day that was
+// somewhere on earth then, from UTC-12 to UTC+14: in the evening of the west UTC has the next day already, in the morning of the east not
+// yet. `back` is how far before that moment the first day may lie.
+const HOUR_MS = 3_600_000, WEEK_MS = 7 * DAY_MS, WEST_MS = 12 * HOUR_MS, dayAt = (ms: number) => utc(ms).slice(0, 10)
+export function daysOf(stated: string | null, told: string, back = WEST_MS): {first: string, last: string} {
+  if (stated?.endsWith('T23:59:59Z')) return {first: stated.slice(0, 10), last: stated.slice(0, 10)}
+  const ms = Date.parse(stated ?? told)
+  return {first: dayAt(ms - back), last: dayAt(ms + 14 * HOUR_MS)}
+}
+// For the same payment told twice, a stated day that had not ended is not taken back.
+const toldOn = (stated: string | null, told: string, week: number) => daysOf(stated, told, stated === null ? week + WEST_MS : 0)
+const mayBeOneDay = (a: ReturnType<typeof daysOf>, b: ReturnType<typeof daysOf>) => a.first <= b.last && b.first <= a.last
+// A report that seems to come from the future was made before a clock was set back. When that was is unknown, so it counts as recent.
+const recent = (tx: Tx, told: string) => tx.ms - Date.parse(told) < DAY_MS
+export type SetBalance = Pick<NewBalance, 'amount' | 'seen' | 'as_of' | 'still_included' | 'correction'> & {unit: string, payments: Record<string, InBalance>, request_key?: string, said_date?: string}
 export function setBalance(tx: Tx, q: SetBalance) {
   const account_id = ensureAccount(tx, q.unit)
+  let older: {amount: string, as_of: string} | null = null
   // The number of the balance seen is no part of the comparison: by the time of a repeat it is out of date.
-  const {id, repeated} = once(tx, 'set_balance', {request_key: q.request_key, separate: true}, [q.unit, q.amount, Object.entries(q.payments).sort()], () => {
-    const book = tx.book(), placed = placeBalance(book, {...q, account_id, now: tx.now})
-    // Only the day is known. If a payment that was in the old balance was made on the same day, nobody knows which came first.
-    if (q.as_of !== null && !q.still_included && !q.correction) {
-      const same = book.payments.filter(p => p.account_id === account_id && p.status === 'recorded' && p.in_balance === 'yes' && !Object.hasOwn(q.payments, p.id) && day(p.paid_at ?? p.created_at) === day(q.as_of!))
-      if (same.length) throw new RuleError('confirm_included', 'still_included', same.map(p => p.id))
+  const {id, repeated} = once(tx, 'set_balance', {request_key: q.request_key, separate: true}, [q.unit, q.amount, Object.entries(q.payments).sort(), q.said_date ?? null], () => {
+    const book = tx.book()
+    // Only the day is known. If a payment that was in the old balance may be from the same day, nobody knows which came first.
+    const same = q.as_of === null || q.still_included || q.correction ? [] : book.payments.filter(p => p.account_id === account_id && p.status === 'recorded' && p.in_balance === 'yes' && !Object.hasOwn(q.payments, p.id)
+      && mayBeOneDay(daysOf(p.paid_at, p.created_at), daysOf(q.as_of, tx.now))).map(p => p.id)
+    let placed: ReturnType<typeof placeBalance>
+    // A payment without a date may have been told days late, so a balance from a day before the report may contain it. One question names all of them.
+    try { placed = placeBalance(book, {...q, account_id, now: tx.now, undated_back_ms: WEEK_MS + WEST_MS}) } catch (e) {
+      if (e instanceof RuleError && e.code === 'confirm_included') same.push(...e.ids.filter(id => !same.includes(id))); else throw e
     }
-    const {seq} = tx.insert('balances', {account_id, source: 'typed', status: 'ok', ...placed.balance, run_id: tx.run_id, recorded_at: tx.now})
-    for (const p of placed.payments) tx.change('payments', p.id, {in_balance: p.in_balance, in_balance_seq: p.in_balance === 'yes' ? seq : null}, 'amend')
+    if (same.length) throw new RuleError('confirm_included', 'still_included', same)
+    const last = currentBalance(book, account_id)
+    if (last?.as_of && q.as_of !== null && daysOf(q.as_of, tx.now, 0).last < daysOf(last.as_of, last.recorded_at, 0).first) older = {amount: last.amount!, as_of: last.as_of}
+    const {seq} = tx.insert('balances', {account_id, source: 'typed', status: 'ok', ...placed!.balance, run_id: tx.run_id, recorded_at: tx.now})
+    for (const p of placed!.payments) tx.change('payments', p.id, {in_balance: p.in_balance, in_balance_seq: p.in_balance === 'yes' ? seq : null}, 'amend')
     return {entity: 'balance', id: String(seq)}
   })
-  return {account_id, repeated, balance_number: Number(id)}
+  return {account_id, repeated, balance_number: Number(id), older: older as {amount: string, as_of: string} | null}
 }
 export function setReserve(tx: Tx, q: {unit: string, amount: string | null}) {
   const account_id = ensureAccount(tx, q.unit)
@@ -108,37 +169,62 @@ export function setReserve(tx: Tx, q: {unit: string, amount: string | null}) {
 }
 
 // ---- Payments
-// The same payment told to two programs, or to one again later, would be counted twice. Without a stated day, the day of recording stands for it;
-// and if one of the two has no stated day, it is also enough that both were told on the same day.
-// A stated day that had not ended in UTC was saved as the present time. In the east that day may already have been the next one.
-const mayBe = (paid_at: string | null, told: string) => paid_at === null ? [day(told)] : paid_at.endsWith('T23:59:59Z') ? [day(paid_at)]
-  : [day(paid_at), day(new Date(Date.parse(paid_at) + 14 * 3_600_000).toISOString())]
-const alreadyRecorded = (tx: Tx, p: {account_id: string, commitment_id: string | null, amount: string, paid_at: string | null}): string | undefined =>
-  tx.all(`SELECT id, paid_at, created_at FROM payments WHERE account_id = ? AND commitment_id IS ? AND amount = ? AND status = 'recorded' ORDER BY rowid DESC`,
-    p.account_id, p.commitment_id, p.amount).find(x => mayBe(x.paid_at, x.created_at).some(d => mayBe(p.paid_at, tx.now).includes(d)) ||
-      ((x.paid_at === null || p.paid_at === null) && day(x.created_at) === day(tx.now)))?.id
-export function savePayment(tx: Tx, q: Once & {unit: string | null, commitment_id: string | null, amount: string, paid_at: string | null, in_balance: InBalance | null, seen: number | null}) {
-  const commitment = q.commitment_id === null ? null : one(tx, 'commitments', q.commitment_id)
-  const unit = commitment ? tx.get('SELECT unit FROM accounts WHERE id = ?', commitment.account_id)!.unit : q.unit
-  if (q.unit !== null && q.unit !== unit) throw new RuleError('mixed_units', 'unit', [q.commitment_id!])
-  const account_id: string = commitment ? commitment.account_id : ensureAccount(tx, unit)
-  let conflict: string | null = null
-  // The number of the balance and a date filled in by the clock are no part of the comparison: a repeat may carry others.
-  const {id, repeated} = once(tx, 'record_payment', q, [unit, q.commitment_id, q.amount], () => {
-    const r = recordPayment(tx.book(), {account_id, amount: q.amount, now: tx.now, seen: q.seen, in_balance: q.in_balance, paid_at: q.paid_at, commitment_id: q.commitment_id})
+// The same payment told to two programs, or to one again later, would be counted twice. So it is asked whenever both may be from one day.
+// If one of the two has no stated day, less than 24 hours between the reports is enough too; if both have none, only that counts.
+// For a payment of a commitment a second entry lowers what is owed and shows too much money. A payment without a date may have been told
+// late, so there every day of the week before the report counts as well, also if both have no date.
+// The same day may be stated once in local time and once in UTC, or after midnight. So for a commitment neighbouring days count too, if
+// less than 20 hours lie between the reports: a payment that is made every day is not asked about.
+// Two payments that were each made with a hold of their own are two payments.
+const nextTo = (a: string, b: string) => Math.abs(Date.parse(a.slice(0, 10)) - Date.parse(b.slice(0, 10))) <= DAY_MS
+const alreadyRecorded = (tx: Tx, p: {account_id: string, commitment_id: string | null, amount: string, paid_at: string | null, hold_id: string | null}, week = p.commitment_id === null ? 0 : WEEK_MS): string | undefined =>
+  tx.all(`SELECT id, paid_at, created_at FROM payments WHERE account_id = ? AND commitment_id IS ? AND amount = ? AND status = 'recorded' AND (? IS NULL OR hold_id IS NULL) ORDER BY rowid DESC`,
+    p.account_id, p.commitment_id, p.amount, p.hold_id).find(x =>
+      (x.paid_at !== null || p.paid_at !== null || p.commitment_id !== null) && mayBeOneDay(toldOn(x.paid_at, x.created_at, week), toldOn(p.paid_at, tx.now, week)) ||
+      p.commitment_id !== null && x.paid_at !== null && p.paid_at !== null && tx.ms - Date.parse(x.created_at) < 20 * HOUR_MS && nextTo(x.paid_at, p.paid_at) ||
+      (x.paid_at === null || p.paid_at === null) && recent(tx, x.created_at))?.id
+export type SavePayment = Once & {unit: string | null, commitment_id: string | null, hold_id?: string | null, budget_id?: string | null, amount: string, paid_at: string | null, in_balance: InBalance | null, seen: number | null, still_included?: boolean, said_date?: string}
+export function savePayment(tx: Tx, q: SavePayment) {
+  const hold = q.hold_id == null ? null : one(tx, 'holds', q.hold_id), named = q.commitment_id === null ? null : one(tx, 'commitments', q.commitment_id)
+  const budget = q.budget_id == null ? null : one(tx, 'budgets', q.budget_id)
+  const unit = oneUnit(q.unit, [...(hold ? [{field: 'unit', id: hold.id, unit: unitOf(tx, hold.account_id)}] : []), ...(named ? [{field: 'unit', id: named.id, unit: unitOf(tx, named.account_id)}] : []),
+    ...(budget ? [{field: 'budget_id', id: budget.id, unit: budget.unit}] : [])])!
+  const account_id: string = (hold ?? named)?.account_id ?? ensureAccount(tx, unit)
+  // Of a hold it is known what it was for: its commitment, or the one it was turned into.
+  const commitment_id: string | null = q.commitment_id ?? hold?.commitment_id ?? (hold?.state === 'converted' ? tx.get('SELECT id FROM commitments WHERE from_hold = ?', hold.id)?.id : null) ?? null
+  // A hold that became a commitment is no hold of its own any more: its payments are payments of that commitment, whoever records them.
+  const own_hold = hold && hold.state !== 'converted' ? hold.id as string : null
+  let r: ReturnType<typeof recordPayment> | null = null
+  const paid = hold && !q.separate ? tx.get(`SELECT * FROM payments WHERE hold_id = ? AND status = 'recorded'`, hold.id) : undefined
+  if (paid && paid.amount !== q.amount) throw new Refusal('possible_repeat', 'separate', {say: 'hold_already_paid', id: paid.id})
+  if (paid) return {account_id, repeated: true, payment: paid, conflicts: paid.conflict ? [paid.conflict as string] : [], commitment: paid.commitment_id ? one(tx, 'commitments', paid.commitment_id) : null, hold: heldRow(tx, hold!.id), like: [], bills: []}
+  // The number of the balance is no part of the comparison: a repeat may carry another. The date is taken as it was said, not as the clock filled it in.
+  const {id, repeated} = once(tx, 'record_payment', q, [unit, q.commitment_id, q.amount, hold?.id ?? null, budget?.id ?? null, q.said_date ?? null], () => {
+    const book = tx.book(), last = currentBalance(book, account_id)
+    r = recordPayment(book, {account_id, amount: q.amount, now: tx.now, seen: q.seen, in_balance: q.in_balance, paid_at: q.paid_at, commitment_id: q.commitment_id, hold_id: q.hold_id, budget_id: q.budget_id, separate: q.separate, still_included: q.still_included,
+      ...(last?.as_of ? {balance_until: daysOf(last.as_of, last.recorded_at).last + 'T23:59:59Z'} : {})})
     if (r.already !== null) return {entity: 'payment', id: r.already}
     const row = tx.insert('payments', {id: newId('pay'), account_id, ...r.payment, in_balance_seq: r.payment.in_balance === 'yes' ? q.seen : null, external_ref: null,
       status: 'recorded', run_id: tx.run_id, revision: 1, created_at: tx.now})
+    if (r.hold) tx.change('holds', r.hold.id, {state: r.hold.state}, 'settle')
     if (r.commitment) { const {id, kind, ...change} = r.commitment; tx.change('commitments', id, change, kind) }
-    conflict = r.payment.conflict
     return {entity: 'payment', id: row.id}
-  }, () => alreadyRecorded(tx, {account_id, commitment_id: q.commitment_id, amount: q.amount, paid_at: q.paid_at}))
-  const payment = one(tx, 'payments', id)
-  return {account_id, repeated, payment, conflict: conflict ?? payment.conflict, commitment: payment.commitment_id ? one(tx, 'commitments', payment.commitment_id) : null}
+  }, () => {
+    // The same from this same program a moment ago is asked about whatever the date.
+    const near = tx.get(`SELECT id, created_at FROM payments WHERE run_id = ? AND account_id = ? AND commitment_id IS ? AND amount = ? AND hold_id IS ? AND (?6 IS NOT NULL OR ?5 IS NOT NULL OR budget_id IS ?7) AND status = 'recorded' ORDER BY rowid DESC LIMIT 1`,
+      tx.run_id, account_id, commitment_id, q.amount, own_hold, commitment_id, budget?.id ?? null)
+    if (near && Math.abs(tx.ms - Date.parse(near.created_at)) < REPEAT_MS) throw new Refusal('possible_repeat', 'separate', {id: near.id})
+    return alreadyRecorded(tx, {account_id, commitment_id, amount: q.amount, paid_at: q.paid_at, hold_id: own_hold})
+  })
+  const payment = one(tx, 'payments', id), done = r as ReturnType<typeof recordPayment> | null, fresh = done !== null && done.already === null
+  // Paid without naming a hold, although one for the same is still there: then the money is subtracted twice.
+  const like = fresh && !hold ? tx.all(`SELECT id FROM holds WHERE account_id = ? AND commitment_id IS ? AND amount = ? AND state IN ('active', 'paying') ORDER BY rowid`, account_id, commitment_id, q.amount).map(x => x.id as string) : []
+  return {account_id, repeated: repeated || !fresh, payment, conflicts: (fresh ? done.conflicts : payment.conflict ? [payment.conflict] : []) as string[], commitment: payment.commitment_id ? one(tx, 'commitments', payment.commitment_id) : null,
+    hold: hold && heldRow(tx, hold.id), like, bills: fresh && payment.commitment_id === null ? openBills(tx, account_id, q.amount) : []}
 }
 export function voidPayment(tx: Tx, id: string) {
   const row = one(tx, 'payments', id)
-  if (row.status === 'voided') return {account_id: row.account_id, repeated: true, payment: row, balance_needed: false, commitment: row.commitment_id ? one(tx, 'commitments', row.commitment_id) : null}
+  if (row.status === 'voided') return {account_id: row.account_id, repeated: true, counted: [] as Row[], in_doubt: [] as Row[], payment: row, balance_needed: false, had_hold: row.hold_id !== null, commitment: row.commitment_id ? one(tx, 'commitments', row.commitment_id) : null}
   let r: ReturnType<typeof undoPayment>
   try { r = undoPayment(tx.book(), id) } catch (e) {
     if (e instanceof RuleError || !(e instanceof DomainError) || e.code !== 'amount_out_of_range') throw e
@@ -146,44 +232,253 @@ export function voidPayment(tx: Tx, id: string) {
   }
   const payment = tx.change('payments', id, {status: r.payment.status}, 'void')
   if (r.commitment) { const {id, kind, ...change} = r.commitment; tx.change('commitments', id, change, kind) }
-  return {account_id: row.account_id, repeated: false, payment, balance_needed: r.balance_needed, commitment: row.commitment_id ? one(tx, 'commitments', row.commitment_id) : null}
+  const counted = recount(tx, r.payments), in_doubt = r.check_outstanding.map(p => one(tx, 'payments', p))
+  return {account_id: row.account_id, repeated: false, counted, in_doubt, payment, balance_needed: r.balance_needed, had_hold: row.hold_id !== null, commitment: row.commitment_id ? one(tx, 'commitments', row.commitment_id) : null}
+}
+
+// ---- Budgets
+export function addBudget(tx: Tx, q: Once & {unit: string, amount: string, period: string, label: string | null}) {
+  const account_id = ensureAccount(tx, q.unit)
+  const {id, repeated} = once(tx, 'set_budget', q, [q.unit, q.amount, q.period, q.label], () => {
+    if (tx.get(`SELECT count(*) AS n FROM budgets WHERE status = 'open'`)!.n >= MAX_BUDGETS) throw new Refusal('too_many_budgets')
+    return {entity: 'budget', id: tx.insert('budgets', {id: newId('bud'), unit: q.unit, account_id: null, label: q.label, limit_amount: q.amount, period: q.period, status: 'open', revision: 1, created_at: tx.now}).id}
+  }, () => {
+    // Several agents share one budget, so a second one of the same name is usually the same one told twice.
+    const twin = tx.get(`SELECT id FROM budgets WHERE unit = ? AND period = ? AND label IS ? AND status = 'open' ORDER BY rowid DESC LIMIT 1`, q.unit, q.period, q.label)
+    if (twin) throw new Refusal('possible_repeat', 'separate', {say: 'budget_exists', entity: 'budget', id: twin.id})
+    return undefined
+  })
+  return {account_id, repeated, budget: one(tx, 'budgets', id)}
+}
+export function changeBudget(tx: Tx, q: {id: string, revision: number, amount?: string, label?: string | null, status?: string}) {
+  const row = one(tx, 'budgets', q.id), account_id = ensureAccount(tx, row.unit)
+  if (row.revision !== q.revision) throw new Refusal('stale_revision', 'revision', {say: 'stale_budget', budget: row})
+  if (q.status === 'open' && row.status !== 'open' && tx.get(`SELECT count(*) AS n FROM budgets WHERE status = 'open'`)!.n >= MAX_BUDGETS) throw new Refusal('too_many_budgets')
+  const patch = Object.fromEntries(Object.entries({limit_amount: q.amount, label: q.label, status: q.status}).filter(([k, v]) => v !== undefined && row[k] !== v))
+  const forget = q.label !== undefined && row.label !== null && row.label !== q.label
+  if (forget) tx.run('UPDATE requests SET body_sha256 = ? WHERE entity_id = ?', NO_HASH, q.id)
+  return {account_id, budget: Object.keys(patch).length ? tx.change('budgets', q.id, patch, Object.keys(patch).join() === 'label' ? 'label' : 'amend') : row, forget: forget || q.label === null}
+}
+// A budget with what is used in each period. `at`: the period a change was about.
+export type Touched = {id: string, at?: string | null}
+export type BudgetView = Row & {periods: {month: string | null, used: string, left: string, over: string}[]}
+export function budgetViews(tx: Tx, book: Book, rows: Row[], keep: (budget: Row, use: {month: string | null, over: boolean}) => boolean = () => true): BudgetView[] {
+  return rows.map(b => ({...b, periods: budgetPeriods(book, b.id, tx.now).map(p => budgetUse(book, b.id, p, '0', tx.now)).filter(u => keep(b, {month: u.month, over: u.verdict !== 'fits'}))
+    .map(u => ({month: u.month, used: u.used, left: u.left, over: u.shortfall}))})) as BudgetView[]
+}
+// What an answer shows of the budgets of one currency: those the call was about, and beside them every one that is exceeded now or later.
+function budgetsFor(tx: Tx, book: Book, unit: string, touched: Touched[], all: boolean): BudgetView[] {
+  const rows = tx.all('SELECT * FROM budgets WHERE unit = ? ORDER BY rowid', unit), present = tx.now.slice(0, 7), about = (id: string) => touched.filter(t => t.id === id)
+  return budgetViews(tx, book, rows.filter(b => b.status === 'open' || about(b.id).length), (b, {month, over}) => {
+    const named = about(b.id), dated = named.some(t => t.at && t.at !== 'undated')
+    return named.some(t => t.at === month) || month === null && (named.length > 0 || all || over) || month === present && (all || named.length > 0 && !dated) || over && (named.length > 0 || month! >= present)
+  }).filter(b => b.periods.length)
+}
+export function listBudgets(tx: Tx, q: {unit: string | null, status: string | null}) {
+  const rows = tx.all('SELECT * FROM budgets WHERE (?1 IS NULL OR unit = ?1) AND (?2 IS NULL OR status = ?2) ORDER BY unit, rowid', q.unit, q.status)
+  return budgetViews(tx, tx.book(), rows)
+}
+
+// ---- Money on hold
+// The run of a hold that came with a records file. Nobody here made it.
+const FROM_FILE = 'file_'
+const ENDS = {active: 'active', paying: 'paying', settled: 'paid', converted: 'committed', released: 'released', expired: 'expired'} as Record<string, string>
+// A hold as an answer shows it: with the time left, and whether it was made by this same program run.
+export const holdNow = (tx: Tx, h: Row) => { const left = timeLeft(h as HoldRow, tx.up); return {...h, unit: unitOf(tx, h.account_id), shown: ENDS[h.state], minutes_left: h.state === 'active' ? Math.floor(left / 60_000) : null,
+  ends_about: h.state === 'active' ? utc(tx.ms + left) : null, own: h.run_id === tx.run_id, from_file: h.run_id.startsWith(FROM_FILE)} as Row }
+const heldRow = (tx: Tx, id: string) => holdNow(tx, one(tx, 'holds', id))
+// The other live holds for the same commitment, as an answer shows them.
+// Payments recorded for an open commitment that do not count fully for it. Only records from before that rule have them. Nothing is
+// changed there without a word, but whoever is about to pay has to know.
+const leftOut = (tx: Tx, commitment_id: string | null): Row[] => commitment_id === null || one(tx, 'commitments', commitment_id).status !== 'open' ? [] : notCounted(tx.book(), commitment_id) as Row[]
+const beside = (tx: Tx, commitment_id: string | null, except: string | null = null): Row[] => commitment_id === null ? [] : holdsOn(tx.book(), commitment_id).filter(h => h.id !== except).map(h => holdNow(tx, h as Row))
+const budgetOfHold = (tx: Tx, h: Row): Touched[] => { const from = h.commitment_id ? one(tx, 'commitments', h.commitment_id) : h; return from.budget_id ? [{id: from.budget_id, at: from.budget_period}] : [] }
+
+// Money that goes out without naming a commitment may be for one that is saved, or for something that another agent pays or has paid.
+// Nothing links them, so the amount and the label are compared: with commitments that are open or were paid within the last 7 days, with
+// payments recorded in that time and with live holds. The same amount and label is a question, the same amount alone a remark.
+// Money held for a commitment is compared as well, but only with payments and holds that name none: the others are counted by their ID.
+// `whole`: what a commitment was in all, if a part of it is paid.
+const lately = (tx: Tx, p: Row) => tx.ms - Date.parse(p.created_at) < WEEK_MS
+export type Alike = {kind: 'commitment' | 'payment' | 'hold', row: Row, label: string | null, named: boolean, whole: string | null}
+// Labels that look the same are the same: forms of one letter, capitals and spaces of any kind make no difference. What is saved stays as typed.
+const word = (label: string) => label.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase()
+function alike(tx: Tx, hold: Row, new_label: string | null = null): Alike[] {
+  const book = tx.book() as unknown as Record<'commitments' | 'payments' | 'holds', Row[]>, mine = (x: Row) => x.account_id === hold.account_id
+  const label = (list: Row[], id: string | null) => list.find(x => x.id === id)?.label ?? null
+  const own: string | null = hold.commitment_id, words = [hold.label, new_label, label(book.commitments, own)].filter(x => x !== null).map(word), other = (x: Row) => own === null || x.commitment_id === null
+  const paid = book.payments.filter(p => mine(p) && p.status === 'recorded' && other(p))
+  // The newest payments first: only the first of a long list are shown, and of these the user may not know yet.
+  const rows = [
+    ...paid.filter(p => p.amount === hold.amount && lately(tx, p)).reverse().map(row => ({kind: 'payment' as const, row, label: label(book.commitments, row.commitment_id) ?? label(book.holds, row.hold_id), whole: null})),
+    ...(own !== null ? [] : book.commitments.filter(mine)).flatMap(row => { const its = paid.filter(p => p.commitment_id === row.id), whole = total([row.outstanding, ...its.map(p => p.covered ?? '0')])
+      return (row.status === 'open' || row.status === 'settled' && its.some(p => lately(tx, p))) && [row.outstanding, whole].includes(hold.amount) ? [{kind: 'commitment' as const, row, label: row.label as string | null, whole: whole === row.outstanding ? null : whole}] : [] }),
+    ...book.holds.filter(h => mine(h) && h.id !== hold.id && other(h) && h.amount === hold.amount && (h.state === 'active' || h.state === 'paying')).map(h => ({kind: 'hold' as const, row: holdNow(tx, h), label: h.label ?? label(book.commitments, h.commitment_id), whole: null}))]
+    .map(x => ({...x, named: x.label !== null && words.includes(word(x.label))}))
+  return [...rows.filter(x => x.named), ...rows.filter(x => !x.named)]
+}
+// Open commitments of just this amount, so that the agent can name the one that is meant.
+const openBills = (tx: Tx, account_id: string, amount: string): Row[] => tx.all(`SELECT * FROM commitments WHERE account_id = ? AND outstanding = ? AND status = 'open' ORDER BY due_at IS NULL, due_at, rowid`, account_id, amount)
+
+export type HoldFunds = Once & Asked & {ttl_ms: number, label: string | null}
+// Check and hold in one step. What does not fit is not held, and the answer is the same as that of a check.
+export function holdFunds(tx: Tx, q: HoldFunds) {
+  const {unit, commitment, account_id} = asked(tx, q)
+  if (account_id === null) return {...keepCheck(tx, q, unit, null, commitment, null), hold: null, repeated: false, bills: []}
+  let decision: Decision | null = null, book: Book
+  const {id, repeated} = once(tx, 'hold_funds', q, [unit, q.commitment_id, q.budget_id, q.amount, q.budget_only, q.label], () => {
+    book = tx.book()
+    const planned = planHold(book, {account_id, amount: q.amount, now: tx.now, commitment_id: q.commitment_id, budget_id: q.budget_id, budget_only: q.budget_only, ttl_ms: q.ttl_ms, separate: q.separate}, tx.up)
+    decision = planned.decision
+    if (!planned.hold) return null
+    return {entity: 'hold', id: tx.insert('holds', {id: newId('hld'), ...planned.hold, label: q.label, run_id: tx.run_id, revision: 1, created_at: tx.now}).id}
+  })
+  const hold = id === null ? null : heldRow(tx, id)
+  if (!repeated) return {...keepCheck(tx, q, unit, account_id, commitment, decision, id), hold, repeated, bills: q.commitment_id === null ? openBills(tx, account_id, q.amount) : []}
+  // What became of the hold since, because "nothing new was held" must not lead to a second payment.
+  return {unit, account_id, decision: null, commitment, hold, repeated, beside: [], left_out: [], bills: [], paid: tx.get(`SELECT 1 FROM payments WHERE hold_id = ? AND status = 'recorded'`, id) !== undefined,
+    made: hold!.state === 'converted' ? tx.get('SELECT id FROM commitments WHERE from_hold = ?', id)?.id as string : null, view: view(tx, account_id, tx.book(), budgetOfHold(tx, hold!))}
+}
+const shownHold = (tx: Tx, id: string, more: Row = {}) => { const hold = heldRow(tx, id); return {account_id: hold.account_id as string, hold, touched: budgetOfHold(tx, hold), ...more} as {account_id: string, hold: Row, touched: Touched[]} & Row }
+// A file is a copy: the payment may have been made since, or the same hold may be in use where the file came from.
+function mayBeElsewhere(tx: Tx, row: Row, same: Alike[] = []) {
+  if (row.run_id.startsWith(FROM_FILE)) throw new Refusal('hold_from_file', 'not_paid', {id: row.id, alike: same, opened: tx.get(`SELECT at FROM changes WHERE entity = 'hold' AND entity_id = ? ORDER BY seq LIMIT 1`, row.id)!.at})
+}
+export function beginPayment(tx: Tx, q: {id: string, request_key: string, pay_anyway?: boolean, not_paid?: boolean}) {
+  const row = one(tx, 'holds', q.id)
+  // The same key from another program run is no proof that it is the same payer: agents choose alike.
+  if (row.state === 'paying' && tx.get(`SELECT run_id FROM changes WHERE entity = 'hold' AND entity_id = ? AND kind = 'start_payment' ORDER BY seq DESC LIMIT 1`, q.id)?.run_id !== tx.run_id) throw new RuleError('already_started', 'hold_id', [q.id])
+  const book = tx.book(), r = startPayment(book, q.id, q.request_key, {now: tx.now, anyway: q.pay_anyway})
+  const same = alike(tx, row), left_out = leftOut(tx, row.commitment_id)
+  if (!r.repeat && !q.not_paid) {
+    mayBeElsewhere(tx, row, same)
+    if (left_out.length) throw new Refusal('payment_left_out', 'not_paid', {id: q.id, payments: left_out.map(p => p.id), alike: same})
+    if (same.some(x => x.named)) throw new Refusal('maybe_the_same', 'not_paid', {id: q.id, alike: same})
+  }
+  if (r.change) tx.change('holds', q.id, r.change, 'start_payment')
+  // The answer of the user was given for what was saved then. So everything alike is shown again, and what came since with it.
+  return shownHold(tx, q.id, {repeated: r.repeat, foreign: row.run_id !== tx.run_id, again: r.again, beside: beside(tx, row.commitment_id, q.id), left_out, alike: same})
+}
+export const lookAgain = (tx: Tx, id: string) => checkAgain(tx.book(), id, tx.now)
+export function prolongHold(tx: Tx, q: {id: string, ttl_ms: number}) {
+  one(tx, 'holds', q.id)
+  const change = extendHold(tx.book(), q.id, q.ttl_ms, tx.up)
+  tx.change('holds', q.id, change, 'extend')
+  return shownHold(tx, q.id, {longer: change.left_ms > q.ttl_ms})
+}
+export function endHold(tx: Tx, q: {id: string, not_paid?: boolean, other_agent?: boolean, remove_label?: boolean}) {
+  const row = one(tx, 'holds', q.id), only_label = q.remove_label === true && (row.state === 'settled' || row.state === 'converted')
+  const r = only_label ? {repeat: true, change: null} : releaseHold(tx.book(), q.id, {run_id: tx.run_id, not_paid: q.not_paid, other_run: q.other_agent})
+  if (r.change) tx.change('holds', q.id, r.change, 'release')
+  if (q.remove_label && row.label !== null) { tx.change('holds', q.id, {label: null}, 'label'); tx.run('UPDATE requests SET body_sha256 = ? WHERE entity_id = ?', NO_HASH, q.id) }
+  return shownHold(tx, q.id, {repeated: r.repeat, forget: q.remove_label === true})
+}
+// The hold names what was made of it, so a repeat finds the commitment.
+export function holdToCommitment(tx: Tx, q: {id: string, due_at: string | null, category: string, label: string | null, not_paid?: boolean}) {
+  const row = one(tx, 'holds', q.id), made = row.state === 'converted' ? tx.get('SELECT * FROM commitments WHERE from_hold = ?', q.id) : undefined
+  if (made) return shownHold(tx, q.id, {repeated: true, commitment: made, touched: made.budget_id ? [{id: made.budget_id, at: made.budget_period}] : []})
+  const r = commitHold(tx.book(), q.id, q.due_at)
+  if (!q.not_paid) {
+    // The question that start_payment would have asked: later the new commitment is named by its ID, and nobody would ask it again.
+    const same = alike(tx, row, q.label)
+    mayBeElsewhere(tx, row, same)
+    if (same.some(x => x.named)) throw new Refusal('maybe_the_same', 'not_paid', {say: 'commit_the_same', id: q.id, alike: same})
+  }
+  // The text moves with the money, so that it stands in one place only and can be removed there.
+  tx.change('holds', q.id, {state: r.hold.state, label: null}, 'convert')
+  if (row.label !== null) tx.run('UPDATE requests SET body_sha256 = ? WHERE entity_id = ?', NO_HASH, q.id)
+  const commitment = tx.insert('commitments', {id: newId('obl'), category: q.category, label: q.label ?? row.label, ...r.commitment, source_ns: null, source_id: null, revision: 1, created_at: tx.now})
+  return shownHold(tx, q.id, {repeated: false, commitment, forget: row.label !== null, touched: commitment.budget_id ? [{id: commitment.budget_id, at: commitment.budget_period}] : []})
+}
+export function listHolds(tx: Tx, q: {unit: string | null, status: 'live' | 'ended' | 'all', skip: number, limit: number}) {
+  const live = (h: {state: string}) => h.state === 'active' || h.state === 'paying', texts = new Map(tx.all('SELECT h.id, h.label, h.agent, h.created_at, c.label AS commitment_label, c.status AS commitment_status FROM holds h LEFT JOIN commitments c ON c.id = h.commitment_id').map(x => [x.id, x]))
+  const unit = new Map(tx.all('SELECT id, unit FROM accounts').map(a => [a.id, a.unit]))
+  // As they are at this moment, which may be later than what is stored.
+  const rows = tx.book().holds.filter(h => (q.unit === null || unit.get(h.account_id) === q.unit) && (q.status === 'all' || live(h) === (q.status === 'live'))).reverse()
+  const book = tx.book(), others = (h: HoldRow) => live(h) && h.commitment_id !== null && holdsOn(book, h.commitment_id).length > 1
+  return {total: rows.length, rows: rows.slice(q.skip, q.skip + q.limit).map(h => holdNow(tx, {...h, ...texts.get(h.id), live: live(h), shared: others(h)}))}
 }
 
 // ---- Reading
 export type View = ReturnType<typeof view>
 // One account with everything an answer needs. Four periods that do not overlap, and those without a date.
-export function view(tx: Tx, account_id: string, book: Book = tx.book()) {
+export function view(tx: Tx, account_id: string, book: Book = tx.book(), touched: Touched[] = [], all = false) {
   const p = position(book, account_id, tx.now), week = schedule(book, account_id, tx.now, 7)
   const later = schedule({...book, commitments: book.commitments.filter(c => week.groups[c.id] === 'due_later')}, account_id, tx.now, 30)
   const balance_needed = book.payments.some(x => x.account_id === account_id && x.status === 'voided' && x.in_balance === 'yes')      // the balance contains a payment that was undone
   return {position: p, open: Object.keys(week.groups).length, as_of: tx.now, balance_needed,
+    budgets: budgetsFor(tx, book, p.unit, touched, all), started: startedInDoubt(book, account_id).map(h => ({id: h.id, amount: h.amount})),
     schedule: {overdue: week.overdue, due_in_days_0_to_7: week.due_within, due_in_days_8_to_30: later.due_within, due_after_day_30: later.due_later, without_due_date: week.undated}}
 }
 export const views = (tx: Tx, unit: string | null) => {
   const book = tx.book()
-  return tx.all(`SELECT id FROM accounts WHERE status = 'open' AND (? IS NULL OR unit = ?) ORDER BY unit, rowid`, unit, unit).map(a => view(tx, a.id, book))
+  return tx.all(`SELECT id FROM accounts WHERE status = 'open' AND (? IS NULL OR unit = ?) ORDER BY unit, rowid`, unit, unit).map(a => view(tx, a.id, book, [], true))
 }
-// The side of a decision that an answer quotes. If the commitment itself could be paid and only the part above it
-// does not fit, that is the account: the other side has no shortfall.
-export const quoted = (d: ReturnType<typeof decide> | null) => d === null ? null : d.verdict === 'does_not_fit' && d.cash?.verdict !== 'does_not_fit' ? d.account : d.cash ?? d.account
-export function check(tx: Tx, q: {unit: string | null, commitment_id: string | null, amount: string}) {
-  const commitment = q.commitment_id === null ? null : one(tx, 'commitments', q.commitment_id)
-  const unit: string = commitment ? tx.get('SELECT unit FROM accounts WHERE id = ?', commitment.account_id)!.unit : q.unit!
-  if (q.unit !== null && q.unit !== unit) throw new RuleError('mixed_units', 'unit', [q.commitment_id!])
-  const account_id = commitment ? commitment.account_id : accountOf(tx, unit)     // a question never creates an account
-  const book = tx.book(), decision = account_id === null ? null : decide(book, {account_id, amount: q.amount, now: tx.now, commitment_id: q.commitment_id})
-  const p = decision?.position
+// What a decision says about the money, and what about the budget. Only what is new spending counts for the budget and the account.
+export function sides(d: Decision) {
+  const fails = (x: {verdict: string} | null) => x?.verdict === 'does_not_fit', spends = d.commitment === null || d.commitment.extra !== '0'
+  const account = spends && fails(d.account), cash = fails(d.cash)
+  return {budget: spends && fails(d.budget), money: account || cash,
+    // The side that an answer quotes. If the commitment itself could be paid and only the part above it does not fit, that is the
+    // account: the other side has no shortfall.
+    quoted: account && !cash ? d.account : d.cash ?? d.account}
+}
+export type Asked = {unit: string | null, commitment_id: string | null, budget_id: string | null, budget_only: boolean, amount: string}
+// Which currency a question is about, and its account. A question never creates one.
+function asked(tx: Tx, q: Pick<Asked, 'unit' | 'commitment_id' | 'budget_id'>) {
+  const commitment = q.commitment_id === null ? null : one(tx, 'commitments', q.commitment_id), budget = q.budget_id === null ? null : one(tx, 'budgets', q.budget_id)
+  const unit = oneUnit(q.unit, [...(commitment ? [{field: 'unit', id: commitment.id, unit: unitOf(tx, commitment.account_id)}] : []), ...(budget ? [{field: 'budget_id', id: budget.id, unit: budget.unit}] : [])])!
+  return {unit, commitment, account_id: commitment ? commitment.account_id as string : accountOf(tx, unit)}
+}
+// Every check is kept as it was, figures only, also the one that a hold was made with.
+function keepCheck(tx: Tx, q: Asked, unit: string, account_id: string | null, commitment: Row | null, decision: Decision | null, hold_id: string | null = null) {
+  const p = decision?.position, use = decision?.budget
   const result = {missing: decision ? decision.missing : ['balance', 'reserve'], balance: p?.balance?.amount ?? null, balance_number: p?.balance?.seq ?? null, reserve: p?.reserve ?? null,
-    committed: p?.committed ?? null, available: p?.available ?? null, after: decision?.account?.after ?? null, shortfall: quoted(decision)?.shortfall ?? null}
-  tx.run('INSERT INTO checks (at, run_id, unit, account_id, commitment_id, amount, verdict, rules, after_change, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(seq), 0) FROM changes), ?)',
-    tx.now, tx.run_id, unit, account_id, q.commitment_id, q.amount, decision?.verdict ?? 'unknown', RULES, JSON.stringify(result))
+    committed: p?.committed ?? null, available: p?.available ?? null, after: decision?.account?.after ?? null, shortfall: decision ? sides(decision).quoted?.shortfall ?? null : null,
+    ...(p && p.held !== '0' ? {held: p.held} : {}), ...(use ? {budget: {month: use.month, limit: use.limit, used: use.used, after: use.after}} : {}), ...(q.budget_only ? {budget_only: true} : {})}
+  tx.run('INSERT INTO checks (at, agent, run_id, unit, account_id, commitment_id, budget_id, hold_id, amount, verdict, rules, after_change, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(seq), 0) FROM changes), ?)',
+    tx.now, tx.agent, tx.run_id, unit, account_id, q.commitment_id, use?.budget_id ?? q.budget_id, hold_id, q.amount, decision?.verdict ?? 'unknown', RULES, JSON.stringify(result))
   tx.run('DELETE FROM checks WHERE id <= (SELECT max(id) FROM checks) - ?', KEPT_CHECKS)
-  return {unit, account_id, decision, commitment, view: account_id === null ? null : view(tx, account_id, book)}
+  return {unit, account_id, decision, commitment, beside: beside(tx, q.commitment_id, hold_id), left_out: leftOut(tx, q.commitment_id), budget: use ? one(tx, 'budgets', use.budget_id) : null,
+    view: account_id === null ? null : view(tx, account_id, tx.book(), use ? [{id: use.budget_id, at: use.month ?? use.period}] : [])}
+}
+export function check(tx: Tx, q: Asked) {
+  const {unit, commitment, account_id} = asked(tx, q)
+  const decision = account_id === null ? null : decide(tx.book(), {account_id, amount: q.amount, now: tx.now, commitment_id: q.commitment_id, budget_id: q.budget_id, budget_only: q.budget_only})
+  return keepCheck(tx, q, unit, account_id, commitment, decision)
+}
+// ---- What if
+export type WhatIf = {unit: string | null, commitment_id: string | null, change: LocalChange | null, payment: string | null}
+// One change tried on a copy of the records, and one more payment beside it. Nothing is written, not even the question.
+// What a saved record would refuse is refused here too, so that a what-if never shows a state that cannot be reached.
+export function whatIf(tx: Tx, q: WhatIf) {
+  const {unit, commitment, account_id} = asked(tx, {unit: q.unit, commitment_id: q.commitment_id, budget_id: null})
+  if (account_id === null) return {unit, commitment, before: null, after: null, payment: null, holds: []}
+  const book = tx.book(), c = q.change, holds = commitment ? beside(tx, commitment.id, '') : [], held = holds.map(h => h.id), without = (v: ReturnType<typeof view>) => ({...v, budgets: []})
+  const before = without(view(tx, account_id, book)), budgets = book.budgets.some(b => b.unit === unit && b.status === 'open')
+  if (commitment && commitment.status !== 'open') throw new RuleError('commitment_closed', 'commitment_id', [commitment.id])
+  if (c?.kind === 'cancel') try { closeCommitment(book, c.id, 'cancelled') } catch (e) {
+    if (e instanceof RuleError && e.code === 'commitment_held') throw new Refusal('commitment_held', 'commitment_id', {say: 'whatif_cancel_held', id: c.id, holds: held})      // a question is no reason to release a hold
+    throw e
+  }
+  if (c?.kind === 'move_due_date') amendCommitment(book, c.id, {due_at: c.due_at})
+  if (c?.kind === 'pay' && BigInt(c.amount) > BigInt(commitment!.outstanding)) throw new Refusal('more_than_open', 'amount', {id: c.id})
+  try {
+    const r = simulateLocal({book, account_id, now: tx.now, notice: ''}, [...(c ? [c] : []), ...(q.payment === null ? [] : [{kind: 'proposal' as const, amount: q.payment}])])
+    return {unit, commitment, before, after: without(view(tx, account_id, r.book)), payment: r.proposal, budgets, holds}
+  } catch (e) {
+    if (!(e instanceof ScenarioError)) throw e
+    if (e.code === 'baseline_unavailable') return {unit, commitment, before, after: null, payment: null, budgets, holds}
+    if (e.code === 'commitment_held') throw new Refusal('commitment_held', 'commitment_id', {say: 'whatif_held', id: q.commitment_id, holds: held})
+    if (e.code === 'negative_balance') throw new Refusal('below_zero', 'amount')
+    if (e.code === 'invalid_amount') throw new Refusal('amount_out_of_range', 'amount')      // only the size is left: everything else was read before
+    throw e
+  }
 }
 export function listCommitments(tx: Tx, q: {unit: string | null, status: string | null, skip: number, limit: number}) {
   const where = `FROM commitments c JOIN accounts a ON a.id = c.account_id WHERE (?1 IS NULL OR a.unit = ?1) AND (?2 IS NULL OR c.status = ?2)`
-  return {total: tx.get(`SELECT count(*) AS n ${where}`, q.unit, q.status)!.n as number,
-    rows: tx.all(`SELECT c.*, a.unit ${where} ORDER BY a.unit, c.due_at IS NULL, c.due_at, c.rowid LIMIT ?3 OFFSET ?4`, q.unit, q.status, q.limit, q.skip)}
+  return {total: tx.get(`SELECT count(*) AS n ${where}`, q.unit, q.status)!.n as number, closed: tx.get(`SELECT count(*) AS n ${where} AND c.status <> 'open'`, q.unit, null)!.n as number,
+    rows: tx.all(`SELECT c.*, a.unit, (SELECT label FROM budgets b WHERE b.id = c.budget_id) AS budget_label ${where} ORDER BY a.unit, c.due_at IS NULL, c.due_at, c.rowid LIMIT ?3 OFFSET ?4`, q.unit, q.status, q.limit, q.skip)}
 }
 export function listPayments(tx: Tx, q: {commitment_id: string | null, unit: string | null, status: string | null, skip: number, limit: number}) {
   if (q.commitment_id !== null) one(tx, 'commitments', q.commitment_id)
@@ -196,7 +491,7 @@ export function info(tx: Tx) {
   const count = (sql: string) => tx.get(`SELECT count(*) AS n FROM ${sql}`)!.n as number
   const {workspace_id, created_at} = tx.get('SELECT workspace_id, created_at FROM meta')!
   return {workspace_id, created_at, format: tx.get('PRAGMA user_version')!.user_version as number, units: tx.all('SELECT DISTINCT unit FROM accounts ORDER BY unit').map(r => r.unit as string),
-    commitments: count('commitments'), payments: count('payments'), checks: count('checks')}
+    commitments: count('commitments'), payments: count('payments'), checks: count('checks'), budgets: count('budgets'), holds: tx.book().holds.filter(h => h.state === 'active' || h.state === 'paying').length}
 }
 
 // ---- The records file
@@ -207,6 +502,11 @@ export function exportRecords(tx: Tx) {
   const without = (row: Row, ...names: string[]) => Object.fromEntries(Object.entries(row).filter(([k]) => !names.includes(k)))
   const newest = (table: string, account_id: string, more = '') => tx.get(`SELECT * FROM ${table} WHERE account_id = ? ${more} ORDER BY seq DESC LIMIT 1`, account_id)
   // Everything a row holds is handed over, also what the file has no place for: the writer then refuses it by name.
+  // Holds that have ended are history, as earlier balances and checks are. Nothing that counts hangs on them. The caller says how many.
+  const all = tx.book().holds, ended = all.filter(h => h.state !== 'active' && h.state !== 'paying').length, texts = new Map(pick('holds').map(h => [h.id, h]))
+  const newest_seq = (account_id: string) => newest('balances', account_id, `AND status = 'ok'`)?.seq ?? 0
+  const live = all.filter(h => h.state === 'active' || h.state === 'paying').map(h => ({...without(h, 'boot_id', 'up_ms', 'paying_key', 'paying_after', 'run_id', 'agent'), label: texts.get(h.id)!.label,
+    left_ms: h.state === 'active' ? timeLeft(h, tx.up) : h.left_ms, newer_balance: h.state === 'paying' && newest_seq(h.account_id) > h.paying_after!}))
   const file = {
     format: RECORDS_FORMAT, version: RECORDS_VERSION, scale: RECORDS_SCALE, workspace_id,
     revision: tx.get('SELECT revision FROM meta')!.revision, saved_at: tx.now,
@@ -214,11 +514,11 @@ export function exportRecords(tx: Tx) {
       const b = newest('balances', a.id, `AND status = 'ok'`), r = newest('reserves', a.id)
       return {...a, is_default: a.is_default === 1, balance: b ? {amount: b.amount, as_of: b.as_of, recorded_at: b.recorded_at} : null, reserve: r && r.amount !== null ? {amount: r.amount, recorded_at: r.recorded_at} : null}
     }),
-    commitments: pick('commitments'), payments: pick('payments').map(p => without(p, 'in_balance_seq', 'agent', 'run_id')), holds: pick('holds'), budgets: pick('budgets')
+    commitments: pick('commitments').map(c => without(c, 'from_hold')), payments: pick('payments').map(p => without(p, 'in_balance_seq', 'agent', 'run_id', 'hold_id')), budgets: pick('budgets'), holds: live
   }
   const written = writeRecords(file as unknown as Records, tx.now)
   if (!written.ok) throw new Refusal(written.code === 'unsupported' ? 'export_unsupported' : 'export_failed', null, {reason: written.code, place: written.field, names: written.names})
-  return written
+  return {...written, ended_holds: ended}
 }
 export function importRecords(tx: Tx, text: string) {
   if (tx.get('SELECT 1 FROM changes LIMIT 1')) throw new Refusal('workspace_not_empty')
@@ -228,14 +528,19 @@ export function importRecords(tx: Tx, text: string) {
   const seqs = new Map<string, number>()
   for (const {balance, reserve, is_default, ...a} of records.accounts) {
     tx.insert('accounts', {...a, is_default: 1})
-    if (balance) seqs.set(a.id, tx.insert('balances', {account_id: a.id, source: 'typed', status: 'ok', ...balance, run_id: tx.run_id}).seq)
-    if (reserve) tx.insert('reserves', {account_id: a.id, ...reserve, run_id: tx.run_id})
+    if (balance) seqs.set(a.id, tx.insert('balances', {account_id: a.id, source: 'typed', status: 'ok', ...balance, agent: null, run_id: tx.run_id}).seq)
+    if (reserve) tx.insert('reserves', {account_id: a.id, ...reserve, agent: null, run_id: tx.run_id})
   }
-  for (const c of records.commitments) tx.insert('commitments', {...c, budget_id: null, budget_period: null, from_hold: null, source_ns: null, source_id: null})
-  for (const p of records.payments) tx.insert('payments', {...p, hold_id: null, budget_id: null, budget_period: null, external_ref: null, run_id: tx.run_id,
+  for (const b of records.budgets ?? []) tx.insert('budgets', b)
+  for (const c of records.commitments) tx.insert('commitments', {budget_id: null, budget_period: null, ...c, from_hold: null, source_ns: null, source_id: null})
+  for (const p of records.payments) tx.insert('payments', {budget_id: null, budget_period: null, ...p, hold_id: null, external_ref: null, agent: null, run_id: tx.run_id,
     in_balance_seq: p.in_balance === 'yes' ? seqs.get(p.account_id) ?? null : null})
+  // A hold goes on with the time it had left when the file was made. It belongs to nobody who runs now, and nobody can repeat the start of its payment.
+  const from = newId('file')
+  for (const {newer_balance, ...h} of records.holds ?? []) tx.insert('holds', {...h, agent: null, boot_id: tx.up.boot_id, up_ms: tx.up.up_ms, run_id: from,
+    paying_key: h.state === 'paying' ? newId('key') : null, paying_after: h.state === 'paying' ? newer_balance ? 0 : seqs.get(h.account_id) ?? 0 : null})
   // It is the same workspace, so it keeps its name and its number. The next change counts on from there.
   tx.run('UPDATE meta SET workspace_id = ?', records.workspace_id)
   tx.revision.set = records.revision
-  return read.contents
+  return {...read.contents, saved_at: records.saved_at}
 }

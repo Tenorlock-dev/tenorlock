@@ -51,7 +51,7 @@ test('NPK1. the build gives the same bytes twice, from the one engine and the sh
   const code = readFileSync(join(a, FILE), 'utf8')
   assert.ok(code === readFileSync(join(b, FILE), 'utf8'))
   assert.deepEqual(own, ['packages/mcp/main.ts', 'packages/mcp/package.json', 'src/claims.ts', 'src/core.ts', 'src/local-mcp/format.ts', 'src/local-mcp/server.ts', 'src/local-mcp/store.ts',
-    'src/local-mcp/tools.ts', 'src/local-mcp/workspace.ts', 'src/public-mcp/check-payment.ts', 'src/public-mcp/server.ts', 'src/records.ts'])
+    'src/local-mcp/tools.ts', 'src/local-mcp/workspace.ts', 'src/public-mcp/check-payment.ts', 'src/public-mcp/server.ts', 'src/records.ts', 'src/scenarios.ts'])
   assert.match(code, /^#!\/usr\/bin\/env node\n/)
   assert.deepEqual([...code.matchAll(/^import .* from ["']([^"']+)["']/gm)].map(m => m[1]), ['node:process', 'node:crypto', 'node:fs', 'node:os', 'node:path'])
   // The part for saved figures is loaded with the first call that needs it. Nothing else is loaded while running.
@@ -89,6 +89,9 @@ test('NPK3. the packed file holds exactly six files, and its package.json has no
   assert.ok(readFileSync(join(open, 'CHANGELOG.md'), 'utf8').includes(`\n## ${published.version}\n`))
   assert.deepEqual([published.name, published.license, published.bin], ['@tenorlock-dev/mcp', 'Apache-2.0', {'tenorlock-mcp': 'dist/tenorlock-mcp.mjs'}])
   assert.doesNotMatch(readFileSync(join(open, 'dist/tenorlock-mcp.mjs'), 'utf8'), /sourceMappingURL/)
+  // Of the what-if module only the single question is inside: no comparison of several, no largest fall, no words of another program.
+  const program = readFileSync(join(open, 'dist/tenorlock-mcp.mjs'), 'utf8')
+  assert.match(program, /simulateLocal/); assert.doesNotMatch(program, /compareScenarios|largestFall|breakEven|fitsAtBps|dueTimeline|Computed in this browser/)
   // Every command in the README names this package in this version.
   const readme = readFileSync(join(open, 'README.md'), 'utf8'), named = readme.match(/@[\w-]+\/mcp@[\w.]+/g)
   assert.deepEqual([...new Set(named)], [`${published.name}@${published.version}`])

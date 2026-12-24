@@ -11,14 +11,16 @@ TENORLOCK is a local MCP server that helps AI agents check whether a proposed pa
 
 **Your AI app and its provider usually still see what you type and the answer.** This package cannot change that.
 
-**It calculates, and it keeps records if you want that.** It pays nothing, sets no money aside and approves nothing, and it gives no advice.
+**It calculates, and it keeps records if you want that.** It pays nothing, blocks no money and approves nothing, and it gives no advice.
+
+**Several agents can share one budget.** Each agent asks first and puts the amount on hold in the records, so that two agents do not plan with the same money. This works only for agents that ask here.
 
 **The official package is `@tenorlock-dev/mcp`,** published by the npm account `tenorlock-dev`. Packages under any other name are not from us.
 
 The package adds tools to AI apps that support MCP, a common way to connect AI apps to tools. You can use it in two ways:
 
 - **One question with all figures:** `check_payment` calculates with what you type and saves nothing.
-- **With your records:** the other tools keep your balance, reserve, commitments and payments in one file on your computer, so that you do not type them every time.
+- **With your records:** the other tools keep your balance, reserve, commitments, payments, budgets and holds in one file on your computer, so that you do not type them every time.
 
 ## An example
 All figures are made up. Your AI app words the answer in its own way; the sums are the tool's.
@@ -39,6 +41,24 @@ All figures are made up. Your AI app words the answer in its own way; the sums a
 >
 > **AI app:** Yes, 1,060 USD would be left above your reserve. That uses your balance from 23 December.
 
+**Two agents and one budget**
+
+This needs enough money in the saved records too, with a balance and a reserve.
+
+> **You, in the first AI app:** Set a travel budget of 600 USD a month. Then hold 450 of it for the flight.
+>
+> **First AI app:** Saved. 450 USD is on hold for 60 minutes, and 150 USD of the budget is left for this month.
+>
+> **You, in the second AI app:** Can you book a hotel for 200 from the travel budget?
+>
+> **Second AI app:** Not within the budget. It is 50 USD short, because 450 USD is on hold for the flight.
+
+**What if**
+
+> **You:** What if my balance falls by 20 percent? Could I still pay 300?
+>
+> **AI app:** No, you would be 100 USD short. Your balance of 4,000 USD would be 3,200, and after 2,500 committed and 500 in reserve, 200 would be available. This is only a what-if. Nothing was changed: with your saved figures 1,000 USD is available.
+
 ## Before you start
 - An AI app on your computer that can start local MCP servers. AI apps in a browser or on a phone cannot do this.
 - Node.js 22.20 or later.
@@ -50,13 +70,13 @@ Choose one way.
 **With npx.** Nothing to install first. `npx` downloads the package and may contact the npm registry when it starts. Your AI app runs this command for you:
 
 ```
-npx -y @tenorlock-dev/mcp@0.2.0
+npx -y @tenorlock-dev/mcp@0.4.0
 ```
 
 **Installed once.** Choose this if the tool should start reliably without the internet:
 
 ```
-npm install -g @tenorlock-dev/mcp@0.2.0
+npm install -g @tenorlock-dev/mcp@0.4.0
 ```
 
 The command is then `tenorlock-mcp`.
@@ -66,13 +86,13 @@ The command is then `tenorlock-mcp`.
 **Claude Code.** With `--scope user` it works in all your folders, without it only in the present one.
 
 ```
-claude mcp add --scope user tenorlock -- npx -y @tenorlock-dev/mcp@0.2.0
+claude mcp add --scope user tenorlock -- npx -y @tenorlock-dev/mcp@0.4.0
 ```
 
 **Codex**
 
 ```
-codex mcp add tenorlock -- npx -y @tenorlock-dev/mcp@0.2.0
+codex mcp add tenorlock -- npx -y @tenorlock-dev/mcp@0.4.0
 ```
 
 **Claude Desktop,** in `claude_desktop_config.json`, **and Cursor,** in `~/.cursor/mcp.json`
@@ -82,7 +102,7 @@ codex mcp add tenorlock -- npx -y @tenorlock-dev/mcp@0.2.0
   "mcpServers": {
     "tenorlock": {
       "command": "npx",
-      "args": ["-y", "@tenorlock-dev/mcp@0.2.0"]
+      "args": ["-y", "@tenorlock-dev/mcp@0.4.0"]
     }
   }
 }
@@ -90,7 +110,7 @@ codex mcp add tenorlock -- npx -y @tenorlock-dev/mcp@0.2.0
 
 If the file already lists other servers, add only the `tenorlock` part. Restart the app afterwards.
 
-**VS Code:** open the command palette, choose "MCP: Add Server", then "Command (stdio)", and enter `npx -y @tenorlock-dev/mcp@0.2.0`.
+**VS Code:** open the command palette, choose "MCP: Add Server", then "Command (stdio)", and enter `npx -y @tenorlock-dev/mcp@0.4.0`.
 
 If you installed the package once, use `tenorlock-mcp` in place of `npx` and everything after it. In the settings files, `args` is then `[]`.
 
@@ -99,11 +119,10 @@ If you installed the package once, use `tenorlock-mcp` in place of `npx` and eve
 ### What we have tried
 | | `check_payment` | Saved records |
 |---|---|---|
-| Claude Code, Codex | Tried, with made-up figures | Not tried in the app yet |
-| Claude Desktop, Cursor, VS Code | Follows the app's documentation, not tried | Not tried |
-| Linux | Tried | Tried, without an AI app |
-| macOS, Windows | Not tried | Not tried |
-| Node.js 22.20, 24.15 and 26.13 | Tried | Tried, without an AI app |
+| Claude Code | Tried with version 0.1.0 and made-up figures | Tried with version 0.2.0. Budgets, holds and what-if questions: tried with version 0.4.0 and made-up figures |
+| Codex | Tried with version 0.1.0 and made-up figures | Tried with version 0.2.0 and made-up figures |
+| Linux | Tried with version 0.4.0 | Tried with version 0.4.0 |
+| Node.js 22.20, 24.15 and 26.13 | Tried | Tried |
 
 ## More examples
 These figures are made up, too.
@@ -164,16 +183,72 @@ With saved records, payments that you have made but that have not left your save
 | `set_commitment_status` | Cancel a commitment, or open a cancelled one again |
 | `record_payment`, `undo_payment` | Record a payment you have made, or take a wrong entry back |
 | `check_with_records` | Check whether one more payment fits, with the saved figures |
-| `get_overview`, `list_commitments`, `list_payments`, `list_checks` | Show what is saved |
+| `try_scenario` | Try a change on a copy: "what if?" Nothing is saved |
+| `set_budget` | Save a limit for spending, in all or for each month, or change it |
+| `hold_funds` | Check whether a payment fits and, if it does, put the amount on hold |
+| `start_payment`, `extend_hold`, `release_hold` | Mark the payment of a hold as started, give a hold more time, or end it |
+| `commit_hold` | Turn a hold into a commitment |
+| `get_overview`, `list_commitments`, `list_payments`, `list_checks`, `list_budgets`, `list_holds` | Show what is saved |
 | `export_records`, `import_records` | Save the records as a file, or open such a file |
 | `records_info` | Show where the records are |
 
 - **A missing balance or reserve gives "unknown",** never zero.
+- **A what-if changes nothing.** `try_scenario` answers one question at a time: one more commitment, a commitment paid, cancelled or moved to another date, another reserve, or a higher or lower balance, and whether one more payment would still fit. The answer says that it is a what-if and shows the saved figures beside it. It leaves budgets out, and it is not kept in the list of checks. Income that you only expect is not in your saved figures.
 - **After a payment, you are asked whether your saved balance already contains it.** If not, it is subtracted until you save a balance that does. This keeps the same money from being counted twice.
-- **The same payment twice:** if a payment for the same commitment, with the same amount and day, is already recorded, you are asked before it is recorded again.
+- **The same payment twice:** if a payment for the same commitment, with the same amount, is already recorded and may be from the same day, you are asked before it is recorded again. If you gave no date, every day up to 7 days before you entered the payment counts. **A repeat later than that is not noticed,** so give the date if you know it. If you gave a date each time, days next to each other count as well for a commitment, when less than 20 hours lie between the two entries. For a payment without a commitment, only entries less than 24 hours apart and days it could have been in any time zone count. **A payment entered once with its commitment and once without it is not noticed,** so name the commitment each time.
+- **A wrong payment:** `undo_payment` takes it back. Other payments recorded for the same commitment then count for it, and only the rest is owed again. The same happens when a cancelled commitment is opened again, and you are then asked whether the amount is right. The answer names the payments that count. **In records from version 0.2.0,** such payments may have been left out, and you may have corrected the amount since. Then nothing is counted without asking: the amount may be too high, and the answer asks you how much is still to be paid.
+- **The same commitment twice:** if an open commitment with the same amount, due date and label is already saved, also by another agent, you are asked before it is saved again. If it was paid in the last 7 days, the answer says so. **Without a label, a second entry from another agent is not noticed.**
+- **Equal payments on days that follow each other** can bring the same question. Then say that it is another payment. A day that had not ended in UTC when you entered it can be shown as two, such as "2026-12-23 or 2026-12-24".
+- **If you enter a balance every day,** you can be asked whether it is from after a payment of the day before. Only the day is known, and days differ between time zones. For the same reason you can be asked whether a balance was read after a payment.
 - **The balance is as right as your last entry.** Every answer shows its date. After 7 days it is called old, and it still counts.
-- **A check does not set money aside.** If two agents check at the same time, both can get the answer "fits" for the same money. Save a commitment as soon as you agree to it.
+- **A check keeps no money for you.** If two agents check at the same time, both can get the answer "fits" for the same money. A hold is for that, see the next section. Save a commitment as soon as you agree to it.
 - **Labels are optional.** Use a short word such as Rent, at most 60 characters, and no names of people.
+
+### Several agents and shared budgets
+AI apps and agents on the same computer that use the same folder share balances, budgets and holds.
+
+1. **Hold:** the agent asks `hold_funds` before it agrees to a payment. Checking and holding is one step, so of two agents that ask at the same time for the last 100 USD, only one gets it.
+2. **Start:** right before paying, the agent calls `start_payment`. It checks again. Only one call can start the payment of a hold. Every other one is told not to pay.
+3. **Record:** after paying, the agent calls `record_payment` with the hold. If nothing was paid, `release_hold` ends the hold.
+
+**One bill, one payment**
+
+This works for a saved commitment that every agent names with its ID. **What an agent does not name, the program cannot know for sure.**
+
+- If money is already on hold for the commitment, the next agent is told so and holds nothing. For a further payment, raise the amount of the commitment first.
+- If a payment that covers the commitment is already started or recorded in these records, `start_payment` refuses to start another hold for it and tells the agent not to pay.
+- If a hold is larger than what is still owed according to your records, `start_payment` refuses it and tells the agent not to pay.
+- If the balance or the budget has become too small since the hold was made, the agent is told not to pay yet and asks you.
+- If an agent names no commitment, amounts and labels are compared with commitments that are open or were paid in the last 7 days, with payments recorded in that time, and with money on hold. If both are the same, the agent is told not to pay yet and asks you. If only the amount is the same, the answer mentions it. **With another amount, nothing is noticed.**
+- If an agent names the commitment, but another one paid or holds the same amount without naming it, the same comparison is made.
+- Before a hold is turned into a commitment, the same question is asked.
+- In labels, capitals and spaces make no difference for this comparison.
+
+**What a hold cannot do**
+
+- **It counts only for those who ask here.** An agent, a program or a person that does not ask can still spend the money.
+- **It is an entry in your records, not a limit on a wallet, card or bank account.** It blocks no money there, pays nothing and approves nothing.
+- **It is only as right as your saved balance.**
+
+**How long it lasts**
+
+- A hold ends after 60 minutes, or after the time you ask for, at most 24 hours. Then its money counts as available again.
+- Once its payment was started, it does not end by itself. Somebody must record the payment or say that nothing was paid.
+- The time runs while the computer is on. Changing the clock or restarting the computer does not shorten a hold. After a restart it can last longer than you asked for.
+
+**Budgets**
+
+- A budget is a limit in one currency, for one amount in all or for each month in UTC. It sets no money aside.
+- **It is an entry in your records too, not a limit on a wallet, card or bank account.** Nothing there stops a payment that goes over it.
+- Commitments, holds and payments count on it only if they name it. A commitment counts in the month of its due date. Without a due date it counts in every month. A hold without a commitment counts in the month it was made, and so does its payment, also when it is made later.
+- At most 100 budgets can be open at the same time.
+- **A budget can be exceeded,** for example by a payment that was already made or by a new due date. The answer then says so.
+
+**Names for your agents.** The setting `TENORLOCK_AGENT` gives an agent a name, at most 60 characters, that is saved beside its entries. Every app can set any name, so it proves nothing. Please use no names of people. In Claude Code, for example:
+
+```
+claude mcp add tenorlock --scope user -e TENORLOCK_AGENT=Planner -- npx -y @tenorlock-dev/mcp@0.4.0
+```
 
 ### Where they are
 | System | Folder |
@@ -182,18 +257,19 @@ With saved records, payments that you have made but that have not left your save
 | macOS | `~/Library/Application Support/tenorlock/` |
 | Windows | `%LOCALAPPDATA%\tenorlock\` |
 
-- The file is called `workspace.db`. It is made when something is saved for the first time. `check_payment` never makes it.
+- The file is called `workspace.db`. It is made by the first call that tries to save something, also if that call is then refused. `check_payment` never makes it.
 - **Linux:** if `XDG_DATA_HOME` is set to a full path, the folder is `tenorlock` inside that path.
 - The setting `TENORLOCK_DATA_DIR` names another folder, as a full path. **Choose an empty folder and use it for nothing else.**
 - **The file is not encrypted.** Programs that run under your user account can read it.
 - AI apps on the same computer that use the same folder share the records.
 
 ### Copy, move and delete
-- **`export_records`** writes a new file into the folder `exports` beside the records. It contains commitments, payments and the newest balance and reserve, but not the history or earlier checks. It is not encrypted either.
-- **`import_records`** opens such a file, but only while nothing is saved on this computer. It never combines two sets of records. It takes one account per currency and no closed accounts. If a file contains anything this version cannot use, the whole file is refused and the answer names the reason.
+- **`export_records`** writes a new file into the folder `exports` beside the records. It contains commitments, payments, budgets, holds that have not ended, and the newest balance and reserve, but not the history, ended holds or earlier checks. It is not encrypted either.
+- **`import_records`** opens such a file, but only while nothing is saved on this computer. It never combines two sets of records. It takes one account per currency and no closed accounts. If a file contains anything this version cannot use, the whole file is refused and the answer names the reason. Holds go on with the time they had left when the file was made. Before one of them is paid or turned into a commitment, you are asked whether it was paid since.
+- **Version 0.2.0 and other TENORLOCK programs that do not know budgets and holds** refuse a file that contains them. They may also refuse one if budgets or holds were used at some time. As soon as a budget or a hold was saved, version 0.2.0 can no longer write a file of your records, also after the hold has ended or the budget is closed.
 - **To delete everything,** close the AI apps that use TENORLOCK and delete the folder `tenorlock`. **This also deletes the files in `exports`,** so move those you want to keep.
 - **If you set `TENORLOCK_DATA_DIR`,** do not delete the whole folder when it holds anything else. Delete the files whose names begin with `workspace.db` (the records and their backups), and in `exports` the files whose names begin with `tenorlock-records-`.
-- **To remove a label,** ask for it, also after the commitment is paid or cancelled. The program deletes it from your records and from the copies it makes before a format change. Files you exported earlier still contain it.
+- **To remove a label,** ask for it, also after a commitment is paid or cancelled, a budget is closed or a hold has ended. The program deletes it from your records and from the copies it makes before a format change. Files you exported earlier still contain it.
 - **TENORLOCK has no copy** and cannot restore anything.
 
 ## Privacy
@@ -207,7 +283,7 @@ With saved records, payments that you have made but that have not left your save
 - AI apps make mistakes. Compare the figures in the answer with your own.
 - "Fits" is arithmetic, not advice or approval.
 - `check_payment` remembers nothing. It needs all the figures again each time.
-- We set no quota on how many checks you run. `check_payment` takes at most 100 commitments, and amounts have at most 18 decimal places. Nothing is rounded.
+- This version sets no quota on how many checks you run. `check_payment` takes at most 100 commitments, and amounts have at most 18 decimal places. Nothing is rounded.
 
 ## If something goes wrong
 | What you see | What to do |
@@ -215,6 +291,8 @@ With saved records, payments that you have made but that have not left your save
 | "Nothing was calculated", followed by a field name | A figure is missing or cannot be read. The message says which one. Give it to your AI app and ask again |
 | "Unknown", with a balance or reserve that is not saved | Tell your AI app the missing figure and ask it to save it |
 | "Another program is using the saved figures" | Try again in a moment |
+| "Already started", for the payment of a hold | Another call may have paid. Check whether the payment was made before anyone pays. Then ask your AI app to record it, or to release the hold if nothing was paid |
+| "Do not pay" or "Do not pay yet" | The answer names the reason. For example, the commitment is already paid, another payment for it was started, something is short, or the hold comes from a records file. Decide yourself, then tell your AI app |
 | "SQLite is an experimental feature" in the log of the AI app | Harmless. Node.js 22 prints this line once |
 | "The saved figures cannot be opened" | Your records may still be there. Check that the folder exists, that its drive is connected and that you may read it |
 | "The file with the saved figures is damaged" | No figure from it is used. If you have an exported file: close the AI apps that use TENORLOCK, move the files whose names begin with `workspace.db` to another folder, start again and ask your AI app to open the exported file |
@@ -223,7 +301,7 @@ With saved records, payments that you have made but that have not left your save
 | The start fails or takes too long | `npx` may be trying to reach the npm registry. Check your internet connection and start the AI app again. For a reliable start without the internet, install the package once as shown above |
 | "No matching version found", or "ETARGET", after an update | Wait a few minutes and try again |
 | "npx: not found", or "Executable not found" with `npx` | Node.js is missing, or the AI app cannot find it. Install Node.js 22.20 or later, which includes `npx`, then restart the AI app |
-| "Unsupported engine" | Your Node.js is older than 22.20. npm only warns and continues. Update Node.js, because we have not tried older versions |
+| "Unsupported engine" | Your Node.js is older than 22.20. npm only warns and continues. Update Node.js to 22.20 or later |
 | "A message was unreadable or too large and got no answer." | Restart the AI app and ask again with less text |
 
 To see whether the package starts, run the `npx` command from above, or `tenorlock-mcp`, in a terminal. It says that it "is running and waits for an AI app". Press Ctrl+C to stop it. Normally your AI app starts and stops it for you.
@@ -235,6 +313,8 @@ The commands above name a fixed version, so nothing new runs without you. `CHANG
 - **Codex:** run the add command from above. It replaces the old entry.
 - **Other apps:** change the number in the settings and restart the app.
 - **Installed once:** run `npm install -g` from above.
+
+**From 0.2.0:** your records stay as they are, and nothing has to be converted. Update every AI app that uses the same folder. Version 0.2.0 counts holds in its figures, but it does not show budgets, and it does not say when a budget is exceeded or when another agent is about to pay a commitment.
 
 ## License and contact
 Apache License 2.0, see `LICENSE`. The licenses of the software built into this package are in `THIRD-PARTY-NOTICES.txt`.

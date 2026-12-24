@@ -3,8 +3,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { assess, formatUnits } from '../src/core.ts'
-import { FEATURES, MAX_DEPTH, MAX_FILE_LENGTH, MAX_REVISION, MAX_ROWS, RECORDS_SCALE, compareRecords, decimalsUsed, labelProblem, readRecords, writeRecords } from '../src/records.ts'
-import { NOW, accountId, refused, valid } from './fixtures/records/cases.mjs'
+import { FEATURES, MAX_DEPTH, MAX_FEW, MAX_FILE_LENGTH, MAX_REVISION, MAX_ROWS, RECORDS_SCALE, compareRecords, decimalsUsed, labelProblem, readRecords, writeRecords } from '../src/records.ts'
+import { NOW, accountId, refused, refusedInside, unknown, valid } from './fixtures/records/cases.mjs'
 
 const ALL = {supports: FEATURES}
 const file = name => valid.find(c => c.name === name).text
@@ -20,10 +20,12 @@ function figures(records) {
     const n = Number(a.id.slice(4)), missing = ['balance', 'reserve'].filter(k => a[k] === null)
     const open = records.commitments.filter(c => c.account_id === a.id && c.status === 'open').map(c => c.outstanding)
     const pending = states => records.payments.filter(p => p.account_id === a.id && p.status === 'recorded' && states.includes(p.in_balance)).map(p => p.amount)
+    // Money on hold for a commitment is a part of it in all shared cases, so it adds nothing.
+    const held = doubtful => (records.holds ?? []).filter(x => x.account_id === a.id && x.commitment_id === null && (doubtful || !x.newer_balance)).map(x => x.amount)
     if (missing.length) { out[n] = {available: null, missing}; return }
-    const available = states => human(assess(a.balance.amount, a.reserve.amount, [...open, ...pending(states)], '0').available)
+    const available = states => human(assess(a.balance.amount, a.reserve.amount, [...open, ...pending(states), ...held(states.includes('unknown'))], '0').available)
     out[n] = {available: available(['no', 'unknown'])}
-    if (pending(['unknown']).length) out[n].available_if_included = available(['no'])
+    if (pending(['unknown']).length || held(true).length > held(false).length) out[n].available_if_included = available(['no'])
   })
   return out
 }
@@ -58,6 +60,34 @@ test('RF3. every refused case is refused with its reason, its place and its name
   }
 })
 
+test('RF3b. faults inside budgets and holds: named exactly by a program that uses them; any other program says what it lacks, whatever is inside', () => {
+  const without = names => ({supports: FEATURES.filter(f => !names.includes(f))})
+  for (const c of refusedInside) {
+    const {found, ...r} = readRecords(c.text, ALL, NOW)
+    assert.deepEqual([r, found], [refusal(c.code, c.field), undefined], c.why)
+    assert.deepEqual(readRecords(c.text, without(['holds', 'budgets']), NOW).names, ['holds', 'budgets'], c.why)
+  }
+  for (const c of unknown) {
+    const {found, ...r} = readRecords(c.text, without(['holds', 'budgets']), NOW)
+    assert.deepEqual(r, refusal('unsupported', null, c.names), c.why)
+    assert.equal(readRecords(c.text, ALL, NOW).ok, c.names[0] === 'holds' && c.why.startsWith('a payment'), c.why)
+  }
+  // A program with only one of the two names the other.
+  const both = file('budgets-and-holds')
+  assert.deepEqual([readRecords(both, without(['holds']), NOW).names, readRecords(both, without(['budgets']), NOW).names], [['holds'], ['budgets']])
+  assert.deepEqual(readRecords(both.replace('"account_id": "acc_', '"budgets": "x", "account_id": "acc_'), ALL, NOW).code, 'unknown_field')
+})
+
+test('RF3c. a file without budgets and holds is the same text as before, and one with them can be told by its names', () => {
+  for (const c of valid) if (!c.features.includes('budgets') && !c.features.includes('holds')) assert.doesNotMatch(writeRecords(read(c.text).records, NOW).text, /budget|hold|"bud_|"hld_/, c.name)
+  const r = structuredClone(read(file('plain')).records)
+  Object.assign(r, {budgets: [], holds: []})
+  assert.equal(writeRecords(r, NOW).text, file('plain'), 'empty lists are left out')
+  const {contents} = read(file('budgets-and-holds'))
+  assert.deepEqual([contents.budgets, contents.holds, read(file('plain')).contents.budgets], [2, 3, undefined])
+  assert.deepEqual(Object.keys(read(file('budgets-and-holds')).records).slice(-2), ['budgets', 'holds'])
+})
+
 test('RF4. a file cut at any place is refused', () => {
   const text = file('several-accounts').trimEnd()
   for (let i = 0; i < text.length; i++) assert.equal(readRecords(text.slice(0, i), ALL, NOW).ok, false, `cut after ${i} characters`)
@@ -73,9 +103,10 @@ test('RF5. a program gets the names of exactly the features it lacks, all at onc
   assert.deepEqual(readRecords(mixed, {supports: []}, NOW), lacks(['holds', 2, 'holds[0]'], ['undated_commitments', 1, 'commitments[0]']))
   // Without a list of their own, the rows that mention them are counted, each once.
   const rows = file('dates').replaceAll('"category"', '"budget_id": "b", "budget_period": "all", "category"')
-  assert.deepEqual(readRecords(rows, ALL, NOW), lacks(['budgets', 4, 'commitments[0].budget_id']))
+  assert.deepEqual(readRecords(rows, {supports: FEATURES.filter(f => f !== 'budgets')}, NOW), lacks(['budgets', 4, 'commitments[0].budget_id']))
   // Listing a reserved name does not make a program able to read it.
-  assert.deepEqual(readRecords(mixed, {supports: [...FEATURES, 'holds']}, NOW).names, ['holds'])
+  const wallet = file('plain').replace('"unit"', '"address": "0x1", "unit"')
+  assert.deepEqual(readRecords(wallet, {supports: [...FEATURES, 'wallet_accounts']}, NOW).names, ['wallet_accounts'])
 })
 
 test('RF6. a program with fewer decimals or a shorter list refuses, it never rounds or cuts', () => {
@@ -115,7 +146,8 @@ test('RF8. the writer refuses what the reader would refuse, and what the file ha
   assert.deepEqual(change('plain', r => { r.accounts[0].reserve = undefined }), refusal('missing_field', 'accounts[0].reserve'))
   assert.deepEqual(change('plain', r => { r.commitments[0].agent = 'A' }), refusal('unknown_field', 'commitments[0].agent'))
   assert.deepEqual(change('paid-not-in-balance', r => { r.payments[0].external_ref = 'A-1' }), lacks(['payment_references', 1, 'payments[0].external_ref']))
-  assert.deepEqual(change('plain', r => { r.holds = [{}] }), lacks(['holds', 1, 'holds[0]']))
+  assert.deepEqual(change('plain', r => { r.holds = [{}] }), refusal('missing_field', 'holds[0].id'))
+  assert.deepEqual(change('budgets-and-holds', r => { r.holds[0].run_id = 'x' }), refusal('unknown_field', 'holds[0].run_id'))
   const before = structuredClone(read(file('plain')).records), kept = structuredClone(before)
   writeRecords(before, NOW)
   assert.deepEqual(before, kept, 'the records of the caller are not changed')
@@ -126,8 +158,11 @@ test('RF9. the limits: rows and length, and a full file still fits', () => {
   const [c, p] = [r.commitments[0], r.payments[0]], full = '9'.repeat(36), label = '"'.repeat(60)
   r.commitments = Array.from({length: MAX_ROWS}, (_, i) => ({...c, id: id('obl_', i), status: 'open', outstanding: full, label}))
   r.payments = Array.from({length: MAX_ROWS}, (_, i) => ({...p, id: id('pay_', i), commitment_id: id('obl_', i), amount: full, covered: full}))
+  r.budgets = Array.from({length: MAX_FEW}, (_, i) => ({id: id('bud_', i), unit: r.accounts[0].unit, account_id: r.accounts[0].id, label, limit_amount: full, period: 'month', status: 'closed', revision: MAX_REVISION, created_at: c.created_at}))
+  r.holds = Array.from({length: MAX_FEW}, (_, i) => ({id: id('hld_', i), account_id: c.account_id, amount: full, commitment_id: id('obl_', i), budget_id: id('bud_', i), budget_period: '2027-03', state: 'paying', ttl_ms: 86_400_000, left_ms: 86_400_000, newer_balance: false, label, revision: MAX_REVISION, created_at: c.created_at}))
+  for (const row of [...r.commitments, ...r.payments]) Object.assign(row, {budget_id: id('bud_', 1), budget_period: '2027-03'})
   const written = writeRecords(r, NOW)
-  assert.ok(written.ok)
+  assert.ok(written.ok, JSON.stringify(written).slice(0, 300))
   assert.deepEqual(read(written.text).records, r)
   assert.deepEqual(writeRecords({...r, commitments: [...r.commitments, c]}, NOW), refusal('too_many_rows', 'commitments'))
   assert.ok(written.text.length < MAX_FILE_LENGTH - 1_000_000)
@@ -200,7 +235,7 @@ test('RF16. two sets side by side: what only one has, and what differs, whatever
     for (const rows of [b.accounts, b.commitments, b.payments]) { rows.reverse(); for (const row of rows) { row.revision += 5; if (row.paid_at !== null) row.created_at = NOW } }
     for (const x of b.accounts) { if (x.balance?.as_of) x.balance.recorded_at = NOW; if (x.reserve) x.reserve.recorded_at = NOW }
     Object.assign(b, {revision: 99, saved_at: NOW})
-    assert.deepEqual(compareRecords(a, b), {same: true, same_workspace: true, accounts: none, commitments: none, payments: none}, c.name)
+    assert.deepEqual(compareRecords(a, b), {same: true, same_workspace: true, accounts: none, commitments: none, payments: none, ...(a.budgets && {budgets: none}), ...(a.holds && {holds: none})}, c.name)
   }
   // The rent is recorded as paid in one program, the reserve is changed and a debt added in the other.
   const first = at('paid-not-in-balance'), second = at('plain')
@@ -238,8 +273,9 @@ test('RF17. the small rules of the reader: quotes and spaces, the order of the r
   const covered = file('paid-not-in-balance').replace('"covered": "700000000000000000000"', '"covered": "699999999999999999999"')
   assert.deepEqual(readRecords(covered, {supports: FEATURES, maxDecimals: 0}, NOW), lacks(['decimals', 1, 'payments[0].covered']))
   // The writer refuses what the file has no place for, and only that.
-  const r = {...read(file('undated')).records, holds: [{}]}
-  assert.deepEqual(writeRecords(r, NOW), lacks(['holds', 1, 'holds[0]']))
+  const r = structuredClone(read(file('undated')).records)
+  r.accounts[0].address = '0x1'
+  assert.deepEqual(writeRecords(r, NOW), lacks(['wallet_accounts', 1, 'accounts[0].address']))
   // Without a balance there is none to correct.
   const none = structuredClone(read(file('undone-in-balance')).records)
   none.accounts[0].balance = null
@@ -248,6 +284,16 @@ test('RF17. the small rules of the reader: quotes and spaces, the order of the r
   const more = structuredClone(read(plain).records)
   more.commitments.push({...more.commitments[0], id: 'obl_' + '9'.repeat(32)})
   assert.deepEqual([compareRecords(more, read(plain).records).same, compareRecords(read(plain).records, more).same], [false, false])
+})
+
+test('RF16b. budgets and holds side by side: what differs is named, the time left is not', () => {
+  const pair = edit => { const [a, b] = [0, 1].map(() => structuredClone(read(file('budgets-and-holds')).records)); edit(b); return compareRecords(a, b) }
+  assert.equal(pair(b => { b.holds[0].left_ms = 5; b.budgets[0].revision = 9 }).same, true)
+  assert.deepEqual(pair(b => { b.holds[1].state = 'paying' }).holds.different.map(d => d.fields), [['state']])
+  assert.deepEqual(pair(b => { b.budgets[1].limit_amount = '1' }).budgets.different.map(d => d.fields), [['limit_amount']])
+  const c = pair(b => { delete b.commitments[0].budget_id; delete b.commitments[0].budget_period; delete b.payments[0].budget_id; delete b.payments[0].budget_period; delete b.holds })
+  assert.deepEqual([c.same, c.commitments.different[0].fields, c.payments.different[0].fields, c.holds.only_first.length], [false, ['budget_id', 'budget_period'], ['budget_id', 'budget_period'], 3])
+  assert.equal(Object.hasOwn(compareRecords(read(file('plain')).records, read(file('plain')).records), 'budgets'), false)
 })
 
 test('RF18. a time of saving counts in the comparison only where it stands in for a date nobody stated', () => {

@@ -9,6 +9,8 @@
 //   - A time that lies in the future is kept as it is and reported: the clock of a computer was or is wrong, the records are not.
 //     New entries with such a date are refused where they are entered.
 // The file holds no wallet address, sign-in, agent name or result.
+// Budgets and money on hold were added later, under names that every earlier program refuses. They are written only when there
+// are any: a file without them is the same text as before and opens everywhere.
 // A program must decode a file strictly as UTF-8 (TextDecoder with fatal: true) and refuse what cannot be decoded.
 import { CATEGORIES, DomainError, STATUSES, parseAtomic, parseInstant, utcInstant, type Category, type Status } from './core.ts'
 
@@ -18,7 +20,9 @@ export const RECORDS_SCALE = 18            // every amount: whole number as text
 export const MAX_LABEL = 60                // characters, the same in every program
 export const MAX_ACCOUNTS = 100
 export const MAX_ROWS = 10_000             // commitments and payments, each
-export const MAX_FILE_LENGTH = 12_000_000  // characters of the whole text, checked before anything is parsed; a full file has about 10 million
+export const MAX_FEW = 1000              // budgets and holds, each
+export const MAX_HOLD_MS = 86_400_000    // a hold ends after at most 24 hours
+export const MAX_FILE_LENGTH = 14_000_000  // characters of the whole text, checked before anything is parsed; a full file has about 13 million
 export const MAX_DEPTH = 8                 // lists and entries inside each other. This version needs 4; the rest is for a newer one to be recognised
 export const MAX_REVISION = 1_000_000_000_000   // far below the highest whole number, so that the next save is always possible
 export const CLOCK_TOLERANCE_MS = 300_000  // two computers rarely agree exactly on the time
@@ -31,7 +35,7 @@ export type Account = {
 }
 export type Commitment = {
   id: string, account_id: string, category: Category, status: Status, outstanding: string, due_at: string | null, label: string | null,
-  revision: number, created_at: string
+  revision: number, created_at: string, budget_id?: string, budget_period?: string    // both or none
 }
 // in_balance: is this payment already part of the balance above? 'unknown' means that nobody could say.
 // covered: how much of the payment was taken off its commitment. conflict: the commitment was already closed.
@@ -40,28 +44,43 @@ export type Commitment = {
 // Without a balance no recorded payment can be in it: removing the balance sets them all to 'no', and the next one asks again.
 export type Payment = {
   id: string, account_id: string, amount: string, paid_at: string | null, commitment_id: string | null, covered: string | null,
-  in_balance: 'yes' | 'no' | 'unknown', conflict: 'already_settled' | null, status: 'recorded' | 'voided', revision: number, created_at: string
+  in_balance: 'yes' | 'no' | 'unknown', conflict: 'already_settled' | 'other_hold' | 'late' | 'separate_payment' | null, status: 'recorded' | 'voided',
+  revision: number, created_at: string, budget_id?: string, budget_period?: string
+}
+// One amount in all ('once'), or one for each month in UTC. account_id null: for all accounts of the currency.
+// budget_period says where a row counts: 'all', a month as YYYY-MM, or 'undated' for a commitment without a due date, which counts in every month.
+export type Budget = {
+  id: string, unit: string, account_id: string | null, label: string | null, limit_amount: string, period: 'once' | 'month', status: 'open' | 'closed',
+  revision: number, created_at: string
+}
+// Money on hold. Only a hold that counts at the time of saving is in the file; ended ones are history.
+// left_ms: the time it had left at saved_at. A program that opens the file goes on from there, and a started payment never ends by itself.
+// newer_balance: a balance was saved after the payment was started, so nobody knows whether that balance contains it.
+export type Hold = {
+  id: string, account_id: string, amount: string, commitment_id: string | null, budget_id: string | null, budget_period: string | null,
+  state: 'active' | 'paying', ttl_ms: number, left_ms: number, newer_balance: boolean, label: string | null, revision: number, created_at: string
 }
 // revision counts the changed saves inside one program: a save that finds a higher number than the one it started from must stop.
 // Between two programs it proves nothing. Both go on counting from the same file, so neither the higher number nor the later
 // saved_at shows which set is newer or what the other one lacks. compareRecords() shows that.
 export type Records = {
   format: typeof RECORDS_FORMAT, version: typeof RECORDS_VERSION, scale: typeof RECORDS_SCALE,
-  workspace_id: string, revision: number, saved_at: string, accounts: Account[], commitments: Commitment[], payments: Payment[]
+  workspace_id: string, revision: number, saved_at: string, accounts: Account[], commitments: Commitment[], payments: Payment[],
+  budgets?: Budget[], holds?: Hold[]                                                 // left out when there are none
 }
 
 // What a valid file may contain beyond one open account with dated commitments and their payments.
 export const FEATURES = ['undated_commitments', 'payments_in_doubt', 'payments_without_commitment', 'several_units',
-  'several_accounts_in_one_unit', 'closed_accounts', 'settled_without_payment'] as const
+  'several_accounts_in_one_unit', 'closed_accounts', 'settled_without_payment', 'holds', 'budgets'] as const
 export type Feature = typeof FEATURES[number]
 // Names kept free for later. No program can read them yet, so a file that uses one is refused whatever the program supports.
-export const RESERVED = ['holds', 'budgets', 'wallet_accounts', 'payment_references', 'import_sources'] as const
+export const RESERVED = ['wallet_accounts', 'payment_references', 'import_sources'] as const
 export type Reserved = typeof RESERVED[number]
 export type Limit = 'decimals' | 'open_commitments'
 
 export type Program = {supports: readonly Feature[], maxDecimals?: number, maxOpenCommitments?: number}
 export type Contents = {
-  accounts: number, units: string[], commitments: Record<Status, number>, payments: Record<Payment['status'], number>,
+  accounts: number, units: string[], commitments: Record<Status, number>, payments: Record<Payment['status'], number>, budgets?: number, holds?: number,
   decimals: number, features: Feature[],
   times_in_future: string[],   // the places of all times but due dates that lie ahead of now: "check the clock of this computer"
   balance_needed: string[]     // the accounts whose balance still counts an undone payment and must be entered again
@@ -163,18 +182,21 @@ function checkHead(value: unknown): void {
   if ((value.version as number) > RECORDS_VERSION) refuse('newer_version', 'version')
 }
 
+const HOLD_CONFLICTS = ['other_hold', 'late', 'separate_payment']     // these only arise with holds
 type Check = (value: unknown, at: string) => void
 type Place = {value: string, at: string}
 type Fields = Record<string, Check>
-type ReservedFields = Record<string, Reserved>
+type ReservedFields = Record<string, Reserved | Feature>
 
 // Checks a whole value and returns a clean copy in a fixed order. Throws Refused for the first fault.
-function check(value: unknown, now: string): {records: Records, contents: Contents, found: Found[], amounts: Place[], open: string[]} {
+// knows: whether the program uses holds, and budgets. If not, they are named as such and nothing is said about what is inside.
+type Knows = {holds: boolean, budgets: boolean}
+function check(value: unknown, now: string, knows: Knows): {records: Records, contents: Contents, found: Found[], amounts: Place[], open: string[]} {
   const latest = utcInstant(now) + CLOCK_TOLERANCE_MS
   const times_in_future: string[] = []
   // What needs a later version. A list of its own says how many there are; without one the rows that mention it are counted.
-  const reserved = new Map<Reserved, {rows: Set<string>, listed: number | null, first: string}>()
-  const reserve = (name: Reserved, at: string, listed: number | null = null) => {
+  const reserved = new Map<Reserved | Feature, {rows: Set<string>, listed: number | null, first: string}>()
+  const reserve = (name: Reserved | Feature, at: string, listed: number | null = null) => {
     const seen = reserved.get(name) ?? {rows: new Set<string>(), listed, first: at}
     seen.rows.add(at.split('.')[0])
     reserved.set(name, seen)
@@ -198,12 +220,21 @@ function check(value: unknown, now: string): {records: Records, contents: Conten
   }
   const unit: Check = (v, at) => { if (typeof v !== 'string' || !/^[A-Z][A-Z0-9]{0,9}$/.test(v)) refuse('invalid_unit', at) }
   const label: Check = (v, at) => { if (labelProblem(v)) refuse('invalid_label', at) }
+  const period: Check = (v, at) => { if (typeof v !== 'string' || !/^(all|undated|[0-9]{4}-(0[1-9]|1[0-2]))$/.test(v)) refuse('invalid_value', at) }
+  const duration = (least: number): Check => (v, at) => { if (!Number.isSafeInteger(v) || (v as number) < least || (v as number) > MAX_HOLD_MS) refuse('invalid_value', at) }
+
+  const unknown = (name: Feature): Check => (v, at) => { if (v !== null) reserve(name, at) }
+  const onBudget: Fields = knows.budgets ? {budget_id: id('bud'), budget_period: period} : {}, noBudget: ReservedFields = knows.budgets ? {} : {budget_id: 'budgets', budget_period: 'budgets'}
+  // The hold that a commitment or a payment came from has ended, so it is not in the file and must not be named.
+  const ended: Check = (_, at) => refuse('unknown_reference', at)
 
   // Exactly the listed fields. A reserved name may be there as long as it says nothing: null, or an empty list.
-  const object = (fields: Fields, later: ReservedFields = {}): Check => (v, at) => {
+  // An optional field may be missing, and null says the same.
+  const object = (fields: Fields, later: ReservedFields = {}, optional: Fields = {}): Check => (v, at) => {
     if (!isObject(v)) return refuse('invalid_object', at || null)
     for (const key of Object.keys(v)) {
       if (Object.hasOwn(fields, key)) continue
+      if (Object.hasOwn(optional, key)) { if (v[key] !== null && v[key] !== undefined) optional[key](v[key], child(at, key)); continue }
       if (!Object.hasOwn(later, key)) refuse('unknown_field', child(at, key))
       const inside = v[key]
       if (inside === null || inside === undefined || (Array.isArray(inside) && inside.length === 0)) continue
@@ -235,17 +266,23 @@ function check(value: unknown, now: string): {records: Records, contents: Conten
     commitments: list(MAX_ROWS, (row, at) => object({
       id: id('obl'), account_id: id('acc'), category: oneOf(CATEGORIES), status: oneOf(STATUSES),
       outstanding: isObject(row) && row.status === 'settled' ? amount : aboveZero, due_at: orNull(instant), label: orNull(label), revision: counter, created_at: past
-    }, {budget_id: 'budgets', budget_period: 'budgets', from_hold: 'holds', source_ns: 'import_sources', source_id: 'import_sources'})(row, at)),
+    }, {source_ns: 'import_sources', source_id: 'import_sources', ...noBudget, ...(knows.holds ? {} : {from_hold: 'holds'})}, {...onBudget, ...(knows.holds ? {from_hold: ended} : {})})(row, at)),
     payments: list(MAX_ROWS, object({
       id: id('pay'), account_id: id('acc'), amount: aboveZero, paid_at: orNull(past), commitment_id: orNull(id('obl')), covered: orNull(amount),
       in_balance: oneOf(['yes', 'no', 'unknown']), status: oneOf(['recorded', 'voided']), revision: counter, created_at: past,
-      conflict: (v, at) => {   // the other conflicts only arise with holds
-        if (v === 'other_hold' || v === 'late' || v === 'separate_payment') reserve('holds', at)
-        else oneOf([null, 'already_settled'])(v, at)
-      }
-    }, {hold_id: 'holds', budget_id: 'budgets', budget_period: 'budgets', external_ref: 'payment_references'}))
-  }, {holds: 'holds', budgets: 'budgets'})(value, '')
-  const file = value as unknown as Records
+      conflict: (v, at) => { if (!knows.holds && HOLD_CONFLICTS.includes(v as string)) reserve('holds', at); else oneOf([null, 'already_settled', ...HOLD_CONFLICTS])(v, at) }
+    }, {external_ref: 'payment_references', ...noBudget, ...(knows.holds ? {} : {hold_id: 'holds'})}, {...onBudget, ...(knows.holds ? {hold_id: ended} : {})}))
+  }, {...(knows.holds ? {} : {holds: 'holds'}), ...(knows.budgets ? {} : {budgets: 'budgets'})}, {
+    ...(knows.budgets && {budgets: list(MAX_FEW, object({
+      id: id('bud'), unit, account_id: orNull(id('acc')), label: orNull(label), limit_amount: amount, period: oneOf(['once', 'month']), status: oneOf(['open', 'closed']),
+      revision: counter, created_at: past
+    }))}),
+    ...(knows.holds && {holds: list(MAX_FEW, object({
+      id: id('hld'), account_id: id('acc'), amount: aboveZero, commitment_id: orNull(id('obl')), budget_id: knows.budgets ? orNull(id('bud')) : unknown('budgets'), budget_period: knows.budgets ? orNull(period) : unknown('budgets'),
+      state: oneOf(['active', 'paying']), ttl_ms: duration(1), left_ms: duration(0), newer_balance: oneOf([true, false]), label: orNull(label), revision: counter, created_at: past
+    }))})
+  })(value, '')
+  const file = value as unknown as Records, allBudgets = knows.budgets ? file.budgets ?? [] : [], allHolds = knows.holds ? file.holds ?? [] : []
 
   // Links between the rows. Each fault names the row that points to the wrong place.
   const accounts = new Map<string, Account>(), commitments = new Map<string, Commitment>(), payments = new Set<string>()
@@ -278,6 +315,44 @@ function check(value: unknown, now: string): {records: Records, contents: Conten
     if (p.status === 'voided' && p.in_balance === 'yes' && account.balance !== null) toCorrect.add(account.id)
   })
 
+  // Where a row counts follows from its budget. A payment always has a month, the others may have no date.
+  const budgets = new Map<string, Budget>(), holds = new Set<string>(), unitOf = (account_id: string) => accounts.get(account_id)!.unit
+  allBudgets.forEach((b, i) => {
+    const at = `budgets[${i}]`
+    if (budgets.has(b.id)) refuse('duplicate_id', at + '.id')
+    if (b.account_id !== null && accounts.get(b.account_id)?.unit !== b.unit) refuse('unknown_reference', at + '.account_id')
+    budgets.set(b.id, b)
+  })
+  const placed = (row: {account_id: string, budget_id?: string | null, budget_period?: string | null}, at: string, undated: boolean) => {
+    if (!knows.budgets) return
+    const {budget_id = null, budget_period = null} = row
+    if ((budget_id === null) !== (budget_period === null)) refuse('contradiction', at + '.budget_period')
+    if (budget_id === null) return
+    const b = budgets.get(budget_id) ?? refuse('unknown_reference', at + '.budget_id')
+    if (b.unit !== unitOf(row.account_id) || (b.account_id !== null && b.account_id !== row.account_id)) refuse('contradiction', at + '.budget_id')
+    if ((b.period === 'once') !== (budget_period === 'all') || (budget_period === 'undated' && !undated)) refuse('contradiction', at + '.budget_period')
+  }
+  file.commitments.forEach((c, i) => {
+    placed(c, `commitments[${i}]`, true)
+    if (knows.budgets && c.budget_period && c.budget_period !== 'all' && c.budget_period !== (c.due_at === null ? 'undated' : c.due_at.slice(0, 7))) refuse('contradiction', `commitments[${i}].budget_period`)
+  })
+  file.payments.forEach((p, i) => placed(p, `payments[${i}]`, false))
+  allHolds.forEach((h, i) => {
+    const at = `holds[${i}]`
+    if (holds.has(h.id)) refuse('duplicate_id', at + '.id')
+    holds.add(h.id)
+    const account = accounts.get(h.account_id) ?? refuse('unknown_reference', at + '.account_id')
+    // A commitment on which money is held cannot be cancelled.
+    if (h.commitment_id !== null) {
+      const c = commitments.get(h.commitment_id)
+      if (c?.account_id !== h.account_id) refuse('unknown_reference', at + '.commitment_id')
+      if (c!.status === 'cancelled') refuse('contradiction', at + '.commitment_id')
+    }
+    placed(h, at, true)
+    if (h.left_ms > h.ttl_ms || (h.state === 'active' && h.left_ms === 0)) refuse('contradiction', at + '.left_ms')
+    if (h.newer_balance && (h.state !== 'paying' || account.balance === null)) refuse('contradiction', at + '.newer_balance')
+  })
+
   const where = <T>(rows: T[], name: string, test: (row: T, i: number) => boolean) => rows.flatMap((row, i) => test(row, i) ? [`${name}[${i}]`] : [])
   const units = [...new Set(file.accounts.map(a => a.unit))]
   const uses: Record<Feature, string[]> = {
@@ -287,10 +362,12 @@ function check(value: unknown, now: string): {records: Records, contents: Conten
     several_units: where(file.accounts, 'accounts', a => a.unit !== units[0]),
     several_accounts_in_one_unit: where(file.accounts, 'accounts', (a, i) => file.accounts.findIndex(b => b.unit === a.unit) < i),
     closed_accounts: where(file.accounts, 'accounts', a => a.status === 'closed'),
-    settled_without_payment: where(file.commitments, 'commitments', c => c.status === 'settled' && (c.outstanding !== '0' || !paid.has(c.id)))
+    settled_without_payment: where(file.commitments, 'commitments', c => c.status === 'settled' && (c.outstanding !== '0' || !paid.has(c.id))),
+    holds: !knows.holds ? [] : allHolds.length ? where(allHolds, 'holds', () => true) : where(file.payments, 'payments', p => HOLD_CONFLICTS.includes(p.conflict!)),
+    budgets: where(allBudgets, 'budgets', () => true)
   }
   const found: Found[] = [
-    ...RESERVED.flatMap(name => { const r = reserved.get(name); return r ? [{name, count: r.listed ?? r.rows.size, first: r.first}] : [] }),
+    ...(['holds', 'budgets', ...RESERVED] as const).flatMap(name => { const r = reserved.get(name); return r ? [{name, count: r.listed ?? r.rows.size, first: r.first}] : [] }),
     ...FEATURES.filter(f => uses[f].length).map(name => ({name, count: uses[name].length, first: uses[name][0]}))
   ]
   const amounts: Place[] = []
@@ -298,6 +375,8 @@ function check(value: unknown, now: string): {records: Records, contents: Conten
   file.accounts.forEach((a, i) => { add(a.balance?.amount, `accounts[${i}].balance.amount`); add(a.reserve?.amount, `accounts[${i}].reserve.amount`) })
   file.commitments.forEach((c, i) => add(c.outstanding, `commitments[${i}].outstanding`))
   file.payments.forEach((p, i) => { add(p.amount, `payments[${i}].amount`); add(p.covered, `payments[${i}].covered`) })
+  allBudgets.forEach((b, i) => add(b.limit_amount, `budgets[${i}].limit_amount`))
+  allHolds.forEach((h, i) => add(h.amount, `holds[${i}].amount`))
   const contents: Contents = {
     accounts: file.accounts.length, units: units.sort(),
     commitments: {open: 0, settled: 0, cancelled: 0}, payments: {recorded: 0, voided: 0},
@@ -306,8 +385,11 @@ function check(value: unknown, now: string): {records: Records, contents: Conten
   }
   for (const c of file.commitments) contents.commitments[c.status]++
   for (const p of file.payments) contents.payments[p.status]++
+  if (allBudgets.length) contents.budgets = allBudgets.length
+  if (allHolds.length) contents.holds = allHolds.length
 
   // A copy with a fixed order of fields, so the same records always give the same text.
+  const counted = (row: {budget_id?: string | null, budget_period?: string | null}) => row.budget_id ? {budget_id: row.budget_id, budget_period: row.budget_period!} : {}
   const records: Records = {
     format: RECORDS_FORMAT, version: RECORDS_VERSION, scale: RECORDS_SCALE, workspace_id: file.workspace_id, revision: file.revision, saved_at: file.saved_at,
     accounts: file.accounts.map(a => ({
@@ -317,12 +399,19 @@ function check(value: unknown, now: string): {records: Records, contents: Conten
     })),
     commitments: file.commitments.map(c => ({
       id: c.id, account_id: c.account_id, category: c.category, status: c.status, outstanding: c.outstanding, due_at: c.due_at, label: c.label,
-      revision: c.revision, created_at: c.created_at
+      revision: c.revision, created_at: c.created_at, ...counted(c)
     })),
     payments: file.payments.map(p => ({
       id: p.id, account_id: p.account_id, amount: p.amount, paid_at: p.paid_at, commitment_id: p.commitment_id, covered: p.covered,
-      in_balance: p.in_balance, conflict: p.conflict, status: p.status, revision: p.revision, created_at: p.created_at
-    }))
+      in_balance: p.in_balance, conflict: p.conflict, status: p.status, revision: p.revision, created_at: p.created_at, ...counted(p)
+    })),
+    ...(allBudgets.length ? {budgets: allBudgets.map(b => ({
+      id: b.id, unit: b.unit, account_id: b.account_id, label: b.label, limit_amount: b.limit_amount, period: b.period, status: b.status, revision: b.revision, created_at: b.created_at
+    }))} : {}),
+    ...(allHolds.length ? {holds: allHolds.map(h => ({
+      id: h.id, account_id: h.account_id, amount: h.amount, commitment_id: h.commitment_id, budget_id: h.budget_id, budget_period: h.budget_period, state: h.state,
+      ttl_ms: h.ttl_ms, left_ms: h.left_ms, newer_balance: h.newer_balance, label: h.label, revision: h.revision, created_at: h.created_at
+    }))} : {})
   }
   return {records, contents, found, amounts, open: where(file.commitments, 'commitments', c => c.status === 'open')}
 }
@@ -344,7 +433,7 @@ export function readRecords(text: string, program: Program, now: string): ReadRe
     try { value = JSON.parse(body) } catch { refuse('not_json') }    // foreign, damaged or cut off
     checkHead(value)
     walk(body, true)
-    const {records, contents, found, amounts, open} = check(value, now)
+    const {records, contents, found, amounts, open} = check(value, now, {holds: program.supports.includes('holds'), budgets: program.supports.includes('budgets')})
     const missing = found.filter(f => isReserved(f) || !(program.supports as readonly string[]).includes(f.name))
     const {maxDecimals = RECORDS_SCALE, maxOpenCommitments = MAX_ROWS} = program
     const finer = amounts.filter(a => decimalsUsed(a.value) > maxDecimals)
@@ -358,7 +447,7 @@ export function readRecords(text: string, program: Program, now: string): ReadRe
 // and a row with something the file has no place for is refused instead of losing it.
 export function writeRecords(value: Records, now: string): WriteResult {
   try {
-    const {records, contents, found} = check(value, now)
+    const {records, contents, found} = check(value, now, {holds: true, budgets: true})
     if (found.some(isReserved)) return unsupported(found.filter(isReserved))
     return {ok: true, text: JSON.stringify(records, null, 2) + '\n', contents}   // always shorter than MAX_FILE_LENGTH, see the row limits
   } catch (error) { return failed(error) }
@@ -371,7 +460,8 @@ export function writeRecords(value: Records, now: string): WriteResult {
 export type Difference<T> = {first: T, second: T, fields: string[]}
 export type Compared<T> = {only_first: T[], only_second: T[], different: Difference<T>[]}
 export type Comparison = {
-  same: boolean, same_workspace: boolean, accounts: Compared<Account>, commitments: Compared<Commitment>, payments: Compared<Payment>
+  same: boolean, same_workspace: boolean, accounts: Compared<Account>, commitments: Compared<Commitment>, payments: Compared<Payment>,
+  budgets?: Compared<Budget>, holds?: Compared<Hold>                                 // only if one of the two sets has any
 }
 export function compareRecords(first: Records, second: Records): Comparison {
   const compare = <T extends {id: string}>(a: T[], b: T[], view: (row: T, other: T) => Record<string, unknown>): Compared<T> => {
@@ -386,11 +476,16 @@ export function compareRecords(first: Records, second: Records): Comparison {
       })
     }
   }
+  type OnBudget = {budget_id?: string, budget_period?: string}         // named only if one of the two is on a budget
+  const budgetOf = (row: OnBudget, other: OnBudget) => row.budget_id || other.budget_id ? {budget_id: row.budget_id ?? null, budget_period: row.budget_period ?? null} : {}
   const accounts = compare(first.accounts, second.accounts, (a, other) => ({unit: a.unit, label: a.label, is_default: a.is_default, status: a.status,
     'balance.amount': a.balance?.amount ?? null, 'balance.as_of': a.balance?.as_of ?? null,
     'balance.recorded_at': a.balance?.as_of === null && other.balance?.as_of === null ? a.balance.recorded_at : null, 'reserve.amount': a.reserve?.amount ?? null}))
-  const commitments = compare(first.commitments, second.commitments, ({revision, created_at, ...c}) => c)
-  const payments = compare(first.payments, second.payments, ({revision, created_at, ...p}, other) => ({...p, created_at: p.paid_at === null && other.paid_at === null ? created_at : null}))
-  const same = [accounts, commitments, payments].every(c => !c.only_first.length && !c.only_second.length && !c.different.length)
-  return {same, same_workspace: first.workspace_id === second.workspace_id, accounts, commitments, payments}
+  const commitments = compare(first.commitments, second.commitments, ({revision, created_at, ...c}, other) => ({...c, ...budgetOf(c, other)}))
+  const payments = compare(first.payments, second.payments, ({revision, created_at, ...p}, other) => ({...p, ...budgetOf(p, other), created_at: p.paid_at === null && other.paid_at === null ? created_at : null}))
+  const budgets = first.budgets || second.budgets ? compare(first.budgets ?? [], second.budgets ?? [], ({revision, created_at, ...b}) => b) : null
+  // The time left always differs.
+  const holds = first.holds || second.holds ? compare(first.holds ?? [], second.holds ?? [], ({revision, created_at, ttl_ms, left_ms, ...h}) => h) : null
+  const same = [accounts, commitments, payments, budgets, holds].every(c => !c || !c.only_first.length && !c.only_second.length && !c.different.length)
+  return {same, same_workspace: first.workspace_id === second.workspace_id, accounts, commitments, payments, ...(budgets && {budgets}), ...(holds && {holds})}
 }

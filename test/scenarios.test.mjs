@@ -2,7 +2,7 @@
 // on in-memory copies, and are never sent anywhere. Plain TypeScript, no Vue, no dependencies.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { ALICE } from './app-world.mjs'
 import { agentWorld, usdg } from './agent-world.mjs'
 import { baselineFromAssessment, simulate, compareScenarios, dueTimeline, exportCsv, exportJson, ScenarioError, HYPOTHETICAL_NOTICE } from '../app/src/lib/scenarios.ts'
@@ -171,9 +171,12 @@ test('SC12. nothing here can send data: no network or API code in the scenario m
   const view = readFileSync(new URL('../app/src/views/ScenariosView.vue', import.meta.url), 'utf8')
   assert.equal((view.match(/api\.(get|post|put|patch|delete)/g) ?? []).join(), 'api.get', 'the view only reads the baseline')
   assert.doesNotMatch(view, /api\.(post|put|patch|delete)|sendBeacon|fetch\(/)
-  // Agents never see hypothetical results: no agent or MCP code refers to scenarios.
-  for (const file of ['../src/app/agent.ts', '../src/app/mcp.ts', '../src/mcp.ts'])
+  // The hosted agent endpoints give no hypothetical results. Only the local MCP server answers a basic what-if, one at a time.
+  for (const file of ['../src/app/agent.ts', '../src/app/mcp.ts', '../src/mcp.ts', ...readdirSync(new URL('../src/public-mcp/', import.meta.url)).map(f => '../src/public-mcp/' + f)])
     assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), 'utf8'), /scenario|hypothetical/i, file)
+  // Comparing several scenarios and the largest fall that a plan survives stay out of it.
+  for (const file of readdirSync(new URL('../src/local-mcp/', import.meta.url)))
+    assert.doesNotMatch(readFileSync(new URL('../src/local-mcp/' + file, import.meta.url), 'utf8'), /compareScenarios|breakEven|dueTimeline|fitsAtBps/, file)
 })
 
 test('SC13. the calculation engine is unchanged: core.ts has no scenario, entitlement or membership code', () => {

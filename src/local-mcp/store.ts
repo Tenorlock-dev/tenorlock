@@ -6,17 +6,18 @@ import { homedir, platform, uptime } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { holdsNow, type Book, type Uptime } from '../claims.ts'
+import { labelProblem } from '../records.ts'
 import { APPLICATION_ID, FORMAT, FORMAT_1 } from './format.ts'
 
 export type Row = Record<string, any>
-export type StoreCode = 'busy' | 'foreign_file' | 'newer_format' | 'damaged' | 'cannot_open' | 'cannot_save' | 'invalid_folder' | 'old_node'
+export type StoreCode = 'busy' | 'foreign_file' | 'newer_format' | 'damaged' | 'cannot_open' | 'cannot_save' | 'invalid_folder' | 'invalid_agent' | 'old_node'
 export class StoreError extends Error {
   code: StoreCode
   say: string                                      // names a more exact text than the code does
   constructor(code: StoreCode, cause?: unknown, say: string = code) { super(code, {cause}); this.code = code; this.say = say }
 }
 
-export const FILE = 'workspace.db', VARIABLE = 'TENORLOCK_DATA_DIR'
+export const FILE = 'workspace.db', VARIABLE = 'TENORLOCK_DATA_DIR', AGENT_VARIABLE = 'TENORLOCK_AGENT'
 export const NO_HASH = '0'.repeat(64)
 const KEPT_BACKUPS = 2, WAIT_MS = 5000
 
@@ -31,6 +32,14 @@ export function workspaceFile(env: Record<string, string | undefined>, system = 
 
 export type Clock = {now(): number, up(): Uptime}
 let boot: string | null | undefined
+// A name for the agent, from the settings of the AI app: it stands beside what this program saves. The same rule as for labels.
+export function agentName(env: Record<string, string | undefined>): string | null {
+  const name = env[AGENT_VARIABLE]
+  if (!name) return null
+  if (labelProblem(name)) throw new StoreError('invalid_agent')
+  return name
+}
+
 // Linux names the running system. Elsewhere there is no such name, and a smaller uptime is the only sign of a restart.
 function bootId(): string | null {
   if (boot === undefined) try { boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || null } catch { boot = null }
@@ -81,18 +90,21 @@ const configure = (db: DatabaseSync) => db.exec('PRAGMA foreign_keys = ON; PRAGM
 
 // One transaction. The time was read after the lock was held, so nobody decides with a time from before somebody else's change.
 export type Tx = {
-  now: string, ms: number, up: Uptime, run_id: string, created: boolean,
+  now: string, ms: number, up: Uptime, run_id: string, agent: string | null, created: boolean,
+  noticed: boolean,                                                 // while reading: a hold is no longer as it is stored
   all(sql: string, ...values: any[]): Row[], get(sql: string, ...values: any[]): Row | undefined, run(sql: string, ...values: any[]): number,
   revision: {changed: boolean, set: number | null},                 // set: the number an opened records file brings with it
   insert(table: Table, row: Row, kind?: string): Row, change(table: Table, id: string, patch: Row, kind: string): Row, book(): Book
 }
 type Table = 'accounts' | 'balances' | 'reserves' | 'budgets' | 'commitments' | 'holds' | 'payments'
+// The tables that name the agent which wrote a row, from the settings of the AI app. It is a name, not a proof.
+const SIGNED: readonly Table[] = ['balances', 'reserves', 'holds', 'payments']
 const ENTITY: Record<Table, string> = {accounts: 'account', balances: 'balance', reserves: 'reserve', budgets: 'budget', commitments: 'commitment', holds: 'hold', payments: 'payment'}
 
 // A label is a text of the user. Only the fact that there is one, or that it changed, goes into the history.
 const forHistory = ({label, ...row}: Row) => ({...row, ...(label === undefined ? {} : {label: label === null ? null : 'set'})})
 
-function transaction(db: DatabaseSync, clock: Clock, run_id: string, created: boolean): Tx {
+function transaction(db: DatabaseSync, clock: Clock, run_id: string, agent: string | null, created: boolean): Tx {
   const ms = clock.now(), now = utc(ms), up = clock.up()
   const all = (sql: string, ...values: any[]) => db.prepare(sql).all(...values) as Row[]
   const get = (sql: string, ...values: any[]) => db.prepare(sql).get(...values) as Row | undefined
@@ -100,11 +112,12 @@ function transaction(db: DatabaseSync, clock: Clock, run_id: string, created: bo
   const revision: Tx['revision'] = {changed: false, set: null}
   const log = (table: Table, id: string, row_revision: number, kind: string, row: Row) => {
     revision.changed = true
-    run('INSERT INTO changes (entity, entity_id, revision, kind, state, agent, run_id, at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)', ENTITY[table], id, row_revision, kind, JSON.stringify(forHistory(row)), run_id, now)
+    run('INSERT INTO changes (entity, entity_id, revision, kind, state, agent, run_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', ENTITY[table], id, row_revision, kind, JSON.stringify(forHistory(row)), agent, run_id, now)
   }
   const tx: Tx = {
-    now, ms, up, run_id, created, all, get, run, revision,
-    insert(table, row, kind = 'create') {
+    now, ms, up, run_id, agent, created, noticed: false, all, get, run, revision,
+    insert(table, given, kind = 'create') {
+      const row: Row = SIGNED.includes(table) ? {agent, ...given} : given
       const names = Object.keys(row)
       const {lastInsertRowid} = db.prepare(`INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).run(...names.map(n => row[n]))
       const saved = row.id === undefined ? {seq: Number(lastInsertRowid), ...row} : row
@@ -124,12 +137,14 @@ function transaction(db: DatabaseSync, clock: Clock, run_id: string, created: bo
     // Holds are shown as they are at this moment, also while only reading.
     book() {
       const seen = get('SELECT boot_id, up_ms FROM meta') as Uptime
+      const holds = holdsNow(all('SELECT * FROM holds ORDER BY rowid') as Book['holds'][number][], seen, up)
+      if (holds.changed.length) tx.noticed = true
       return {
         accounts: all('SELECT id, unit FROM accounts'),
         balances: all(`SELECT * FROM balances WHERE seq IN (SELECT max(seq) FROM balances GROUP BY account_id UNION SELECT max(seq) FROM balances WHERE status = 'ok' GROUP BY account_id)`),
         reserves: all('SELECT * FROM reserves WHERE seq IN (SELECT max(seq) FROM reserves GROUP BY account_id)'),
         budgets: all('SELECT * FROM budgets'), commitments: all('SELECT * FROM commitments ORDER BY rowid'), payments: all('SELECT * FROM payments ORDER BY rowid'),
-        holds: holdsNow(all('SELECT * FROM holds ORDER BY rowid') as Book['holds'][number][], seen, up).holds
+        holds: holds.holds
       } as unknown as Book
     }
   }
@@ -191,11 +206,11 @@ function backup(db: DatabaseSync, file: string, version: number): string {
   return copy
 }
 
-export type Options = {file: string, clock?: Clock, run_id?: string, steps?: readonly Step[], format?: number, wait_ms?: number}
+export type Options = {file: string, clock?: Clock, run_id?: string, steps?: readonly Step[], format?: number, wait_ms?: number, agent?: string | null}
 export type Store = ReturnType<typeof openStore>
 // One of these per process. The file is opened with the first call that needs it and then stays open: opening and closing
 // it a second time would drop the locks this process holds on it.
-export function openStore({file, clock = systemClock, run_id = newId('run'), steps = STEPS, format = FORMAT, wait_ms = WAIT_MS}: Options) {
+export function openStore({file, clock = systemClock, run_id = newId('run'), steps = STEPS, format = FORMAT, wait_ms = WAIT_MS, agent = null}: Options) {
   let db: DatabaseSync | null = null, place = '', Database: typeof DatabaseSync | null = null, line: Promise<unknown> = Promise.resolve()
 
   // Which file the path leads to at this moment. A deleted file could still be read and would answer with figures that are gone.
@@ -251,9 +266,9 @@ export function openStore({file, clock = systemClock, run_id = newId('run'), ste
   }
 
   // Calls of this process run one after the other. Waiting for another process never blocks the program: it sleeps between tries.
-  function call<T>(writing: boolean, create: boolean, work: (tx: Tx) => T): Promise<T | null> {
+  function call<T>(writing: boolean, create: boolean, work: (tx: Tx) => T, wait = wait_ms): Promise<T | null> {
     const next = line.then(async () => {
-      const until = performance.now() + wait_ms
+      const until = performance.now() + wait
       const again = async (e: unknown) => { if (!isBusy(e) || performance.now() > until) throw e; await sleep(5 + Math.random() * 40) }
       let failed: unknown
       for (;;) {
@@ -264,7 +279,7 @@ export function openStore({file, clock = systemClock, run_id = newId('run'), ste
           if (!on) return null
           on.exec(writing ? 'BEGIN IMMEDIATE' : 'BEGIN')
           admitted(on, writing)                    // in a reading transaction this takes the lock
-          const tx = transaction(on, clock, run_id, created)
+          const tx = transaction(on, clock, run_id, agent, created)
           let result: T | undefined, refusal: unknown = null
           if (!writing) result = work(tx)
           else {
@@ -294,20 +309,26 @@ export function openStore({file, clock = systemClock, run_id = newId('run'), ste
   }
   return {
     file, run_id,
-    read: <T>(work: (tx: Tx) => T) => call(false, false, work),
+    // What an answer has called expired stays expired, also after a restart. So a hold found to have ended, or a restart found
+    // by reading, is stored at once, by a write that does nothing else. If that is not possible now, the next write does it.
+    async read<T>(work: (tx: Tx) => T): Promise<T | null> {
+      let noticed = false
+      try { return await call(false, false, tx => { try { return work(tx) } finally { noticed = tx.noticed } }) }
+      finally { if (noticed) await call(true, false, () => null, Math.min(wait_ms, 500)).catch(() => {}) }
+    },
     write: async <T>(work: (tx: Tx) => T) => (await call(true, true, work)) as T,
     // Writes only into a workspace that exists. Null: there is none.
     writeIfThere: <T>(work: (tx: Tx) => T) => call(true, false, work),
     // Takes a label out of the backups as well. A backup that cannot be cleaned is deleted, because the user asked for the text to go.
     // Answers with the places where it may still be, and never fails: what was asked for is already saved.
-    async forget(id: string): Promise<string[]> {
+    async forget(id: string, table: 'commitments' | 'budgets' | 'holds' = 'commitments'): Promise<string[]> {
       const left: string[] = []
       let copies: string[]
       try { copies = backups(file) } catch { return [dirname(file)] }
       for (const copy of copies) {
         let old: DatabaseSync | null = null
-        try { old = new Database!(copy, {timeout: 1000}); configure(old); old.prepare('UPDATE commitments SET label = NULL WHERE id = ?').run(id)
-          old.prepare(`UPDATE requests SET body_sha256 = ? WHERE entity = 'commitment' AND entity_id = ?`).run(NO_HASH, id); old.close() }
+        try { old = new Database!(copy, {timeout: 1000}); configure(old); old.prepare(`UPDATE ${table} SET label = NULL WHERE id = ?`).run(id)
+          old.prepare(`UPDATE requests SET body_sha256 = ? WHERE entity_id = ?`).run(NO_HASH, id); old.close() }
         catch { try { old?.close() } catch { /* already closed */ } try { rmSync(copy, {force: true}) } catch { left.push(copy) } }
       }
       return left

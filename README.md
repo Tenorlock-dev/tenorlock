@@ -8,7 +8,7 @@ TENORLOCK only reads. It never signs, holds keys, moves money or gives spending 
 
 ## Status
 - This is an early prototype. All data in this repository is synthetic, and the only chain it reads is the public Robinhood Chain Testnet.
-- The public website and a small demo (`/lab`) are built for Cloudflare Workers. tenorlock.com currently serves a coming soon page; the full site is not live yet.
+- The public website and a small demo (`/lab`) are built for Cloudflare Workers. The public website is at https://tenorlock.com.
 - The private app (operator dashboard, agent REST tools and MCP) runs locally. It is not open to the public.
 - Work proceeds in numbered phases and gates (see the glossary below). Each remote step needs the maintainer's explicit approval.
 
@@ -62,7 +62,7 @@ Open http://127.0.0.1:8788. With the stack running, `node scripts/p7-journey.mjs
 | `site/` | The public website (Astro, static output) |
 | `coming-soon/` | The coming soon page Worker, with its own Wrangler config |
 | `migrations/` | The disposable demo database. `migrations-ledger/` and `migrations-control/` are the private app's two schemas. Migrations are append-only |
-| `deploy/`, `scripts/render-staging.mjs`, `scripts/deploy-lint.mjs` | The staging template, its renderer and a lint that refuses any config a gate does not allow. Real IDs and hostnames are never committed |
+| `deploy/`, `scripts/render-staging.mjs`, `scripts/deploy-lint.mjs` | The staging template, its renderer and a lint that refuses any config a gate does not allow. The templates contain placeholders instead of real IDs and hostnames |
 | `scripts/` | Local servers, the journey, measurement tools and the gate probes |
 | `test/` | Node test runner suites. The default path needs no dependencies |
 

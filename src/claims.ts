@@ -25,7 +25,7 @@ export type CommitmentRow = {id: string, account_id: string, status: Status, out
 export type HoldRow = {id: string, account_id: string, amount: string, commitment_id: string | null, budget_id: string | null, budget_period: string | null,
   state: HoldState, ttl_ms: number, left_ms: number, boot_id: string | null, up_ms: number, paying_key: string | null, paying_after: number | null, run_id: string}
 export type PaymentRow = {id: string, account_id: string, amount: string, paid_at: string | null, hold_id: string | null, commitment_id: string | null,
-  covered: string | null, budget_id: string | null, budget_period: string | null, in_balance: InBalance, status: 'recorded' | 'voided', created_at: string}
+  covered: string | null, budget_id: string | null, budget_period: string | null, in_balance: InBalance, status: 'recorded' | 'voided', conflict?: string | null, created_at: string}
 // The rows a decision needs. Rows of other accounts may be present: they are never added to this account, but a budget
 // may cover several accounts. Closed rows may be left out unless the call names them.
 export type Book = {accounts: readonly AccountRow[], balances: readonly BalanceRow[], reserves: readonly ReserveRow[], budgets: readonly BudgetRow[],
@@ -38,7 +38,7 @@ export class RuleError extends DomainError {
 }
 
 // ---- Money, through core only.
-const total = (amounts: string[]) => assess('0', '0', amounts, '0').committed
+export const total = (amounts: string[]) => assess('0', '0', amounts, '0').committed
 const smaller = (a: string, b: string) => assess(a, '0', [], b).fits ? b : a
 const rest = (amount: string, parts: string[]) => { const r = assess(amount, '0', parts, '0'); return r.fits ? r.available : '0' }
 const above = (amount: string, field = 'amount') => { if (parseAtomic(amount, 'amount', field) === 0n) throw new RuleError('zero_amount', field); return amount }
@@ -53,6 +53,11 @@ function find<T extends {id: string}>(rows: readonly T[], id: string, field: str
 const live = (h: HoldRow) => h.state === 'active' || h.state === 'paying'
 // A payment that was started before the newest balance arrived may or may not be in it.
 const doubted = (h: HoldRow, balance: {seq: number} | null) => h.state === 'paying' && balance !== null && balance.seq > (h.paying_after ?? 0)
+// Started payments of an account that nobody can place: only recording the payment or releasing the hold settles the question.
+export const startedInDoubt = (book: Book, account_id: string): HoldRow[] => {
+  const balance = currentBalance(book, account_id)
+  return book.holds.filter(h => h.account_id === account_id && doubted(h, balance))
+}
 const notFuture = (value: string | null, now: string, field: string) => {
   if (value !== null && utcInstant(value) > utcInstant(now)) throw new RuleError('future_date', field)
 }
@@ -151,9 +156,9 @@ function budgetFor(book: Book, id: string, account_id: string): BudgetRow {
   if (budget.account_id !== null && budget.account_id !== account_id) throw new RuleError('other_account', 'budget_id', [id])
   return budget
 }
-// What is used of a budget, and what an amount would change. For `undated` it is the fullest month, as the amount counts in all.
-export function budgetUse(book: Book, budget_id: string, period: string, amount: string, now: string) {
-  const budget = find(book.budgets, budget_id, 'budget_id'), inside = (account_id: string) => budget.account_id === null || budget.account_id === account_id
+// Everything that counts against a budget, each once, with the period it counts in.
+function budgetRows(book: Book, budget: BudgetRow) {
+  const budget_id = budget.id, inside = (account_id: string) => budget.account_id === null || budget.account_id === account_id
   const rows: {period: string | null, amount: string}[] = []
   for (const c of book.commitments) if (c.status === 'open' && c.budget_id === budget_id && inside(c.account_id)) rows.push({period: c.budget_period, amount: c.outstanding})
   for (const {hold, commitment, beyond} of holdParts(book)) {
@@ -161,8 +166,20 @@ export function budgetUse(book: Book, budget_id: string, period: string, amount:
     if (from.budget_id === budget_id && inside(hold.account_id)) rows.push({period: from.budget_period, amount: beyond})
   }
   for (const p of book.payments) if (p.status === 'recorded' && p.budget_id === budget_id && inside(p.account_id)) rows.push({period: p.budget_period, amount: p.amount})
+  return rows
+}
+// The periods in which something counts, and always the present one: 'all', or months in their order.
+const periodsOf = (budget: BudgetRow, rows: {period: string | null}[], now: string) => budget.period === 'once' ? ['all']
+  : [...new Set([month(now), ...rows.map(r => r.period!)])].filter(p => p !== 'undated').sort()
+export function budgetPeriods(book: Book, budget_id: string, now: string): string[] {
+  const budget = find(book.budgets, budget_id, 'budget_id')
+  return periodsOf(budget, budgetRows(book, budget), now)
+}
+// What is used of a budget, and what an amount would change. For `undated` it is the fullest month, as the amount counts in all.
+export function budgetUse(book: Book, budget_id: string, period: string, amount: string, now: string) {
+  const budget = find(book.budgets, budget_id, 'budget_id'), rows = budgetRows(book, budget)
   const amounts = (of: string) => rows.filter(r => r.period === of || r.period === 'undated').map(r => r.amount)
-  const periods = period !== 'undated' ? [period] : [...new Set([month(now), ...rows.map(r => r.period!)])].filter(p => p !== 'undated').sort()
+  const periods = period !== 'undated' ? [period] : periodsOf(budget, rows, now)
   const fullest = periods.reduce((a, b) => larger(total(amounts(b)), total(amounts(a))) ? b : a)
   const r = assess(budget.limit_amount, '0', amounts(fullest), amount)
   return {budget_id, period, month: budget.period === 'month' ? fullest : null, limit: budget.limit_amount, used: r.committed, left: r.available, after: r.after,
@@ -176,6 +193,7 @@ export type Spending = {
   commitment_id?: string | null,     // paying this recorded commitment
   budget_id?: string | null,         // for new spending only; a commitment brings its own budget
   due_at?: string | null,            // left out: counts in the month of `now`; null: a planned commitment without a date
+  period?: string | null,            // of a budget: the one a hold was made in. It stays, also if the budget was closed meanwhile
   budget_only?: boolean              // compare with the budget alone, allowed only while no balance is known
 }
 // New spending must fit beside everything that counts. Paying a recorded commitment is compared with the cash that is left
@@ -195,8 +213,8 @@ export function decide(book: Book, q: Spending) {
     if (c.budget_id !== null) budget = budgetUse(book, c.budget_id, c.budget_period!, extra, q.now)
   } else if (q.budget_id != null) {
     const b = budgetFor(book, q.budget_id, q.account_id)
-    if (b.status !== 'open') throw new RuleError('budget_closed', 'budget_id', [b.id])
-    budget = budgetUse(book, b.id, budgetPeriod(b, q.due_at === undefined ? q.now : q.due_at), amount, q.now)
+    if (b.status !== 'open' && q.period == null) throw new RuleError('budget_closed', 'budget_id', [b.id])
+    budget = budgetUse(book, b.id, q.period ?? budgetPeriod(b, q.due_at === undefined ? q.now : q.due_at), amount, q.now)
   }
   if (budget && extra !== '0') verdicts.push(budget.verdict)
   let account: Judged | null = null, cash: Judged | null = null
@@ -228,6 +246,7 @@ export type NewBalance = {
   payments?: Readonly<Record<string, InBalance>>,      // is this payment in the new balance?
   still_included?: boolean,                            // the new balance still contains the payments marked as included before
   correction?: boolean                                 // the user corrects the record: every payment is placed again
+  undated_back_ms?: number                             // so long before it was reported a payment without a date may have been made: then `still_included` answers
 }
 const paidTime = (p: PaymentRow) => utcInstant(p.paid_at ?? p.created_at)   // without a date the time of recording counts
 const seenNewest = (book: Book, account_id: string, seen: number | null) => {
@@ -248,8 +267,10 @@ export function placeBalance(book: Book, q: NewBalance) {
   const before = rows.filter(p => p.in_balance === 'yes'), taken = before.filter(p => has(p) && said[p.id] !== 'yes'), unsaid = before.filter(p => !has(p))
   if (taken.length && !q.correction) throw new RuleError('correction_required', 'payments', ids(taken))
   // Also for a correction: a balance from before a payment cannot contain it.
-  const later = q.as_of === null ? [] : rows.filter(p => (has(p) ? said[p.id] : p.in_balance) === 'yes' && paidTime(p) > utcInstant(q.as_of))
+  const after = q.as_of === null ? [] : rows.filter(p => (has(p) ? said[p.id] : p.in_balance) === 'yes' && paidTime(p) > utcInstant(q.as_of))
+  const late = after.filter(p => p.paid_at === null && paidTime(p) - (q.undated_back_ms ?? 0) <= utcInstant(q.as_of!)), later = after.filter(p => !late.includes(p))
   if (later.length) throw new RuleError('balance_older_than_payment', 'as_of', ids(later))
+  if (late.length && !q.still_included) throw new RuleError('confirm_included', 'still_included', ids(late))
   if (q.as_of === null && unsaid.length && !q.still_included) throw new RuleError('confirm_included', 'still_included', ids(unsaid))
   // An undone payment still marked "yes" means that the old balance was wrong. The new one settles that.
   const undone = book.payments.filter(p => p.account_id === q.account_id && p.status === 'voided' && p.in_balance === 'yes')
@@ -272,6 +293,8 @@ export type NewPayment = {
   paid_at: string | null,                              // null: not stated
   commitment_id?: string | null, hold_id?: string | null, budget_id?: string | null,
   separate?: boolean                                   // a further payment, although the hold has one already
+  balance_until?: string                               // the latest that balance may be from, if the time saved with it is not the end of the day the user meant
+  still_included?: boolean                             // the user confirmed that this balance is from after the payment, where only `balance_until` allows it
 }
 export type CommitmentChange = {id: string, outstanding: string, status: Status, kind: TransitionKind | 'partial_payment'}
 export function recordPayment(book: Book, q: NewPayment) {
@@ -300,7 +323,9 @@ export function recordPayment(book: Book, q: NewPayment) {
   if (!known && in_balance !== 'no') throw new RuleError('no_balance', 'in_balance')
   // Only days are compared, and only stated ones: on the same day nobody knows which came first.
   const at = currentBalance(book, q.account_id)?.as_of ?? null
-  if (in_balance === 'yes' && at !== null && q.paid_at !== null && utcInstant(q.paid_at.slice(0, 10) + 'T00:00:00Z') > utcInstant(at)) throw new RuleError('balance_before_payment', 'in_balance')
+  const day = in_balance === 'yes' && at !== null && q.paid_at !== null ? utcInstant(q.paid_at.slice(0, 10) + 'T00:00:00Z') : null
+  if (day !== null && day > utcInstant(q.balance_until ?? at!)) throw new RuleError('balance_before_payment', 'in_balance')
+  if (day !== null && day > utcInstant(at!) && !q.still_included) throw new RuleError('confirm_in_balance', 'still_included')
 
   let change: CommitmentChange | null = null, covered: string | null = null
   const c = commitment_id === null ? null : find(book.commitments, commitment_id, 'commitment_id')
@@ -334,19 +359,66 @@ export function recordPayment(book: Book, q: NewPayment) {
   } as const
 }
 
-// Undoing a payment gives its covered part back to the commitment. A settled commitment opens again, a cancelled one stays
-// cancelled. If the balance was said to contain the payment, that balance is now wrong and a new one is needed.
+// ---- What the other payments of a commitment cover when a part of it is owed again.
+export type PaymentChange = {id: string, covered: string, conflict: string | null}
+const unmarked = (p: PaymentRow) => p.conflict === 'already_settled' ? null : p.conflict ?? null   // the mark "was closed" ends once it counts
+const uncounted = (p: PaymentRow) => rest(p.amount, [p.covered ?? '0'])
+// The recorded payments of a commitment that are not, or not fully, counted for it: they were more than what was owed, or the
+// commitment was closed. While it is open there are none, except in records that an older version changed.
+export const notCounted = (book: Book, commitment_id: string): PaymentRow[] =>
+  book.payments.filter(p => p.commitment_id === commitment_id && p.status === 'recorded' && uncounted(p) !== '0')
+// An older version left such payments out when something was owed again. The user may have corrected the amount since then, and counting
+// them now could count them twice. This returns them, if there is a trace of it: the commitment is open, a payment after the first of
+// them was counted, or the commitment is cancelled and one of them counts in part. Without a trace the list is empty.
+export function leftOutBefore(book: Book, commitment_id: string): string[] {
+  const c = find(book.commitments, commitment_id, 'commitment_id'), left = notCounted(book, c.id), ids = new Set(left.map(p => p.id))
+  if (!left.length) return []
+  const counted = (p: PaymentRow) => p.covered !== null && p.covered !== '0', all = book.payments.filter(p => p.commitment_id === c.id)
+  // Later by its place in the records and by its time: the clock of a computer may have been set back.
+  const later = all.some((p, i) => ids.has(p.id) && all.slice(i + 1).some(q => counted(q) && utcInstant(q.created_at) >= utcInstant(p.created_at)))
+  return c.status === 'open' || later || c.status === 'cancelled' && left.some(p => counted(p) || (p.conflict ?? null) === null) ? [...ids] : []
+}
+// They count for it as soon as something is owed again: the oldest first, each at most with its own amount. So what is open is always
+// the commitment less its recorded payments, never below zero.
+function cover(book: Book, commitment_id: string, outstanding: string, undone: string | null) {
+  const payments: PaymentChange[] = [], rows = notCounted(book, commitment_id).filter(p => p.id !== undone)
+  let left = outstanding
+  for (const p of rows.sort((a, b) => utcInstant(a.created_at) - utcInstant(b.created_at))) {
+    if (left === '0') break
+    const part = smaller(left, uncounted(p))
+    left = rest(left, [part])
+    payments.push({id: p.id, covered: total([p.covered ?? '0', part]), conflict: unmarked(p)})
+  }
+  return {left, payments}
+}
+
+// Undoing a payment gives its covered part back to the commitment, and other payments of the commitment then count for it. What is
+// left is owed again: a settled commitment opens, unless nothing is left. A cancelled one stays cancelled. `payments`: every other
+// payment that has changed, to be saved in the same step. If the balance was said to contain the payment, that balance is now wrong
+// and a new one is needed.
+// Where an older version left payments out, none of them is counted, and all of the undone payment is owed again: the amount may be too
+// high then, but never too low. `check_outstanding` names the payments in question, else it is empty. Ask the user what is still owed
+// before anything is paid. Entering that amount settles it.
 export function undoPayment(book: Book, payment_id: string) {
   const p = find(book.payments, payment_id, 'payment_id')
   if (p.status !== 'recorded') throw new RuleError('already_voided', 'payment_id', [p.id])
-  let change: CommitmentChange | null = null
-  if (p.commitment_id !== null && p.covered !== null && p.covered !== '0') {
-    const c = find(book.commitments, p.commitment_id, 'commitment_id'), outstanding = total([c.outstanding, p.covered])
-    parseAtomic(outstanding, 'amount', 'outstanding')
-    change = c.status === 'settled' ? {id: c.id, outstanding, status: 'open', kind: transition('settled', 'open', 'payment_voided')}
-      : {id: c.id, outstanding, status: c.status, kind: 'amend'}
+  let change: CommitmentChange | null = null, payments: PaymentChange[] = [], check_outstanding: string[] = []
+  const unclear = p.commitment_id === null ? [] : leftOutBefore(book, p.commitment_id), part = unclear.length ? p.amount : p.covered
+  if (p.commitment_id !== null && part !== null && part !== '0') {
+    const c = find(book.commitments, p.commitment_id, 'commitment_id'), back = total([c.outstanding, part])
+    parseAtomic(back, 'amount', 'outstanding')
+    const others = unclear.filter(id => id !== p.id)
+    if (unclear.length) check_outstanding = others.length ? others : unclear
+    if (c.status === 'cancelled') change = {id: c.id, outstanding: back, status: 'cancelled', kind: 'amend'}
+    else {
+      const covered = unclear.length ? {left: back, payments: []} : cover(book, c.id, back, p.id)
+      const outstanding = covered.left, status = outstanding === '0' ? 'settled' : 'open'
+      payments = covered.payments
+      if (status !== c.status) change = {id: c.id, outstanding, status, kind: transition(c.status, status, 'payment_voided')}
+      else if (outstanding !== c.outstanding) change = {id: c.id, outstanding, status, kind: 'amend'}
+    }
   }
-  return {payment: {id: p.id, status: 'voided' as const}, commitment: change, balance_needed: p.in_balance === 'yes'}
+  return {payment: {id: p.id, status: 'voided' as const}, commitment: change, payments, check_outstanding, balance_needed: p.in_balance === 'yes'}
 }
 
 // ---- Commitments.
@@ -358,7 +430,8 @@ export function commitmentBudget(book: Book, account_id: string, budget_id: stri
   if (budget.status !== 'open') throw new RuleError('budget_closed', 'budget_id', [budget_id])
   return {budget_id, budget_period: budgetPeriod(budget, due_at)}
 }
-// Changing the amount, the due date or the budget. Moving the due date moves the budget month with it.
+// Changing the amount, the due date or the budget. Moving the due date moves the budget month with it. An amount is what the user says is
+// still owed beside everything paid so far, so every recorded payment counts in full from then on. `payments`: those that change by that.
 export function amendCommitment(book: Book, id: string, patch: {outstanding?: string, due_at?: string | null, budget_id?: string | null}) {
   const c = find(book.commitments, id, 'commitment_id')
   if (c.status !== 'open') throw new RuleError('commitment_closed', 'commitment_id', [id])
@@ -368,11 +441,14 @@ export function amendCommitment(book: Book, id: string, patch: {outstanding?: st
   const budget = budget_id !== null && budget_id === c.budget_id ? {budget_id, budget_period: budgetPeriod(find(book.budgets, budget_id, 'budget_id'), due_at)}
     : commitmentBudget(book, c.account_id, budget_id, due_at)
   if (due_at !== null) utcInstant(due_at)
-  return {id, outstanding, due_at, ...budget, kind: transition('open', 'open')}
+  const payments: PaymentChange[] = patch.outstanding === undefined ? [] : notCounted(book, id).map(p => ({id: p.id, covered: p.amount, conflict: unmarked(p)}))
+  return {commitment: {id, outstanding, due_at, ...budget, kind: transition('open', 'open')}, payments}
 }
 // Cancelling keeps the amount, so that a cancelled commitment can be opened again. A commitment is settled by recording its
-// payment, and one settled that way is opened again by undoing a payment.
-export function closeCommitment(book: Book, id: string, to: 'cancelled' | 'open'): CommitmentChange {
+// payment, and one settled that way is opened again by undoing a payment. A payment recorded while it was cancelled counts for it when
+// it opens again; if nothing is left then, it is settled at once. `payments`: every payment that has changed, and `check_outstanding`, as with undoing. When it is
+// cancelled, nothing counts differently: a payment that an older version left out only loses its mark "was closed".
+export function closeCommitment(book: Book, id: string, to: 'cancelled' | 'open'): {commitment: CommitmentChange, payments: PaymentChange[], check_outstanding: string[]} {
   const c = find(book.commitments, id, 'commitment_id')
   if (to !== 'cancelled' && to !== 'open') throw new RuleError('record_the_payment', 'status')
   if (to === 'open' && c.status === 'settled' && c.outstanding === '0') throw new RuleError('undo_a_payment', 'status', [id])
@@ -380,7 +456,11 @@ export function closeCommitment(book: Book, id: string, to: 'cancelled' | 'open'
   const kind = transition(c.status, to, 'reopened_by_user')
   const holds = book.holds.filter(h => live(h) && h.commitment_id === id)
   if (to === 'cancelled' && holds.length) throw new RuleError('commitment_held', 'commitment_id', holds.map(h => h.id))
-  return {id, outstanding: c.outstanding, status: to, kind}
+  const unclear = to === 'open' ? leftOutBefore(book, id) : []
+  const {left, payments} = to === 'open' ? unclear.length ? {left: c.outstanding, payments: []} : cover(book, id, c.outstanding, null)
+    // Left out before it was cancelled, so not to be mistaken for a payment that was made while it was cancelled.
+    : {left: c.outstanding, payments: leftOutBefore(book, id).map(p => find(book.payments, p, 'payment_id')).map(p => ({id: p.id, covered: p.covered ?? '0', conflict: unmarked(p)}))}
+  return {commitment: left === '0' ? {id, outstanding: left, status: 'settled', kind: transition('open', 'settled')} : {id, outstanding: left, status: to, kind}, payments, check_outstanding: to !== 'open' ? [] : unclear.length ? unclear : payments.map(p => p.id)}
 }
 // Open commitments by due date. Those without a date are a group of their own and always part of the total.
 export function schedule(book: Book, account_id: string, now: string, days: number) {
@@ -416,26 +496,54 @@ export function holdsNow(holds: readonly HoldRow[], seen: Uptime, now: Uptime): 
 export const timeLeft = (h: HoldRow, now: Uptime) => h.state !== 'active' ? 0 : Math.min(h.ttl_ms, Math.max(0, h.left_ms - Math.max(0, now.up_ms - h.up_ms)))
 
 const holdTime = (ms: number) => { if (!Number.isInteger(ms) || ms < 1 || ms > MAX_HOLD_MS) throw new RuleError('invalid_hold_time', 'ttl_ms'); return ms }
+// The live holds for a commitment. Each of them stands for somebody who may be about to pay it.
+export const holdsOn = (book: Book, commitment_id: string): HoldRow[] => book.holds.filter(h => live(h) && h.commitment_id === commitment_id)
 // Check and hold in one step: the same decision as a question, and a hold only if the answer is "fits".
-export function planHold(book: Book, q: Omit<Spending, 'due_at'> & {ttl_ms: number}, up: Uptime) {
-  const ttl_ms = holdTime(q.ttl_ms), decision = decide(book, q)
+// If other holds leave too little of the commitment free, two agents may be about to pay the same bill, however much money there is.
+// Then only `separate` goes on, which means that the user wants a further payment.
+export function planHold(book: Book, q: Omit<Spending, 'due_at' | 'period'> & {ttl_ms: number, separate?: boolean}, up: Uptime) {
+  const ttl_ms = holdTime(q.ttl_ms), decision = decide(book, q), beside = q.commitment_id == null ? [] : holdsOn(book, q.commitment_id)
+  if (beside.length && decision.commitment!.extra !== '0' && !q.separate) throw new RuleError('commitment_on_hold', 'separate', beside.map(h => h.id))
   if (decision.verdict !== 'fits') return {decision, hold: null}
   const c = q.commitment_id == null ? null : find(book.commitments, q.commitment_id, 'commitment_id'), budget_id = c ? c.budget_id : q.budget_id ?? null
   return {decision, hold: {account_id: q.account_id, amount: q.amount, commitment_id: c?.id ?? null, budget_id, budget_period: decision.budget?.period ?? null,
     state: 'active' as const, ttl_ms, left_ms: ttl_ms, boot_id: up.boot_id, up_ms: up.up_ms, paying_key: null, paying_after: null}}
 }
 const closedHold = (h: HoldRow) => new RuleError('hold_' + h.state, 'hold_id', [h.id])
-// Whoever starts the payment names a key. The same key again is a repeat; another key is a second payer and is refused.
-export function startPayment(book: Book, hold_id: string, key: string) {
-  const h = find(book.holds, hold_id, 'hold_id')
-  if (h.state === 'paying') { if (h.paying_key === key) return {repeat: true, change: null}; throw new RuleError('already_started', 'hold_id', [h.id]) }
-  if (h.state !== 'active') throw closedHold(h)
-  return {repeat: false, change: {state: 'paying' as const, paying_key: key, paying_after: currentBalance(book, h.account_id)?.seq ?? 0}}
+// The question of the hold once more, when its payment starts: does the amount still fit beside everything else? Much may have
+// happened since. `owed`: what is still to be paid of the commitment, if that is less than the hold. `over`: the budget of the
+// commitment is exceeded, although paying it adds nothing there.
+export function checkAgain(book: Book, hold_id: string, now: string) {
+  const h = find(book.holds, hold_id, 'hold_id'), c = h.commitment_id === null ? null : find(book.commitments, h.commitment_id, 'commitment_id')
+  const decision = decide({...book, holds: book.holds.filter(x => x.id !== h.id)}, {account_id: h.account_id, amount: h.amount, now, commitment_id: h.commitment_id, budget_id: c ? null : h.budget_id,
+    period: h.budget_period, budget_only: c === null && h.budget_id !== null && currentBalance(book, h.account_id) === null})
+  const owed = c && !assess(c.outstanding, '0', [], h.amount).fits ? c.outstanding : null
+  const over = c !== null && decision.budget?.verdict === 'does_not_fit'
+  return {decision, owed, over, fits: decision.verdict === 'fits' && owed === null && !over}
 }
+// Whoever starts the payment names a key. The same key again is a repeat; another key is a second payer and is refused.
+// Nothing may be paid for a commitment that is closed, or while the payments started for it cover it already, and never more than
+// is still owed. If the amount does not fit any more, only `anyway` goes on: the user knows it and still wants to pay.
+export function startPayment(book: Book, hold_id: string, key: string, q: {now: string, anyway?: boolean}) {
+  const h = find(book.holds, hold_id, 'hold_id'), repeat = h.state === 'paying'
+  if (repeat && h.paying_key !== key) throw new RuleError('already_started', 'hold_id', [h.id])
+  if (!live(h)) throw closedHold(h)
+  if (h.commitment_id !== null) {
+    const c = find(book.commitments, h.commitment_id, 'commitment_id'), paying = holdsOn(book, c.id).filter(x => x.state === 'paying' && x.id !== h.id)
+    if (c.status !== 'open') throw new RuleError(c.status === 'settled' ? 'commitment_paid' : 'commitment_cancelled', 'hold_id', [h.id, c.id, ...book.payments.filter(p => p.commitment_id === c.id && p.status === 'recorded').map(p => p.id).slice(-5)])
+    if (paying.length && !assess(c.outstanding, '0', paying.map(x => x.amount), h.amount).fits) throw new RuleError('other_payment_started', 'hold_id', paying.map(x => x.id))
+  }
+  const again = checkAgain(book, h.id, q.now)
+  if (again.owed !== null) throw new RuleError('less_is_owed', 'hold_id', [h.id])
+  if (!again.fits && !q.anyway) throw new RuleError('confirm_start', 'anyway', [h.id])
+  return {repeat, again, change: repeat ? null : {state: 'paying' as const, paying_key: key, paying_after: currentBalance(book, h.account_id)?.seq ?? 0}}
+}
+// The time asked for counts from now. A hold that already lasts longer keeps its time: extending never shortens it.
 export function extendHold(book: Book, hold_id: string, ttl_ms: number, up: Uptime) {
   const h = find(book.holds, hold_id, 'hold_id')
   if (h.state !== 'active') throw closedHold(h)
-  return {ttl_ms: holdTime(ttl_ms), left_ms: ttl_ms, boot_id: up.boot_id, up_ms: up.up_ms}
+  const left_ms = Math.max(holdTime(ttl_ms), timeLeft(h, up))
+  return {ttl_ms: left_ms, left_ms, boot_id: up.boot_id, up_ms: up.up_ms}
 }
 export function releaseHold(book: Book, hold_id: string, q: {run_id: string, not_paid?: boolean, other_run?: boolean}) {
   const h = find(book.holds, hold_id, 'hold_id')

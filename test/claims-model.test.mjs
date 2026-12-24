@@ -4,8 +4,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as claims from '../src/claims.ts'
+import { world as workspace } from './fixtures/local-mcp/world.mjs'
 
-const STEPS = Number(process.env.CLAIMS_STEPS ?? 14400), ONLY = process.env.CLAIMS_SEED ? Number(process.env.CLAIMS_SEED) : null
+const STEPS = Number(process.env.CLAIMS_STEPS ?? 28800), ONLY = process.env.CLAIMS_SEED ? Number(process.env.CLAIMS_SEED) : null
 const WORLD = 100, TOP = 10n ** 36n, DAY = 86_400_000
 const sum = list => list.reduce((a, b) => a + b, 0n)
 const larger = (a, b) => a > b ? a : b, smaller = (a, b) => a < b ? a : b
@@ -38,10 +39,23 @@ class Facts {
   live(id) { return ['active', 'paying'].includes(this.state(id)) }
   madeFrom(hold) { return [...this.bills].find(([, b]) => b.from === hold)?.[0] ?? null }
 
-  // What is owed is the full amount ever promised minus the parts that payments took off and that were not undone.
+  // What is owed is the full amount promised minus everything paid for it and not undone, never below zero. What was paid while the
+  // promise was cancelled waits: it counts when the promise is opened again. Another amount for an open promise changes what was promised.
+  // `part` is only how much of each payment counts, and is kept to compare it row by row: what is owed never comes from it.
   standing() { return [...this.pays.values()].filter(p => !p.undone) }
   taken(id) { return sum(this.standing().filter(p => p.bill === id).map(p => p.part)) }
-  owed(id) { return this.bills.get(id).face - this.taken(id) }
+  paidOn(id) { return sum(this.standing().filter(p => p.bill === id && !p.waits).map(p => p.amount)) }
+  owed(id) { return larger(this.bills.get(id).face - this.paidOn(id), 0n) }
+  // Something is owed again: the oldest payments that do not count fully take it over. Returns which ones.
+  refill(id) {
+    let left = this.bills.get(id).face - this.taken(id)
+    const changed = []
+    for (const [key, p] of [...this.pays].filter(([, p]) => p.bill === id && !p.undone).sort(([, a], [, b]) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)) {
+      const more = smaller(left, p.amount - p.part)
+      if (more > 0n) { p.part += more; left -= more; changed.push(key) }
+    }
+    return changed
+  }
   status(id) { return this.bills.get(id).cancelled ? 'cancelled' : this.owed(id) ? 'open' : 'settled' }
   owing(id) { return this.status(id) === 'open' ? this.owed(id) : 0n }
   heldOn(id) { return sum([...this.holds].filter(([h, x]) => x.bill === id && this.live(h)).map(([, x]) => x.amount)) }
@@ -117,7 +131,13 @@ class Facts {
     add('payments_not_placed', [...open, ...(q.correction ? inside : [])].filter(id => !placed[id]))
     if (!q.correction) add('correction_required', inside.filter(id => placed[id] && placed[id] !== 'yes'))
     if (!q.correction && !q.as_of && !q.still_included) add('confirm_included', inside.filter(id => placed[id] !== 'yes'))
-    if (q.as_of) add('balance_older_than_payment', [...open, ...inside].filter(id => (placed[id] ?? (inside.includes(id) && !q.correction ? 'yes' : 'no')) === 'yes' && this.dayOf(this.pays.get(id)) > q.as_of))
+    if (q.as_of) {
+      // Payments the balance is said to contain, although they were reported later. One without a date may be older than its report.
+      const later = [...open, ...inside].filter(id => (placed[id] ?? (inside.includes(id) && !q.correction ? 'yes' : 'no')) === 'yes' && this.dayOf(this.pays.get(id)) > q.as_of)
+      const maybe = later.filter(id => { const p = this.pays.get(id); return !p.paid_at && Date.parse(p.at) - Date.parse(q.as_of) <= (q.undated_back_ms ?? 0) })
+      add('balance_older_than_payment', later.filter(id => !maybe.includes(id)))
+      if (!q.still_included) add('confirm_included', maybe)
+    }
     return no
   }
 
@@ -142,7 +162,7 @@ class Facts {
     const others = b ? this.heldOn(bill) - (h?.bill === bill && this.live(q.hold_id) ? h.amount : 0n) : 0n
     return {no, already: null, others, conflicts: {separate_payment: Boolean(first), already_settled: Boolean(b) && this.status(bill) !== 'open', late: !first && ['released', 'expired'].includes(state)},
       fact: {account: q.account_id, amount, paid_at: q.paid_at, at: q.now, hold: first || state === 'converted' ? null : q.hold_id ?? null, bill, part, budget,
-        month: !budget ? null : !this.budgets[budget].monthly ? 'all' : dated === 'undated' ? monthOf(q.paid_at ?? q.now) : dated, known: q.in_balance ?? 'no', undone: false}}
+        month: !budget ? null : !this.budgets[budget].monthly ? 'all' : dated === 'undated' ? monthOf(q.paid_at ?? q.now) : dated, known: q.in_balance ?? 'no', undone: false, waits: Boolean(b) && this.status(bill) === 'cancelled'}}
   }
 
   // What may be done with a hold: `start`, `extend`, `release` or `convert`.
@@ -154,6 +174,20 @@ class Facts {
     if (what === 'start') return h.start && h.start.key !== q.key ? {already_started: [id]} : {}
     if (what === 'release') return {...(q.run_id !== h.run && !q.other_run && {hold_of_another_run: [id]}), ...(h.start && !q.not_paid && {confirm_not_paid: [id]})}
     return {...(h.start && {hold_paying: [id]}), ...(what === 'extend' && this.ttlNo(q.ttl_ms)), ...(what === 'convert' && h.bill && {already_a_commitment: [id]})}
+  }
+  // Starting is the last look before money goes out: no closed bill, no second payment under way for it, and still enough of everything.
+  startNo(id, q) {
+    const no = this.holdNo('start', id, q), h = this.holds.get(id)
+    if (Object.keys(no).length) return {no}
+    const m = this.money(h.account), others = !h.bill ? [] : [...this.holds].filter(([x, o]) => x !== id && o.bill === h.bill && this.live(x)), paying = others.filter(([x]) => this.state(x) === 'paying')
+    if (h.bill && this.status(h.bill) !== 'open') return {no: {['commitment_' + (this.status(h.bill) === 'settled' ? 'paid' : 'cancelled')]: null}}
+    const owed = h.bill ? this.owed(h.bill) : null
+    if (paying.length && sum(paying.map(([, o]) => o.amount)) + h.amount > owed) return {no: {other_payment_started: paying.map(([x]) => x)}}
+    if (h.bill && h.amount > owed) return {no: {less_is_owed: [id]}}
+    // What is new spending weighs on the account as it is with this hold; a bill itself needs the cash only. A budget that is exceeded is said for both.
+    const fresh = !h.bill || sum(others.map(([, o]) => o.amount)) + h.amount > owed, budget = h.bill ? this.bills.get(h.bill).budget : h.budget, month = h.bill ? this.monthFor(budget, this.bills.get(h.bill).due) : h.month
+    const alone = !h.bill && budget && !m.balance, short = !alone && (m.low === null || (h.bill && m.cash < 0n) || (fresh && m.low < 0n)) || budget && this.used(budget, month, q.now) > this.budgets[budget].limit
+    return {no: short && !q.anyway ? {confirm_start: [id]} : {}, short: Boolean(short)}
   }
   ttlNo(ttl) { return Number.isInteger(ttl) && ttl >= 1 && ttl <= DAY ? {} : {invalid_hold_time: null} }
 }
@@ -225,6 +259,11 @@ function walk(scale, seed, steps) {
       const c = row('commitments', key)
       assert.deepEqual([c.outstanding, c.status, c.budget_id, c.budget_period], [String(facts.owed(key)), facts.status(key), b.budget, facts.monthFor(b.budget, b.due)], 'commitment ' + key)
       assert.ok(c.status !== 'open' || c.outstanding !== '0', 'an open commitment of zero')
+      const its = book.payments.filter(p => p.commitment_id === key)
+      for (const p of its) assert.equal(p.covered, String(facts.pays.get(p.id).part), 'how much counts of payment ' + p.id)
+      assert.ok(its.every(p => p.covered === '0' || p.conflict !== 'already_settled'), 'a payment that counts is not marked as one too many')
+      if (c.status === 'open') assert.deepEqual(claims.notCounted(book, key), [], 'while it is open, all its payments count fully')
+      assert.equal(BigInt(c.outstanding) + sum(its.filter(p => p.status === 'recorded').map(p => BigInt(p.covered))), b.face, 'what is open and what was paid make up the promise')
     }
     for (const [key, h] of facts.holds) {
       const r = view.holds.find(x => x.id === key)
@@ -267,6 +306,8 @@ function walk(scale, seed, steps) {
     Object.assign(r, values)
   }
   const changeBill = c => { if (c) { const {kind, ...values} = c; Object.assign(row('commitments', c.id), values) } }
+  // The payments that count differently now, as the module names them, against the ones the model has.
+  const savePays = (rows, keys) => { assert.deepEqual(rows.map(p => p.id), keys, 'the payments that count now'); for (const p of rows) Object.assign(row('payments', p.id), p) }
   const addBill = (key, r, fact) => { book.commitments.push({id: key, status: 'open', from_hold: null, ...r}); facts.bills.set(key, {cancelled: false, from: null, ...fact}) }
 
   // Undone payments that a balance was said to contain ask for a new balance. Once there is one, they are settled.
@@ -288,8 +329,9 @@ function walk(scale, seed, steps) {
       const no = !b ? {not_found: null} : facts.status(key) !== 'open' ? {commitment_closed: null} : {...(patch.outstanding && facts.amountNo(BigInt(patch.outstanding))), ...facts.budgetNo(patch.budget_id, b.account)}
       const r = attempt(no, () => claims.amendCommitment(book, key, patch))
       if (!r) return
-      changeBill(r)
-      if (patch.outstanding) b.face = BigInt(patch.outstanding) + facts.taken(key)
+      assert.deepEqual(r.payments, [], 'while it is open, every payment counts')
+      changeBill(r.commitment)
+      if (patch.outstanding) b.face = BigInt(patch.outstanding) + facts.paidOn(key)
       if ('due_at' in patch) b.due = patch.due_at
       if ('budget_id' in patch) b.budget = patch.budget_id
     },
@@ -297,13 +339,18 @@ function walk(scale, seed, steps) {
       const open = [...facts.bills.keys()].filter(b => facts.owing(b)), aim = pick([open.filter(b => facts.heldOn(b)), open.filter(b => facts.taken(b)), []]), key = aim.length ? pick(aim) : among(facts.bills, b => facts.status(b) === 'open'), b = facts.bills.get(key), held = [...facts.holds].filter(([h, x]) => x.bill === key && facts.live(h)).map(([h]) => h)
       doing = {key}
       const r = attempt(!b ? {not_found: null} : {...(facts.status(key) !== 'open' && {invalid_transition: null}), ...(held.length && {commitment_held: held})}, () => claims.closeCommitment(book, key, 'cancelled'))
-      if (r) { changeBill(r); b.cancelled = true }
+      if (r) { assert.deepEqual(r.payments, []); changeBill(r.commitment); b.cancelled = true }
     },
     reopen() {
       const key = among(facts.bills, b => facts.status(b) === 'cancelled'), b = facts.bills.get(key), status = b && facts.status(key)
       doing = {key}
       const r = attempt(!b ? {not_found: null} : status === 'open' ? {invalid_transition: null} : status === 'settled' ? {undo_a_payment: null} : {}, () => claims.closeCommitment(book, key, 'open'))
-      if (r) { changeBill(r); b.cancelled = false }
+      if (!r) return
+      changeBill(r.commitment)
+      b.cancelled = false
+      for (const p of facts.pays.values()) if (p.bill === key) p.waits = false
+      savePays(r.payments, facts.refill(key))
+      if (r.payments.length) count(facts.status(key) === 'settled' ? 'opened again: settled at once by what was paid' : 'opened again: a payment counts now')
     },
     type(account) {
       const balance = facts.usable(account), open = facts.open(account), inside = facts.included(account), correction = chance(0.18), payments = {}, past = [...open, ...inside].map(p => facts.dayOf(facts.pays.get(p)))
@@ -311,7 +358,7 @@ function walk(scale, seed, steps) {
       if (chance(0.03)) payments[some(facts.pays)] = 'yes'
       if (inside.length && !correction && chance(0.2)) payments[pick(inside)] = pick(['yes', 'no'])
       const as_of = chance(0.5) ? null : chance(0.5) ? now() : past.length && chance(0.6) ? iso(Date.parse(pick(past)) + pick([-1000, 0, 0])) : iso(wall + pick([-9 * DAY, -DAY, -1000, 1000]))
-      const q = {account_id: account, amount: String(chance(0.03) ? 0n : size(rich)), now: now(), seen: chance(0.05) ? pick([null, 1, ids]) : balance?.seq ?? null, as_of, payments, still_included: chance(0.75), correction}
+      const q = {account_id: account, amount: String(chance(0.03) ? 0n : size(rich)), now: now(), seen: chance(0.05) ? pick([null, 1, ids]) : balance?.seq ?? null, as_of, payments, still_included: chance(0.75), correction, ...(chance(0.5) && {undated_back_ms: pick([1000, DAY, 8 * DAY])})}
       doing = q
       const r = attempt(facts.typedNo(q), () => claims.placeBalance(book, q))
       if (!r) return
@@ -350,9 +397,15 @@ function walk(scale, seed, steps) {
     },
     limit() { const key = pick(Object.keys(budgets)); budgets[key].limit = limit(); row('budgets', key).limit_amount = String(budgets[key].limit) },
     hold(account) {
-      const q = {...question(account, chance(0.5)), ttl_ms: chance(0.03) ? pick([0, -1, 1.5, DAY + 1]) : pick([1, 5, 50, 500, 5000, DAY, DAY])}, run = pick(RUNS), m = facts.check(q), key = id('h'), at = here()
+      const withBill = chance(0.5)
+      const q = {...question(account, withBill), ttl_ms: chance(0.03) ? pick([0, -1, 1.5, DAY + 1]) : pick(withBill ? [500, DAY, DAY] : [1, 5, 50, 500, 5000, DAY, DAY])}, run = pick(RUNS), key = id('h'), at = here()
+      // Two holds for one bill are what the rules about a second payment are for, so they are looked for.
+      const taken = [...facts.bills].filter(([b, x]) => x.account === account && facts.status(b) === 'open' && facts.heldOn(b)).map(([b]) => b), bill = pick(taken.length ? taken : [null])
+      if (withBill && taken.length && chance(0.6)) Object.assign(q, {commitment_id: bill, amount: String(chance(0.6) ? facts.owed(bill) : size(3)), ttl_ms: DAY})
+      const m = facts.check(q), on = [...facts.holds].filter(([x, o]) => q.commitment_id && o.bill === q.commitment_id && facts.live(x)).map(([x]) => x)
+      if (withBill && chance(on.length ? 0.8 : 0.3)) q.separate = true
       doing = {...q, key}
-      const r = attempt({...m.no, ...facts.ttlNo(q.ttl_ms)}, () => claims.planHold(book, q, at))
+      const r = attempt({...m.no, ...facts.ttlNo(q.ttl_ms), ...(on.length && m.extra && !q.separate && {commitment_on_hold: on})}, () => claims.planHold(book, q, at))
       if (!r) return
       sameDecision(r.decision, m)
       assert.equal(r.hold !== null, m.verdict === 'fits', 'held exactly when it fits')
@@ -364,11 +417,14 @@ function walk(scale, seed, steps) {
       assert.deepEqual([r.hold.budget_id, r.hold.budget_period], [m.budget, m.period], 'budget of the hold')
     },
     start() {
-      const key = holdsNow(['active', 'active', 'paying']), h = facts.holds.get(key), k = pick(['key-1', 'key-2'])
-      doing = {key, k}
-      const r = attempt(facts.holdNo('start', key, {key: k}), () => claims.startPayment(book, key, k))
+      const second = [...facts.holds].filter(([x, o]) => o.bill && facts.state(x) === 'active' && [...facts.holds].some(([y, z]) => x !== y && z.bill === o.bill && facts.live(y))).map(([x]) => x)
+      const key = second.length && chance(0.8) ? pick(second) : holdsNow(['active', 'active', 'paying']), h = facts.holds.get(key), k = pick(['key-1', 'key-2']), q = {now: now(), anyway: chance(0.4)}
+      doing = {key, k, ...q}
+      const m = facts.startNo(key, {key: k, ...q}), r = attempt(m.no, () => claims.startPayment(book, key, k, q))
       if (!r) return
       assert.equal(r.repeat, h.start !== null)
+      assert.equal(r.again.fits, !m.short, 'whether it still fits')
+      count(m.short ? 'start: although something is short' : 'start: everything fits')
       if (r.repeat) return count('repeat: start')
       change(row('holds', key), r.change)
       h.start = {key: k, after: facts.usable(h.account)?.seq ?? 0}
@@ -377,7 +433,7 @@ function walk(scale, seed, steps) {
       const key = holdsNow(['active']), ttl = chance(0.05) ? 0 : pick([1, 50, 5000, DAY]), at = here()
       doing = {key, ttl}
       const r = attempt(facts.holdNo('extend', key, {ttl_ms: ttl}), () => claims.extendHold(book, key, ttl, at))
-      if (r) { change(row('holds', key), r); facts.holds.get(key).end = facts.clock + ttl }
+      if (r) { const h = facts.holds.get(key); if (h.end > facts.clock + ttl) count('extended for less than it had left'); else h.end = facts.clock + ttl; change(row('holds', key), r) }
     },
     release() {
       const key = holdsNow(['active', 'paying']), q = {run_id: pick(RUNS), ...(chance(0.5) && {not_paid: true}), ...(chance(0.6) && {other_run: true})}, h = facts.holds.get(key)
@@ -444,11 +500,13 @@ function walk(scale, seed, steps) {
       Object.assign(row('payments', key), r.payment)
       changeBill(r.commitment)
       p.undone = true
+      savePays(r.payments, before && before !== 'cancelled' && p.part ? facts.refill(p.bill) : [])
+      if (r.payments.length) count(facts.status(p.bill) === 'settled' ? 'undone: others settle it' : 'undone: others count for it')
       if (before) count(`undone: ${before} to ${facts.status(p.bill)}`)
       if (before === 'cancelled' && p.part) count('undone: a part of a cancelled commitment')
     }
   }
-  const weights = {promise: 9, amend: 7, cancel: 5, reopen: 3, type: 10, forgetBalance: 1, failedReading: 1, reserve: 3, limit: 2, hold: 18, start: 7, extend: 3, release: 5, convert: 7, pay: 18, undo: 8}
+  const weights = {promise: 9, amend: 7, cancel: 5, reopen: 3, type: 10, forgetBalance: 1, failedReading: 1, reserve: 3, limit: 2, hold: 18, start: 10, extend: 3, release: 5, convert: 7, pay: 18, undo: 8}
   const bag = Object.entries(weights).flatMap(([name, n]) => Array(n).fill(name))
 
   // Time passes: the clock on the wall may jump both ways, the uptime only runs forward or starts again.
@@ -514,11 +572,11 @@ if (ONLY === null) test('CM4 the random steps reached every kind of step, answer
   const step = ['look', 'promise', 'amend', 'cancel', 'reopen', 'type', 'forgetBalance', 'failedReading', 'reserve', 'limit', 'hold', 'start', 'extend', 'release', 'convert', 'pay', 'undo'].map(x => 'step: ' + x)
   const refused = ['zero_amount', 'amount_out_of_range', 'not_found', 'other_account', 'mixed_units', 'budget_closed', 'budget_from_commitment', 'budget_from_hold', 'budget_required', 'balance_is_known', 'commitment_closed', 'commitment_held',
     'invalid_transition', 'undo_a_payment', 'stale_balance', 'future_date', 'unknown_payment', 'payments_not_placed', 'correction_required', 'confirm_included', 'balance_older_than_payment', 'in_balance_required', 'balance_before_payment', 'no_balance', 'other_commitment',
-    'invalid_hold_time', 'hold_settled', 'hold_converted', 'hold_released', 'hold_expired', 'hold_paying', 'already_started', 'hold_of_another_run', 'confirm_not_paid', 'already_a_commitment', 'already_voided'].map(x => 'refused: ' + x)
+    'invalid_hold_time', 'hold_settled', 'hold_converted', 'hold_released', 'hold_expired', 'hold_paying', 'already_started', 'hold_of_another_run', 'confirm_not_paid', 'commitment_on_hold', 'commitment_paid', 'other_payment_started', 'less_is_owed', 'confirm_start', 'already_a_commitment', 'already_voided'].map(x => 'refused: ' + x)
   const rest = ['verdict: fits', 'verdict: does_not_fit', 'verdict: unclear', 'verdict: unknown', 'verdict: with an extra part', 'verdict: inside the commitment', 'hold: free', 'hold: on a commitment', 'hold: larger than the free part', 'hold: budget only', 'hold: expired',
-    'state: holds larger than their commitment', 'state: hold on a closed commitment', 'state: doubtful hold on a commitment', 'repeat: start', 'repeat: release', 'released by another run', 'payment placed: yes', 'payment placed: no', 'payment placed: unknown', 'correction that moves payments', 'balance while a payment is under way', 'undone payment settled by a new balance', 'reserve withdrawn',
+    'state: holds larger than their commitment', 'state: hold on a closed commitment', 'state: doubtful hold on a commitment', 'repeat: start', 'start: although something is short', 'start: everything fits', 'repeat: release', 'extended for less than it had left', 'released by another run', 'payment placed: yes', 'payment placed: no', 'payment placed: unknown', 'correction that moves payments', 'balance while a payment is under way', 'undone payment settled by a new balance', 'reserve withdrawn',
     'payment: reported twice', 'payment: on its own', 'payment: a part', 'payment: more than outstanding', 'payment: on a converted hold', ...['active', 'paying', 'released', 'expired', 'settled'].map(x => 'payment: on a hold, ' + x),
-    ...['open', 'settled', 'cancelled'].map(x => 'payment: on a commitment, ' + x), 'conflict: separate_payment', 'conflict: already_settled', 'conflict: other_hold', 'conflict: late', 'undone: open to open', 'undone: settled to open', 'undone: settled to settled', 'undone: cancelled to cancelled', 'undone: a part of a cancelled commitment',
+    ...['open', 'settled', 'cancelled'].map(x => 'payment: on a commitment, ' + x), 'conflict: separate_payment', 'conflict: already_settled', 'conflict: other_hold', 'conflict: late', 'undone: open to open', 'undone: settled to open', 'undone: settled to settled', 'undone: others count for it', 'undone: others settle it', 'opened again: a payment counts now', 'opened again: settled at once by what was paid', 'undone: cancelled to cancelled', 'undone: a part of a cancelled commitment',
     'wall clock back', 'wall clock forward', 'restart: other identity', 'restart: smaller uptime', 'restart: not noticed', 'restart: identity appears or is lost']
   assert.ok(Object.values(ran).reduce((a, b) => a + b, 0) >= 4000, 'at least 4000 steps')
   assert.deepEqual([...step, ...refused, ...rest].filter(x => (seen.get(x) ?? 0) < 3), [], 'reached fewer than three times')
@@ -537,6 +595,9 @@ test('CM5 the model gives the worked figures by itself', () => {
     return f
   }
   const low = f => f.money('a').low, verdict = (f, amount, commitment_id) => f.check({account_id: 'a', amount: String(amount), now: at, commitment_id}).verdict
+  // 900 by mistake, then the right 400, then the 900 undone: 600 of 1,000 is owed, not 900.
+  const mistake = world(5000n).bill('b', 1000n).pay('p1', 900n, {commitment_id: 'b'}).pay('p2', 400n, {commitment_id: 'b'}).undo('p1')
+  assert.deepEqual([mistake.owed('b'), low(mistake), mistake.refill('b').join(), mistake.pays.get('p2').part], [600n, 4000n, 'p2', 400n])
   const parts = () => world(1000n).bill('b', 300n).pay('p1', 100n, {commitment_id: 'b'}).pay('p2', 200n, {commitment_id: 'b'})
   assert.equal(low(parts().undo('p1')), 700n)
   assert.equal(low(parts().undo('p2')), 700n)
@@ -552,4 +613,32 @@ test('CM5 the model gives the worked figures by itself', () => {
   assert.equal(verdict(world(500n).bill('a', 300n).hold('h', 300n, 'a'), 300n, 'a'), 'does_not_fit')
   assert.equal(verdict(world(1000n).bill('a', 300n).hold('h', 300n, 'a', {start: {key: 'k', after: 0}}), 800n), 'unclear')
   assert.equal(world(1000n).bill('b', 300n, {budget: 'm'}).bill('d', 40n, {budget: 'm', due: '2027-05-01T00:00:00Z'}).used('m', 'undated', at), 340n)
+})
+
+// The day rule of the local server, by its own calculation: it goes through all places on earth and lists the days that can be meant.
+test('CM6 a new balance and a payment of the old one: asked whenever both can be from one day at any place, by a calculation of its own', async () => {
+  const HOUR = 3_600_000, places = Array.from({length: 27}, (_, i) => i - 12), day = (ms, place) => iso(ms + place * HOUR).slice(0, 10), reached = {}
+  let seed = ONLY ?? 77, w
+  const upTo = n => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return Math.floor(seed / 2_147_483_648 * n) }
+  // What a stated day can mean when it is told, and the moment it is saved with.
+  const meant = (stated, told) => { const end = stated && Date.parse(`${stated}T23:59:59Z`); return end && end <= told ? {days: [stated], at: end} : {days: places.map(place => day(told, place)), at: told} }
+  for (let i = 0; i < 600; i++) {
+    if (i % 20 === 0) { w?.close(); w = workspace() }
+    // Somebody at one place pays, tells it, looks at the account and tells the balance, now or that of the day before. "Today" can be the day there or the day in UTC.
+    const unit = `D${i}`, place = places[upTo(27)], paid = Date.parse('2027-01-01T00:00:00Z') + i * 20 * DAY + upTo(48 * 60) * 60_000, told = paid + upTo(3) * upTo(20 * 60) * 60_000, then = told + 60_000 + upTo(2) * upTo(12 * 60) * 60_000 + upTo(2) * upTo(3) * DAY
+    const say = (real, now, how) => how === 0 ? undefined : how === 1 ? day(real, place) : day(now, 0), one = say(paid, told, upTo(3)), before = upTo(4) === 0, two = before ? day(then - DAY, place) : say(then, then, 1 + upTo(2))
+    w.time.ms = told
+    await w.ok('set_balance', {unit, amount: '1000'}); await w.ok('record_payment', {unit, amount: '400', date: one, in_balance: 'yes', balance_number: (await w.ok('get_overview', {unit})).positions[0].balance_number})
+    w.time.ms = then
+    const p = meant(one, told), b = meant(two, then), number = (await w.ok('get_overview', {unit})).positions[0].balance_number
+    const want = b.at < p.at && one ? 'balance_older_than_payment' : b.at < p.at || p.days.some(d => b.days.includes(d)) || !one && then - told < DAY ? 'confirm_included' : 'saved'
+    const r = await w.call('set_balance', {unit, amount: '1400', date: two, balance_number: number}), got = r.isError ? r.structuredContent.error : 'saved'
+    const what = `seed ${ONLY ?? 77}, case ${i}: UTC${place}, paid ${iso(paid)}, told ${iso(told)} as ${one}, balance ${iso(then)} as ${two}`
+    assert.equal(got, want, what)
+    // Whatever was stated: if the payment was told on its own day, a balance from that day never replaces the old one without a question.
+    if (!before && day(paid, place) === day(told, place) && day(told, place) === day(then, place)) { assert.notEqual(got, 'saved', what); reached['one day at that place'] = (reached['one day at that place'] ?? 0) + 1 }
+    reached[got] = (reached[got] ?? 0) + 1
+  }
+  w.close()
+  for (const [k, n] of [['saved', 50], ['confirm_included', 50], ['one day at that place', 50], ['balance_older_than_payment', 15]]) assert.ok(reached[k] >= n, `${k}: ${reached[k]}`)
 })

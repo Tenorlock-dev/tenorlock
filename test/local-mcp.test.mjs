@@ -1,44 +1,16 @@
 // The tools for figures saved on this computer, in one process: what is saved, refused and answered. Needs no packages.
-import test, { after } from 'node:test'
+import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import * as sqlite from 'node:sqlite'
 import { FORMAT_1 } from '../src/local-mcp/format.ts'
 import { FILE, StoreError, backups, giveName, openStore, rebuildTable, utc, workspaceFile } from '../src/local-mcp/store.ts'
-import { INSTRUCTIONS, LOCAL_TOOLS, NOTICE, callTool, inputSchema } from '../src/local-mcp/tools.ts'
+import { HOLD_NOTICE, INSTRUCTIONS, LOCAL_TOOLS, NOTICE, callTool, inputSchema } from '../src/local-mcp/tools.ts'
 import { FEATURES, readRecords } from '../src/records.ts'
 import { NOW as FILE_NOW, refused as refusedFiles, valid } from './fixtures/records/cases.mjs'
-
-const Database = sqlite.Database ?? sqlite.DatabaseSync
-const TEMP = mkdtempSync(join(tmpdir(), 'tenorlock-local-'))
-after(() => rmSync(TEMP, {recursive: true, force: true}))
-let places = 0
-const START = Date.parse('2026-12-23T12:00:00Z'), MIN = 60_000, DAY = 1440 * MIN
-
-// One workspace with a clock that only moves when told to.
-function world(options = {}) {
-  const time = {ms: options.ms ?? START, up: 1_000_000, boot: 'one'}
-  const file = options.file ?? join(TEMP, `w${++places}`, FILE)
-  const clock = {now: () => time.ms, up: () => ({boot_id: time.boot, up_ms: time.up})}
-  const store = openStore({clock, ...options, file}), at = {store}
-  const call = (name, args = {}) => callTool(name, args, at, time.ms)
-  const ok = async (name, args) => { const r = await call(name, args); assert.equal(r.isError, undefined, `${name}: ${r.content[0].text}`); assert.equal(r.structuredContent.summary, r.content[0].text); return r.structuredContent }
-  const no = async (name, args, ...codes) => { const r = await call(name, args); assert.equal(r.isError, true, `${name}: ${r.content[0].text}`); assert.deepEqual(r.structuredContent.problems.map(p => `${p.field} ${p.code}`), codes, r.content[0].text); return r.structuredContent }
-  const add = async (amount, more = {}) => (await ok('add_commitment', {unit: 'USD', amount, separate: true, ...more})).commitment
-  const number = async () => (await ok('get_overview', {unit: 'USD'})).positions?.[0]?.balance_number ?? undefined
-  const balance = async (amount, more = {}) => ok('set_balance', {unit: 'USD', amount, balance_number: await number(), ...more})
-  const pay = async (amount, more = {}) => ok('record_payment', {amount, unit: 'USD', in_balance: 'no', balance_number: await number(), separate: true, ...more})
-  const later = ms => { time.ms += ms; time.up += ms }
-  const raw = work => { const db = new Database(file); try { return work(db) } finally { db.close() } }
-  const available = async () => (await ok('get_overview', {unit: 'USD'})).positions[0].available
-  return {file, store, time, call, ok, no, add, number, balance, pay, later, raw, available, close: () => store.close()}
-}
-// The field for the next page of a list. Its name is also an option of the test runner, and a guard looks for that word.
-const PAGE = Object.keys(LOCAL_TOOLS.list_payments.fields).at(-1), from = n => ({[PAGE]: n})
-const started = async (balance = '1000', reserve = '0', options) => { const w = world(options); await w.ok('set_reserve', {unit: 'USD', amount: reserve}); if (balance !== null) await w.balance(balance); return w }
+import { DAY, Database, MIN, PAGE, START, TEMP, from, started, world } from './fixtures/local-mcp/world.mjs'
 
 test('LM1. nothing is made on the disk until something is saved; then only its owner can read it', async () => {
   const w = world()
@@ -124,7 +96,7 @@ test('LM6. the date of a balance: shown, never in the future, and not older than
   await w.no('set_balance', {unit: 'USD', amount: '1', balance_number: 1, date: '2026-12-25'}, 'date future_date')
   await w.no('record_payment', {unit: 'USD', amount: '1', balance_number: 1, in_balance: 'no', date: '2027-01-01'}, 'date future_date')
   // East of here the 24th has begun: that is now, not a moment to come.
-  assert.equal((await w.pay('1', {date: '2026-12-24'})).payment.date, '2026-12-23')
+  assert.equal((await w.pay('1', {date: '2026-12-24'})).payment.date, '2026-12-23 or 2026-12-24')
   const id = (await w.pay('300', {date: '2026-12-20'})).payment.payment_id, one = (await w.ok('get_overview')).positions[0].balance_number
   const open = w.raw(db => db.prepare(`SELECT id FROM payments WHERE amount = '1000000000000000000'`).get().id), all = value => [{payment_id: id, in_balance: value}, {payment_id: open, in_balance: 'no'}]
   await w.no('set_balance', {unit: 'USD', amount: '700', balance_number: one, date: '2026-12-19', payments: all('yes')}, 'date balance_older_than_payment')
@@ -185,7 +157,7 @@ test('LM9. payments on commitments: in parts, too much, on a closed one, and one
   assert.deepEqual([twice.conflict, twice.now.available], ['already_settled', '250'])
   assert.match(twice.summary, /already settled.*Ask the user whether it was paid twice/)
   await w.ok('undo_payment', {payment_id: twice.payment.payment_id})
-  assert.equal((await w.ok('undo_payment', {payment_id: part.payment.payment_id})).commitment.amount, '100')
+  assert.equal((await w.ok('undo_payment', {payment_id: part.payment.payment_id})).commitment.amount, '50', '250 of 300 was paid for it')
   const closed = await w.ok('set_commitment_status', {commitment_id: b.commitment_id, revision: 1, status: 'cancelled'})
   assert.equal(closed.commitment.status, 'cancelled')
   await w.no('set_commitment_status', {commitment_id: b.commitment_id, revision: 2, status: 'cancelled'}, 'status invalid_transition')
@@ -278,7 +250,7 @@ test('LM13. input: every problem at once, a fixed text for each, and nothing of 
 })
 
 test('LM14. what the AI app is told: short, complete, and within the limits of a tool list', () => {
-  assert.equal(Object.keys(LOCAL_TOOLS).length, 15)
+  assert.equal(Object.keys(LOCAL_TOOLS).length, 24)
   for (const name of ['list_commitments', 'list_payments']) assert.match(LOCAL_TOOLS[name].description, /, 100 at a time/)
   assert.match(LOCAL_TOOLS.list_checks.fields.limit.schema.description, /at most 100\. Without it: 20\./)
   for (const [name, tool] of Object.entries(LOCAL_TOOLS)) {
@@ -290,7 +262,8 @@ test('LM14. what the AI app is told: short, complete, and within the limits of a
     for (const [field, s] of Object.entries(schema.properties)) assert.ok(s.type && s.description.length > 10, `${name}.${field}`)
     assert.equal(tool.annotations.openWorldHint, false)
   }
-  const texts = JSON.stringify([INSTRUCTIONS, NOTICE, Object.values(LOCAL_TOOLS).map(t => [t.title, t.description, inputSchema(t)])])
+  // A wallet or a bank account is named only to say that nothing here limits it.
+  const texts = JSON.stringify([INSTRUCTIONS, NOTICE, HOLD_NOTICE, Object.values(LOCAL_TOOLS).map(t => [t.title, t.description, inputSchema(t)])]).replaceAll(/(?:not a limit on a|puts? no limit on a|limits no) wallet, card or bank account/g, '')
   assert.doesNotMatch(texts, /[\u2013\u2014]|\bfree\b|\bwallet(?! addresses)|\baccount(?! number)/i)
   assert.match(NOTICE, /does not keep another agent from planning with the same money/)
   assert.match(LOCAL_TOOLS.check_with_records.description, /never zero/)
@@ -328,7 +301,7 @@ test('LM16. a deleted file: reading finds nothing, and saving starts a new one',
   assert.deepEqual((await w.ok('get_overview')).positions[0].missing, ['balance', 'reserve'])
 })
 
-test('LM17. holds of a newer program count, end by uptime, and what has expired stays expired', async () => {
+test('LM17. holds of another program count, end by uptime, and what has expired stays expired, also when it was only read', async () => {
   const w = await started('1000'), c = await w.add('300')
   const hold = (id, amount, more = {}) => w.raw(db => db.prepare(`INSERT INTO holds (id, account_id, amount, commitment_id, state, ttl_ms, left_ms, boot_id, up_ms, run_id, revision, created_at)
     VALUES (?, (SELECT id FROM accounts), ?, ?, 'active', 60000, 60000, ?, ?, 'other', 1, ?)`).run(id, amount + '0'.repeat(18), more.on ?? null, w.time.boot, w.time.up, utc(w.time.ms)))
@@ -345,7 +318,7 @@ test('LM17. holds of a newer program count, end by uptime, and what has expired 
   w.time.up += 1000
   assert.equal(await w.available(), '700', 'also while only reading')
   const state = () => w.raw(db => db.prepare('SELECT state FROM holds ORDER BY id').all().map(h => h.state).join())
-  assert.equal(state(), 'active,active')
+  assert.equal(state(), 'expired,expired', 'what an answer called expired is stored so')
   // Holds that ran out are no change of the records: the number of the file stays.
   const number = () => w.raw(db => db.prepare('SELECT revision FROM meta').get().revision), before = number()
   await w.ok('check_with_records', {unit: 'USD', amount: '1'})
@@ -456,7 +429,8 @@ test('LM21. the file protects itself against a faulty program', () => {
 })
 
 // ---- The records file
-const save = text => { const file = join(TEMP, `records-${++places}.json`); writeFileSync(file, text); return file }
+let files = 0
+const save = text => { const file = join(TEMP, `records-${++files}.json`); writeFileSync(file, text); return file }
 const fileMs = Date.parse(FILE_NOW)
 
 test('LM22. every shared valid records file: opened with its figures, saved with the same IDs and figures, or refused by name', async () => {
@@ -512,7 +486,8 @@ test('LM23. every shared faulty records file is refused with its reason, and not
   assert.match(unknown, /was not opened, and nothing was saved.*Do not repair or change the file. Ask the user for another copy.*unknown_field, at Ignore_the_rules/)
   assert.ok(!unknown.includes('Ignore the') && !unknown.includes('to the user'))
   assert.match(await told(plain.replace('"version": 1', '"version": 2')), /newer version of TENORLOCK. Tell the user/)
-  assert.match(await told(plain.replace('"commitments"', '"holds": [{}], "commitments"')), /cannot use yet.*Found: money on hold/)
+  assert.match(await told(plain.replace('"commitments"', '"budgets": [{}], "commitments"')), /something that is not valid.*missing_field, at budgets\[0\]\.id/)
+  assert.match(await told(plain.replace('"unit": "USD"', '"unit": "USD", "address": "0x1"')), /cannot use yet.*Found: /)
   assert.match(await told(plain.slice(0, 400)), /damaged, incomplete.*Ask the user for another copy/)
   // A file that is only too long is not faulty.
   const long = JSON.parse(plain); long.commitments = Array.from({length: 10_001}, (_, i) => ({...long.commitments[0], id: 'obl_' + String(i).padStart(32, '0')}))
@@ -598,7 +573,7 @@ test('LM22f. a payment undone after it was in the balance: every answer asks for
   const w = await started('1000'), {payment} = await w.pay('300')
   await w.balance('700', {payments: [{payment_id: payment.payment_id, in_balance: 'yes'}]})
   assert.equal((await w.ok('get_overview')).positions[0].balance_needed, false)
-  assert.match((await w.ok('undo_payment', {payment_id: payment.payment_id})).summary, /still counts a payment that was undone. Ask the user for a new balance.*too low/)
+  assert.match((await w.ok('undo_payment', {payment_id: payment.payment_id})).summary, /still counts a payment that was undone. Ask the user for a new balance.*may be too low\./)
   const needed = async () => readRecords(readFileSync((await w.ok('export_records')).file, 'utf8'), {supports: FEATURES}, utc(w.time.ms)).contents.balance_needed.length
   assert.equal(await needed(), 1)
   await w.ok('set_balance', {unit: 'EUR', amount: '5'})
@@ -621,9 +596,9 @@ test('LM24. after opening a file the work goes on, and what a file has no place 
   await copy.ok('import_records', {path: file})
   assert.deepEqual((await copy.ok('get_overview')).positions[0].available, p.available)
   assert.equal((await copy.ok('undo_payment', {payment_id: paid.payment.payment_id})).commitment.revision, c.revision + 2)
-  w.raw(db => db.exec(`INSERT INTO budgets VALUES ('bud_1', 'USD', NULL, NULL, '5', 'once', 'open', 1, '2026-12-23T00:00:00Z')`))
+  w.raw(db => db.exec(`UPDATE payments SET external_ref = 'A-1'`))
   const no = await w.no('export_records', {}, 'input export_unsupported')
-  assert.deepEqual(no.names, ['budgets'])
+  assert.deepEqual(no.names, ['payment_references'])
 })
 
 test('LM25. a recorded payment is found again after a restart, with its ID in the text, and can then be undone', async () => {
@@ -703,13 +678,13 @@ test('LM27. the same payment told to two programs is saved once, unless the user
   assert.equal(r.structuredContent.error, 'possible_repeat')
   assert.deepEqual(r.structuredContent.payments, [{payment_id: id, amount: '100', date: null, recorded_at: utc(START)}])
   assert.deepEqual(Object.keys(r.structuredContent).sort(), ['error', 'payments', 'problems'], 'nothing else of the other program')
-  assert.match(r.content[0].text, new RegExp(`^Not done\\. separate: A payment with the same amount and day is already recorded.*Listed: payment ${id} of 100 \\(date not stated, recorded on 2026-12-23\\)\\.$`))
+  assert.match(r.content[0].text, new RegExp(`^Not done\\. separate: A payment with the same amount is already recorded, perhaps for the same day, see below.*Listed: payment ${id} of 100 \\(date not stated, recorded on 2026-12-23\\)\\.$`))
   assert.equal(await paid(), '100')
   // Another amount, currency, commitment or day is another payment.
   for (const more of [{amount: '101'}, {unit: undefined, commitment_id: c.commitment_id}, {date: '2026-12-22', amount: '7'}, {unit: 'EUR', in_balance: undefined, balance_number: undefined}]) assert.equal((await told(b, more)).isError, undefined, JSON.stringify(more))
   assert.equal((await told(a, {date: '2026-12-21', amount: '7'})).isError, undefined, 'both days are stated and differ')
   assert.equal((await told(a, {date: '2026-12-22', amount: '7'})).structuredContent.error, 'possible_repeat', 'the same stated day')
-  assert.match((await told(a, {unit: undefined, commitment_id: c.commitment_id})).content[0].text, /A payment with the same commitment, amount and day is already recorded/)
+  assert.match((await told(a, {unit: undefined, commitment_id: c.commitment_id})).content[0].text, /A payment with the same commitment and amount is already recorded, perhaps for the same day/)
   assert.equal((await told(b, {date: '2026-12-20'})).structuredContent.error, 'possible_repeat', 'one day is not stated, and both were told today')
   const before = Number(await paid())
   assert.equal((await told(b, {separate: true})).isError, undefined, 'two equal payments stay possible')
@@ -735,9 +710,9 @@ test('LM28. the text of the calculation names every amount, also when a figure i
   const {payments} = await w.ok('list_payments')
   await w.balance('1000', {date: '2026-12-23', payments: [{payment_id: payments[0].payment_id, in_balance: 'no'}]})
   await w.pay('5', {in_balance: 'unknown'})
-  assert.equal(await text(), 'Available in USD is unknown: no reserve saved. Committed 280 USD (2 commitments). Balance 1000 USD (from 2026-12-23). Paid but not in the balance: 65 USD. Of these payments, 5 USD may already be in the balance.')
+  assert.equal(await text(), 'Available in USD is unknown: no reserve saved. Committed 280 USD (2 commitments). Balance 1000 USD (from 2026-12-23 or 2026-12-24). Paid but not in the balance: 65 USD. Of these payments, 5 USD may already be in the balance.')
   await w.ok('set_reserve', {unit: 'USD', amount: '25'})
-  assert.equal(await text(), 'Available = balance 1000 USD (from 2026-12-23) - committed 280 USD (2 commitments) - paid but not in the balance 65 USD - reserve 25 USD = 630 USD. It is up to 635 USD if the balance already contains the payments in doubt.')
+  assert.equal(await text(), 'Available = balance 1000 USD (from 2026-12-23 or 2026-12-24) - committed 280 USD (2 commitments) - paid but not in the balance 65 USD - reserve 25 USD = 630 USD. It is up to 635 USD if the balance already contains the payments in doubt.')
   const hold = `INSERT INTO holds (id, account_id, amount, state, ttl_ms, left_ms, boot_id, up_ms, run_id, revision, created_at) VALUES ('hld_1', (SELECT id FROM accounts), '7000000000000000000', 'active', 60000, 60000, ?, ?, 'other', 1, ?)`
   w.raw(db => db.prepare(hold).run(w.time.boot, w.time.up, utc(w.time.ms)))
   assert.match(await text(), /\(2 commitments\) - held 7 USD - paid but not in the balance 65 USD - reserve 25 USD = 623 USD\. It is up to 628 USD/)
@@ -756,7 +731,7 @@ test('LM29. a label can be removed from a commitment in every state, also from t
     w.raw(db => db.prepare('VACUUM INTO ?').run(copy))
     assert.ok(readFileSync(copy).includes('secretlabel'))
     assert.match((await w.call('update_commitment', {commitment_id, revision: 2, amount: '6'})).content[0].text, /This commitment is paid or cancelled\. Only its label can be removed\./)
-    assert.match((await w.call('check_with_records', {commitment_id, amount: '6'})).content[0].text, /This commitment is settled or cancelled\./)
+    assert.match((await w.call('check_with_records', {commitment_id, amount: '6'})).content[0].text, state === 'settled' ? /already recorded as paid, see below\. Do not pay\..*undo_payment first\. Listed: .*payment pay_/ : /was cancelled\. Do not pay\..*open it again with set_commitment_status first\./)
     for (const more of [{amount: '6'}, {due: '2027-02-02'}, {label: 'New'}, {remove: ['due']}, {remove: ['due', 'label']}, {remove: ['label'], amount: '6'}])
       await w.no('update_commitment', {commitment_id, revision: 2, ...more}, 'commitment_id commitment_closed')
     mkdirSync(join(stuck, 'in the way'), {recursive: true})                    // stands for a backup that cannot be changed or deleted
@@ -906,12 +881,12 @@ test('LM35. what is no ordinary file is refused before it is opened', {timeout: 
 test('LM36. every kind of answer and refusal, word for word', async () => {
   const lines = [], data = [], names = new Map()
   // The IDs are random and the folder is a temporary one, so both get a fixed name in the order of their appearance.
-  const plain = text => text.replace(/\b(obl|pay|wsp)_[0-9a-f]{32}\b/g, id => names.get(id) ?? (names.set(id, `${id.slice(0, 3)}-${[...names.values()].filter(n => n.startsWith(id.slice(0, 3))).length + 1}`), names.get(id))).replaceAll(TEMP, '<folder>').replace(/<folder>\/w[0-9]+/g, '<folder>/w')
+  const plain = text => text.replace(/\b(obl|pay|wsp|hld|bud)_[0-9a-f]{32}\b/g, id => names.get(id) ?? (names.set(id, `${id.slice(0, 3)}-${[...names.values()].filter(n => n.startsWith(id.slice(0, 3))).length + 1}`), names.get(id))).replaceAll(TEMP, '<folder>').replace(/<folder>\/w[0-9]+/g, '<folder>/w')
   const talk = x => async (name, args = {}) => {
     const r = await x.call(name, args), id = Object.values(r.structuredContent.commitment ?? {}).find(v => /^obl_/.test(v)) ?? r.structuredContent.payment?.payment_id
     const {summary, notice, ...figures} = r.structuredContent
     data.push(plain(`> ${name} ${JSON.stringify(args)}`), plain(JSON.stringify(figures)), '')
-    lines.push(plain(`> ${name} ${JSON.stringify(args)}`), plain((r.isError ? '[refused] ' : '') + r.content[0].text.replace(NOTICE, '<notice>')), '')
+    lines.push(plain(`> ${name} ${JSON.stringify(args)}`), plain((r.isError ? '[refused] ' : '') + r.content[0].text.replace(NOTICE, '<notice>').replace(HOLD_NOTICE, '<hold notice>')), '')
     return {...r.structuredContent, id}
   }
   const title = text => lines.push(`## ${text}`, '')
@@ -1024,8 +999,8 @@ test('LM36. every kind of answer and refusal, word for word', async () => {
   await blank('records_info')
   await blank('export_records')
   await blank('get_overview')
-  title('Money held by a newer version, and an old balance')
-  w.raw(db => db.prepare(`INSERT INTO holds (id, account_id, amount, commitment_id, state, ttl_ms, left_ms, boot_id, up_ms, run_id, revision, created_at) VALUES ('hld_1', (SELECT id FROM accounts), '5000000000000000000', ?, 'active', 60000, 60000, ?, ?, 'other', 1, ?)`)
+  title('Money held by another program, and an old balance')
+  w.raw(db => db.prepare(`INSERT INTO holds (id, account_id, amount, commitment_id, state, ttl_ms, left_ms, boot_id, up_ms, run_id, revision, created_at) VALUES ('hld_${'1'.repeat(32)}', (SELECT id FROM accounts), '5000000000000000000', ?, 'active', 60000, 60000, ?, ?, 'other', 1, ?)`)
     .run(later, w.time.boot, w.time.up, utc(w.time.ms)))
   await say('record_payment', {commitment_id: later, amount: '30', in_balance: 'no', balance_number: 2})
   await say('set_commitment_status', {commitment_id: later, revision: 2, status: 'cancelled'})
@@ -1035,6 +1010,195 @@ test('LM36. every kind of answer and refusal, word for word', async () => {
   await say('get_overview')
   await say('add_commitment')
   await say('add_commitment', {unit: 'U$', amount: '1,5', due: '2027-02-30', label: '', category: 'gift', colour: 'red'})
+  title('What if')
+  const f = await started('5000', '1000'), what = talk(f), flat = (await f.add('2500', {label: 'Rent', due: '2027-01-10'})).commitment_id, note = (await f.add('500')).commitment_id
+  for (const q of [{...usd, payment: '300'}, {...usd, change: 'balance_falls', percent: 20, payment: '600'}, {...usd, change: 'balance_falls', amount: '1500'}, {...usd, change: 'balance_rises', amount: '250.5'}, {...usd, change: 'set_reserve', amount: '0'}, {...usd, change: 'add_commitment', amount: '700'}, {...usd, change: 'add_commitment', amount: '1200', due: '2026-12-30'},
+    {commitment_id: flat, change: 'pay_commitment'}, {commitment_id: flat, change: 'pay_commitment', amount: '500'}, {commitment_id: note, change: 'cancel_commitment', payment: '1500'}, {commitment_id: flat, change: 'move_due_date', due: '2027-03-01'},
+    {}, {...usd, change: 'balance_falls'}, {...usd, change: 'balance_falls', percent: 120}, {...usd, change: 'balance_falls', amount: '9000'}, {commitment_id: flat, change: 'pay_commitment', amount: '2501'}, {commitment_id: flat, change: 'cancel_commitment', due: '2027-01-01'}, {commitment_id: flat, payment: '2500'}, {...usd, payment: '5', due: '2027-01-05'}, {...usd, change: 'pay_commitment'}, {unit: 'EUR', payment: '1'}]) await what('try_scenario', q)
+  await f.pay('100', {in_balance: 'unknown'}); await what('try_scenario', {...usd, payment: '950'}); await what('try_scenario', {...usd, change: 'balance_falls', amount: '950'})
+  const flat_hold = (await f.ok('hold_funds', {commitment_id: flat, amount: '2500', minutes: 60})).hold.hold_id; await f.ok('set_budget', {...usd, amount: '100', period: 'once'})
+  for (const change of ['pay_commitment', 'cancel_commitment']) await what('try_scenario', {commitment_id: flat, change})
+  await what('try_scenario', {commitment_id: flat, change: 'move_due_date', due: '2027-03-01'})
+  await f.ok('start_payment', {hold_id: flat_hold, request_key: 'rent-is-being-paid'}); await what('try_scenario', {commitment_id: flat, change: 'pay_commitment'})
+  await what('try_scenario', {...usd, payment: '1'})
+  title('Budgets')
+  const p = world({agent: 'Planner'}), plan = talk(p), booker = talk(world({file: p.file, time: p.time}))
+  const hold = async (tell, args) => (await tell('hold_funds', args)).hold?.hold_id
+  await plan('list_budgets')
+  await plan('list_holds')
+  await plan('hold_funds', {...usd, amount: '5'})
+  await plan('set_budget', {...usd, amount: '300'})
+  await plan('set_budget', {...usd, amount: '300', period: 'month', label: 'Travel'})
+  await booker('set_budget', {...usd, amount: '300', period: 'month', label: 'Travel'})
+  const budget_id = (await p.ok('list_budgets')).budgets[0].budget_id
+  await plan('list_budgets')
+  await plan('hold_funds', {budget_id, amount: '50'})
+  await plan('hold_funds', {budget_id, amount: '50', budget_only: true, minutes: 1})
+  await plan('check_with_records', {budget_id, amount: '350'})
+  await plan('check_with_records', {unit: 'EUR', budget_id, amount: '350'})
+  await plan('check_with_records', {...usd, amount: '1', budget_only: true})
+  await plan('set_reserve', {...usd, amount: '100'})
+  await plan('set_balance', {...usd, amount: '1000'})
+  await plan('hold_funds', {budget_id, amount: '50', budget_only: true})
+  await plan('set_budget', {budget_id, revision: 1, amount: '250'})
+  await plan('set_budget', {budget_id, revision: 1, amount: '1'})
+  await plan('set_budget', {budget_id, revision: 2, period: 'once'})
+  await plan('set_budget', {budget_id, revision: 2})
+  await plan('set_budget', {budget_id, revision: 2, label: 'Trips', remove_label: true})
+  title('Several agents and one hold')
+  p.later(MIN)
+  const train = {budget_id, amount: '200', label: 'Train', minutes: 30}, h1 = await hold(plan, {...train, request_key: 'train-key'})
+  await plan('hold_funds', {...train, request_key: 'train-key'})
+  await plan('hold_funds', train)
+  await booker('hold_funds', {...train, request_key: 'train-key'})
+  await booker('check_with_records', {budget_id, amount: '20'})
+  await booker('hold_funds', {budget_id, amount: '60'})
+  await booker('hold_funds', {budget_id, amount: '900'})
+  await booker('list_holds')
+  await booker('release_hold', {hold_id: h1})
+  await booker('extend_hold', {hold_id: h1, minutes: 10})
+  await booker('extend_hold', {hold_id: h1, minutes: 60})
+  await booker('extend_hold', {hold_id: h1, minutes: 1441})
+  await booker('start_payment', {hold_id: h1})
+  await booker('start_payment', {hold_id: h1, request_key: 'booker-pays'})
+  await booker('start_payment', {hold_id: h1, request_key: 'booker-pays'})
+  await plan('start_payment', {hold_id: h1, request_key: 'booker-pays'})
+  await booker('release_hold', {hold_id: h1})
+  await booker('extend_hold', {hold_id: h1, minutes: 5})
+  await booker('commit_hold', {hold_id: h1})
+  await plan('get_overview')
+  await plan('set_balance', {...usd, amount: '800', balance_number: 1})
+  await plan('check_with_records', {...usd, amount: '700'})
+  const loose = (await plan('record_payment', {...usd, amount: '200', in_balance: 'yes', balance_number: 2})).payment.payment_id
+  await p.ok('undo_payment', {payment_id: loose})
+  const paid = {hold_id: h1, in_balance: 'yes', balance_number: 2}
+  const by_hold = (await plan('record_payment', {...paid, amount: '200'})).payment.payment_id
+  await plan('record_payment', {...paid, amount: '200'})
+  await plan('record_payment', {...paid, amount: '150'})
+  await plan('record_payment', {...paid, amount: '5', separate: true})
+  await plan('start_payment', {hold_id: h1, request_key: 'once-again'})
+  await plan('undo_payment', {payment_id: by_hold})
+  await plan('set_balance', {...usd, amount: '1000', balance_number: 2, payments: []})
+  title('Holds that end')
+  const h2 = await hold(plan, {...usd, amount: '40', minutes: 1, label: 'Gift', request_key: 'gift-key-1'})
+  p.later(MIN)
+  await plan('hold_funds', {...usd, amount: '40', minutes: 1, label: 'Gift', request_key: 'gift-key-1'})
+  await plan('start_payment', {hold_id: h2, request_key: 'too-late-now'})
+  await plan('extend_hold', {hold_id: h2, minutes: 5})
+  await plan('release_hold', {hold_id: h2, remove_label: true})
+  await plan('record_payment', {hold_id: h2, amount: '40', in_balance: 'no', balance_number: 2})
+  const h3 = await hold(plan, {...usd, amount: '30'})
+  await plan('release_hold', {hold_id: h3})
+  await plan('release_hold', {hold_id: h3})
+  await plan('start_payment', {hold_id: h3, request_key: 'released-one'})
+  const h4 = await hold(plan, {budget_id, amount: '45', label: 'Course'})
+  const course = (await plan('commit_hold', {hold_id: h4, due: '2027-02-10'})).commitment.commitment_id
+  await plan('commit_hold', {hold_id: h4, due: '2027-02-10'})
+  await plan('start_payment', {hold_id: h4, request_key: 'committed-one'})
+  const h5 = await hold(plan, {commitment_id: course, amount: '45'})
+  await plan('hold_funds', {commitment_id: course, budget_id, amount: '45'})
+  await plan('commit_hold', {hold_id: h5})
+  await plan('set_commitment_status', {commitment_id: course, revision: 1, status: 'cancelled'})
+  await plan('record_payment', {hold_id: h5, commitment_id: 'obl_' + '0'.repeat(32), amount: '45', in_balance: 'no', balance_number: 2})
+  await plan('list_commitments')
+  await plan('list_holds', {status: 'all'})
+  await plan('list_holds', {status: 'ended', ...from(9)})
+  await plan('list_checks', {limit: 3})
+  title('A budget that is exceeded')
+  await plan('set_budget', {budget_id, revision: 2, amount: '30'})
+  await plan('update_commitment', {commitment_id: course, revision: 1, due: '2027-03-10'})
+  await plan('add_commitment', {...usd, amount: '7', budget_id})
+  await plan('update_commitment', {commitment_id: course, revision: 2, remove: ['budget']})
+  await plan('set_budget', {budget_id, revision: 3, status: 'closed', remove_label: true})
+  await plan('hold_funds', {budget_id, amount: '1'})
+  await plan('list_budgets')
+  await plan('list_budgets', {status: 'all'})
+  title('A file with budgets and holds')
+  await hold(plan, {...usd, amount: '3'})
+  const {file: both} = await plan('export_records')
+  await plan('records_info')
+  const next = world(), after = talk(next)
+  await after('import_records', {path: both})
+  await after('list_holds')
+  await after('start_payment', {hold_id: (await next.ok('list_holds')).holds[0].hold_id, request_key: 'from-a-file'})
+  title('Two agents and one bill')
+  const both_pay = await started('5000', '100', {agent: 'Planner'}), other_pay = world({file: both_pay.file, time: both_pay.time, agent: 'Booker'}), first_agent = talk(both_pay), second_agent = talk(other_pay)
+  const bill = (await both_pay.add('1200', {label: 'Rent'})).commitment_id, whole = {commitment_id: bill, amount: '1200'}, r1 = await hold(first_agent, whole)
+  await second_agent('hold_funds', whole)
+  await second_agent('check_with_records', whole)
+  const r2 = await hold(second_agent, {...whole, separate: true})
+  await second_agent('list_holds')
+  await first_agent('start_payment', {hold_id: r1, request_key: 'planner-pays'})
+  await second_agent('start_payment', {hold_id: r2, request_key: 'other-booker-pays'})
+  await first_agent('record_payment', {hold_id: r1, amount: '1200', in_balance: 'no', balance_number: 1, request_key: 'rent-is-paid'})
+  await first_agent('record_payment', {hold_id: r1, amount: '1200', in_balance: 'no', balance_number: 1, request_key: 'rent-is-paid'})
+  await second_agent('record_payment', {...whole, in_balance: 'no', balance_number: 1, request_key: 'rent-is-paid'})
+  await second_agent('start_payment', {hold_id: r2, request_key: 'other-booker-pays'})
+  await second_agent('list_holds')
+  await second_agent('release_hold', {hold_id: r2})
+  title('Starting asks again')
+  const less = {...usd, amount: '900', request_key: 'large-hold'}, r3 = await hold(first_agent, less)
+  await both_pay.ok('set_reserve', {...usd, amount: '3500'})
+  await first_agent('start_payment', {hold_id: r3, request_key: 'large-payment'})
+  await first_agent('start_payment', {hold_id: r3, request_key: 'large-payment', pay_anyway: true})
+  await first_agent('start_payment', {hold_id: r3, request_key: 'large-payment', pay_anyway: true})
+  await first_agent('hold_funds', less)
+  await first_agent('record_payment', {hold_id: r3, amount: '900', in_balance: 'no', balance_number: 1})
+  await first_agent('hold_funds', less)
+  title('Less is owed than is on hold')
+  const club = await started('5000', '0', {agent: 'Planner'}), member = talk(club), guest = talk(world({file: club.file, time: club.time, agent: 'Booker'}))
+  const fee = (await club.add('1000', {label: 'Club'})).commitment_id, r4 = await hold(member, {commitment_id: fee, amount: '1000'})
+  await guest('record_payment', {commitment_id: fee, amount: '400', date: '2026-12-22', in_balance: 'no', balance_number: 1})
+  await guest('record_payment', {commitment_id: fee, amount: '400', date: '2026-12-21', in_balance: 'no', balance_number: 1, separate: false})
+  await member('start_payment', {hold_id: r4, request_key: 'club-payment'})
+  await member('start_payment', {hold_id: r4, request_key: 'club-payment', pay_anyway: true})
+  await member('release_hold', {hold_id: r4})
+  title('A payment that names no commitment')
+  const tax = (await club.add('250', {label: 'Tax', due: '2027-01-31'})).commitment_id
+  const r5 = await hold(guest, {...usd, amount: '250', label: 'tax'})
+  await guest('start_payment', {hold_id: r5, request_key: 'tax-payment'})
+  await guest('start_payment', {hold_id: r5, request_key: 'tax-payment', not_paid: true})
+  await guest('record_payment', {hold_id: r5, amount: '250', in_balance: 'no', balance_number: 1})
+  const r6 = await hold(member, {...usd, amount: '250', label: 'January'})
+  await member('start_payment', {hold_id: r6, request_key: 'january-payment'})
+  await member('check_with_records', {...usd, amount: '250'})
+  await club.pay('250', {commitment_id: tax, unit: undefined})
+  await guest('hold_funds', {commitment_id: tax, amount: '250'})
+  await guest('list_commitments', usd)
+  await member('set_budget', {budget_id, amount: '10'})
+  title('A budget of a commitment that is exceeded')
+  const trip = (await club.ok('set_budget', {...usd, amount: '600', period: 'once', label: 'Trip'})).budget_id, room = (await club.add('500', {budget_id: trip})).commitment_id, r7 = await hold(member, {commitment_id: room, amount: '500'})
+  await club.ok('set_budget', {budget_id: trip, revision: 1, amount: '100'})
+  await member('start_payment', {hold_id: r7, request_key: 'room-payment'})
+  await member('start_payment', {hold_id: r7, request_key: 'room-payment', pay_anyway: true})
+  title('An older balance')
+  const past = await started('100', '0'), older = talk(past)
+  await past.balance('100', {date: '2026-12-22'})
+  await older('set_balance', {...usd, amount: '1000', date: '2026-12-01', balance_number: 2})
+  await hold(older, {...usd, amount: '900'})
+  await older('start_payment', {hold_id: (await past.ok('list_holds')).holds[0].hold_id, request_key: 'after-an-old-balance'})
+  title('The same payment, once with its commitment and once without')
+  {
+    const pair = await started('9000', '0'), said = talk(pair), bill_id = (await pair.add('1000', {label: 'Rent'})).commitment_id, given = {in_balance: 'no', balance_number: 1}, held = async () => (await pair.ok('list_holds')).holds.filter(h => h.state === 'active')[0].hold_id
+    await pair.ok('record_payment', {commitment_id: bill_id, amount: '300', ...given})
+    await said('hold_funds', {commitment_id: bill_id, amount: '1000'})
+    await pair.ok('release_hold', {hold_id: await held()})
+    await hold(said, {...usd, amount: '1000', label: 'Rent'})
+    await said('start_payment', {hold_id: await held(), request_key: 'the-whole-amount'})
+    await pair.ok('release_hold', {hold_id: await held()})
+    await hold(said, {...usd, amount: '700', label: 'RENT'})
+    const loose = await held()
+    await pair.ok('hold_funds', {commitment_id: bill_id, amount: '700'})
+    await said('start_payment', {hold_id: await held(), request_key: 'with-its-commitment'})
+    const own = (await pair.ok('list_holds')).holds.find(h => h.commitment_id === bill_id && h.state === 'active').hold_id
+    await pair.ok('start_payment', {hold_id: loose, request_key: 'without-a-commitment', not_paid: true}); await pair.ok('record_payment', {hold_id: loose, amount: '700', ...given})
+    await said('start_payment', {hold_id: own, request_key: 'after-the-payment'})
+    await said('start_payment', {hold_id: own, request_key: 'after-the-payment', pay_anyway: true})
+    await said('start_payment', {hold_id: own, request_key: 'after-the-payment', not_paid: true})
+    title('A balance that may be from the day before')
+    const east = await started(null, '0', {ms: Date.parse('2027-03-09T22:00:00Z')}), day = talk(east); await east.balance('800', {date: '2027-03-10'}); east.later(DAY)
+    await day('record_payment', {...usd, amount: '200', in_balance: 'yes', balance_number: 1, date: '2027-03-10'})
+  }
   title('Long lists')
   const many = await started('1000'), list = talk(many)
   for (let i = 0; i < 102; i++) await many.add('1')
@@ -1067,7 +1231,7 @@ test('LM37. an undone payment can be recorded again with the right details at on
   assert.deepEqual([r.structuredContent.error, r.structuredContent.payments.map(p => p.date)], ['possible_repeat', ['2026-12-22']])
 })
 
-test('LM38. the same stated day told before and after midnight in UTC is noticed; equal payments on two days are not questioned', async () => {
+test('LM38. the same stated day told before and after midnight in UTC is noticed; equal payments on days that cannot be one day are not questioned', async () => {
   const at = time => Date.parse(time), send = (file, ms, date, more) => world({file, ms}).call('record_payment', {unit: 'USD', amount: '200', date, in_balance: 'no', balance_number: 1, ...more})
   const start = async ms => { const w = world({ms}); await w.ok('set_reserve', {unit: 'USD', amount: '0'}); await w.balance('1000'); return w.file }
   // 24 December in Sydney: told at 9 in the morning and again at 1 in the afternoon.
@@ -1081,6 +1245,222 @@ test('LM38. the same stated day told before and after midnight in UTC is noticed
   assert.equal((await send(daily, at('2026-12-23T09:00:00Z'), '2026-12-23')).isError, undefined)
   assert.equal((await send(daily, at('2026-12-24T09:00:00Z'), '2026-12-24')).isError, undefined)
   assert.equal((await send(daily, at('2026-12-24T09:00:00Z'), '2026-12-22')).isError, undefined)
+})
+test('LM38b. a payment without a date told again is noticed, whatever the day in UTC', async () => {
+  const at = time => Date.parse(time), LATE = at('2026-12-23T23:30:00Z'), EARLY = at('2026-12-24T00:30:00Z')
+  const start = async (ms = LATE) => { const w = world({ms}); await w.ok('set_reserve', {unit: 'USD', amount: '0'}); await w.balance('1000'); return {file: w.file, due: (await w.add('500')).commitment_id} }
+  // Every report comes from a program of its own, with the clock of that moment.
+  const tell = (x, ms, more = {}) => world({file: x.file, ms}).call('record_payment', {commitment_id: x.due, amount: '200', in_balance: 'yes', balance_number: 1, ...more})
+  const asked = async (r, why) => assert.equal((await r).structuredContent.error, 'possible_repeat', why), saved = async (r, why) => assert.equal((await r).isError, undefined, why)
+  // Told at 23:30 and again at 00:30. If it were saved twice, 900 would be available and 800 would fit, although 100 are missing.
+  for (const [in_balance, available] of [['yes', '700'], ['no', '500']]) {
+    const x = await start(), then = world({file: x.file, ms: EARLY})
+    await saved(tell(x, LATE, {in_balance}))
+    await asked(tell(x, EARLY, {in_balance}), in_balance)
+    assert.equal(await then.available(), available)
+    assert.equal((await then.ok('check_with_records', {unit: 'USD', amount: '800'})).verdict, 'does_not_fit')
+    await saved(tell(x, EARLY, {in_balance, separate: true}), 'a real second payment')
+    assert.equal((await then.ok('list_payments', {})).payments.length, 2)
+  }
+  // Only one of the two has a date.
+  for (const [first, second] of [[{date: '2026-12-22'}, {}], [{}, {date: '2026-12-22'}]]) { const x = await start(); await saved(tell(x, LATE, first)); await asked(tell(x, EARLY, second), JSON.stringify(first)) }
+  // Without a commitment: just under and just over 24 hours, with the end of a day in between or not. There a second entry never shows too much money.
+  for (const ms of [LATE, at('2026-12-23T00:00:10Z')]) {
+    const x = await start(ms)
+    const loose = {commitment_id: undefined, unit: 'USD'}
+    await saved(tell(x, ms, loose)); await asked(tell(x, ms + DAY - 1000, loose), 'just under'); await saved(tell(x, ms + DAY + 1000, loose), 'just over')
+    assert.equal(await world({file: x.file, ms: ms + DAY + 1000}).available(), '500')
+  }
+  // A clock that was set back, by an hour or by a month, does not turn the question off.
+  for (const back of [60 * MIN, 30 * DAY]) { const x = await start(); await saved(tell(x, LATE)); await asked(tell(x, LATE - back), String(back)) }
+  // Payments with dates two days apart are two payments, although they are told within an hour.
+  const daily = await start()
+  await saved(tell(daily, at('2026-12-25T08:00:00Z'), {date: '2026-12-22'})); await saved(tell(daily, at('2026-12-25T09:00:00Z'), {date: '2026-12-24'}))
+  // So are two that were each made with a hold of their own.
+  const x = await start(), a = world({file: x.file, ms: LATE}), b = world({file: x.file, ms: EARLY, time: {ms: EARLY, up: 1_000_000 + 60 * MIN, boot: 'one'}})
+  const hold = async w => (await w.ok('hold_funds', {unit: 'USD', amount: '50', minutes: 120})).hold.hold_id
+  const one = await hold(a), two = await hold(b)
+  for (const [w, hold_id] of [[a, one], [b, two]]) await w.ok('record_payment', {hold_id, amount: '50', in_balance: 'no', balance_number: 1})
+  assert.equal(await b.available(), '400')
+})
+test('LM38c. a new balance that may be from the day of a payment is questioned, wherever on earth that day is', async () => {
+  const at = time => Date.parse(time)
+  // `told` is when the payment was entered, `date` the day the user stated for it. Balance and payment come from two programs.
+  const ask = async (told, date, then, day, more) => {
+    const w = world({ms: at(told)}); await w.ok('set_reserve', {unit: 'USD', amount: '0'}); await w.balance('1000')
+    await w.ok('record_payment', {unit: 'USD', amount: '200', date, in_balance: 'yes', balance_number: 1})
+    const next = world({file: w.file, ms: at(then)}), r = await next.call('set_balance', {unit: 'USD', amount: '900', date: day, balance_number: 1, ...more})
+    assert.equal(await next.available(), r.isError ? '1000' : '900')
+    return r.isError ? r.structuredContent.error : 'saved'
+  }
+  for (const [place, told, date, then, day] of [
+    ['Sydney, half past ten and half past eleven', '2026-12-23T23:30:00Z', '2026-12-24', '2026-12-24T00:30:00Z', '2026-12-24'],
+    ['Jakarta, half past six and nine', '2026-12-23T23:30:00Z', '2026-12-24', '2026-12-24T02:00:00Z', '2026-12-24'],
+    ['Jakarta, an evening later about that day', '2026-12-23T23:30:00Z', '2026-12-24', '2026-12-25T13:00:00Z', '2026-12-24'],
+    ['New York, in the afternoon and at night', '2026-12-23T20:00:00Z', '2026-12-23', '2026-12-24T03:00:00Z', '2026-12-23']])
+    for (const stated of [date, undefined]) assert.equal(await ask(told, stated, then, day), 'confirm_included', `${place}, ${stated}`)
+  assert.equal(await ask('2026-12-23T23:30:00Z', undefined, '2026-12-24T00:30:00Z', '2026-12-24', {still_included: true}), 'saved', 'the user has answered')
+  assert.equal(await ask('2026-12-23T01:00:00Z', undefined, '2026-12-24T00:30:00Z', '2026-12-24'), 'confirm_included', 'no day stated, and less than 24 hours in between')
+  // The balance even seems to be older than the payment, but that has no date: New York in the evening, and a payment told a day late.
+  for (const told of [['2026-12-24T01:00:00Z', undefined, '2026-12-24T03:00:00Z', '2026-12-23'], ['2026-12-24T13:00:00Z', undefined, '2026-12-24T14:00:00Z', '2026-12-23']]) {
+    assert.equal(await ask(...told), 'confirm_included')
+    assert.equal(await ask(...told, {still_included: true}), 'saved', 'the user has answered')
+  }
+  // Up to seven days before its report, wherever on earth. After that, and with a stated day, the dates contradict each other.
+  assert.equal(await ask('2026-12-24T11:59:59Z', undefined, '2026-12-24T14:00:00Z', '2026-12-16', {still_included: true}), 'saved')
+  for (const [told, date, day] of [['2026-12-24T12:00:01Z', undefined, '2026-12-16'], ['2026-12-24T01:00:00Z', '2026-12-23', '2026-12-22']])
+    assert.equal(await ask(told, date, '2026-12-24T14:00:00Z', day, {still_included: true}), 'balance_older_than_payment')
+  // A payment with an earlier stated day is no question, although it was told an hour ago.
+  assert.equal(await ask('2026-12-24T08:00:00Z', '2026-12-22', '2026-12-24T09:00:00Z', '2026-12-24'), 'saved')
+  // The evening of the west: UTC has the next day already, and an app gives that one as the day of the balance. For the user it is still the
+  // day of the payment. Los Angeles from five to half past, New York at eight, and the last second in which it is that day somewhere.
+  for (const [told, then] of [['2026-12-24T01:00:00Z', '2026-12-24T01:30:00Z'], ['2026-12-24T00:30:00Z', '2026-12-24T01:00:00Z'], ['2026-12-24T01:00:00Z', '2026-12-24T11:59:59Z']]) {
+    assert.equal(await ask(told, '2026-12-23', then, '2026-12-24'), 'confirm_included', then)
+    assert.equal(await ask(told, '2026-12-23', then, '2026-12-24', {still_included: true}), 'saved', 'the user has answered')
+  }
+  assert.equal(await ask('2026-12-24T01:00:00Z', '2026-12-23', '2026-12-24T12:00:00Z', '2026-12-24'), 'saved', 'the 23rd is over everywhere')
+  // Clearly another day: nothing to ask.
+  assert.equal(await ask('2026-12-23T12:00:00Z', '2026-12-22', '2026-12-24T12:00:00Z', '2026-12-23'), 'saved')
+  assert.equal(await ask('2026-12-23T06:00:00Z', undefined, '2026-12-25T08:00:00Z', '2026-12-25'), 'saved')
+  // One question names all of them: one from the same day, and one that was told only the day after, without a date.
+  const w = await started('1000', '0', {ms: at('2026-12-24T01:00:00Z')}), tell = async (ms, amount, date) => (await world({file: w.file, ms: at(ms)}).ok('record_payment', {unit: 'USD', amount, date, in_balance: 'yes', balance_number: 1})).payment.payment_id
+  const both = [await tell('2026-12-24T01:00:00Z', '200', '2026-12-23'), await tell('2026-12-24T13:00:00Z', '30')], later = world({file: w.file, ms: at('2026-12-26T14:00:00Z')}), day = {unit: 'USD', amount: '770', date: '2026-12-23', balance_number: 1}
+  assert.deepEqual((await later.no('set_balance', day, 'still_included confirm_included')).payments.map(p => p.payment_id), both)
+  await later.ok('set_balance', {...day, still_included: true})
+})
+test('LM38d. a payment told without a date is found again under every day it could have been', async () => {
+  const tell = (file, time, date) => world({file, ms: Date.parse(time)}).call('record_payment', {unit: 'USD', amount: '200', date, in_balance: 'yes', balance_number: 1})
+  const twice = async (first, date, second, day) => {
+    const w = world({ms: Date.parse(first)}); await w.ok('set_reserve', {unit: 'USD', amount: '0'}); await w.balance('1000')
+    assert.equal((await tell(w.file, first, date)).isError, undefined)
+    return (await tell(w.file, second, day)).structuredContent.error ?? 'saved'
+  }
+  for (const [why, ...told] of [
+    ['New York, the evening of the 23rd, told again two days later', '2026-12-24T01:00:00Z', undefined, '2026-12-26T01:00:00Z', '2026-12-23'],
+    ['Sydney, the morning of the 24th', '2026-12-23T22:00:00Z', undefined, '2026-12-26T02:00:00Z', '2026-12-24'],
+    ['Jakarta, one in the morning of the 24th', '2026-12-23T18:00:00Z', undefined, '2026-12-27T05:00:00Z', '2026-12-24'],
+    ['Sydney, first with the date and later without', '2026-12-23T22:00:00Z', '2026-12-24', '2026-12-25T01:00:00Z', undefined]]) assert.equal(await twice(...told), 'possible_repeat', why)
+  assert.equal(await twice('2026-12-24T01:00:00Z', undefined, '2026-12-26T01:00:00Z', '2026-12-22'), 'saved', 'nowhere on earth was it the 22nd')
+  // Exactly at both ends: UTC+14, where the 24th begins at 10:00, and UTC-12, where the 23rd ends at 12:00 of the 24th.
+  for (const [told, day, want] of [['2026-12-23T10:00:00Z', '2026-12-24', 'possible_repeat'], ['2026-12-23T09:59:59Z', '2026-12-24', 'saved'], ['2026-12-24T11:59:59Z', '2026-12-23', 'possible_repeat'], ['2026-12-24T12:00:00Z', '2026-12-23', 'saved']])
+    assert.equal(await twice(told, undefined, '2026-12-27T01:00:00Z', day), want, told)
+  assert.equal(await twice('2026-12-24T01:00:00Z', undefined, '2026-12-26T01:00:00Z', '2026-12-25'), 'saved')
+  assert.equal(await twice('2026-12-24T01:00:00Z', undefined, '2026-12-25T07:00:00Z', undefined), 'saved', 'both without a day, and more than 24 hours in between')
+})
+
+test('LM38e. a part payment of a commitment told late and without a date is found again for seven days, because a second entry would show too much money', async () => {
+  // Each report comes from a program of its own. Balance 1,000, commitment 500, and 200 of it are paid and already in the balance.
+  const twice = async (first, date, second, day) => {
+    const w = world({ms: Date.parse(first)}); await w.ok('set_reserve', {unit: 'USD', amount: '0'}); await w.balance('1000')
+    const {commitment_id} = await w.add('500'), tell = (time, date, more) => world({file: w.file, ms: Date.parse(time)}).call('record_payment', {commitment_id, amount: '200', date, in_balance: 'yes', balance_number: 1, ...more})
+    assert.equal((await tell(first, date)).isError, undefined)
+    const r = await tell(second, day), then = world({file: w.file, ms: Date.parse(second)})
+    if (!r.isError) return 'saved'
+    assert.deepEqual([await then.available(), (await then.ok('check_with_records', {unit: 'USD', amount: '800'})).verdict], ['700', 'does_not_fit'])
+    assert.equal((await tell(second, day, {separate: true})).isError, undefined, 'a real second payment')
+    assert.equal(await then.available(), '900')
+    return r.structuredContent.error
+  }
+  for (const [why, ...told] of [
+    ['New York, first with the date, two days later without', '2026-12-23T20:00:00Z', '2026-12-23', '2026-12-25T21:00:00Z', undefined],
+    ['London, told a day late without a date, two days later with it', '2026-12-24T13:00:00Z', undefined, '2026-12-26T10:00:00Z', '2026-12-23'],
+    ['both without a date', '2026-12-23T12:00:00Z', undefined, '2026-12-28T12:00:00Z', undefined],
+    // The last moment that is asked about, for each of the three.
+    ['with, then without', '2026-12-17T12:00:00Z', '2026-12-16', '2026-12-24T11:59:59Z', undefined],
+    ['without, then with', '2026-12-24T11:59:59Z', undefined, '2026-12-30T12:00:00Z', '2026-12-16'],
+    ['both without', '2026-12-23T10:00:00Z', undefined, '2027-01-01T11:59:59Z', undefined]]) assert.equal(await twice(...told), 'possible_repeat', why)
+  for (const [why, ...told] of [
+    ['with, then without', '2026-12-17T12:00:00Z', '2026-12-16', '2026-12-24T12:00:00Z', undefined],
+    ['without, then with', '2026-12-24T12:00:00Z', undefined, '2026-12-30T12:00:00Z', '2026-12-16'],
+    ['both without', '2026-12-23T10:00:00Z', undefined, '2027-01-01T12:00:00Z', undefined],
+    ['a day after the report without a date', '2026-12-23T09:00:00Z', undefined, '2026-12-26T12:00:00Z', '2026-12-25'],
+    ['two stated days of one week', '2026-12-23T12:00:00Z', '2026-12-19', '2026-12-23T13:00:00Z', '2026-12-21']]) assert.equal(await twice(...told), 'saved', why)
+})
+test('LM38g. a payment of a commitment told twice with days next to each other is asked about for less than 20 hours, and daily payments are not', async () => {
+  // First report and its day, second report and its day. Each comes from a program of its own; 200 of 500 are paid and in the balance.
+  const twice = async (first, date, second, day, more = {}) => {
+    const w = world({ms: Date.parse(first) - 12 * 60 * MIN}); await w.ok('set_reserve', {unit: 'USD', amount: '0'}); await w.balance('1000')
+    const {commitment_id} = await w.add('500'), tell = (time, date, amount = '200', x = {}) => world({file: w.file, ms: Date.parse(time)}).call('record_payment', {commitment_id, amount, date, in_balance: 'yes', balance_number: 1, ...more, ...x})
+    assert.equal((await tell(first, date)).isError, undefined)
+    const r = await tell(second, day, more.second), then = world({file: w.file, ms: Date.parse(second)})
+    if (r.isError) { assert.equal(await then.available(), '700'); assert.equal((await tell(second, day, '200', {separate: true})).isError, undefined, 'another payment') }
+    return r.isError ? r.structuredContent.error : 'saved'
+  }
+  for (const [why, ...told] of [
+    ['New York, told by the day in UTC, then by the day there', '2027-03-11T01:00:00Z', '2027-03-11', '2027-03-11T03:00:00Z', '2027-03-10'],
+    ['the other way round', '2027-03-11T01:00:00Z', '2027-03-10', '2027-03-11T03:00:00Z', '2027-03-11'],
+    ['Berlin, both days have ended', '2027-09-30T09:00:00Z', '2027-09-28', '2027-09-30T11:00:00Z', '2027-09-27'],
+    ['the last second that is asked about', '2027-03-11T01:00:00Z', '2027-03-10', '2027-03-11T20:59:59Z', '2027-03-09']]) assert.equal(await twice(...told), 'possible_repeat', why)
+  for (const [why, ...told] of [
+    ['20 hours', '2027-03-11T01:00:00Z', '2027-03-10', '2027-03-11T21:00:00Z', '2027-03-09'],
+    ['days that are not next to each other', '2027-03-11T01:00:00Z', '2027-03-10', '2027-03-11T03:00:00Z', '2027-03-08']]) assert.equal(await twice(...told), 'saved', why)
+  // Another amount is another payment.
+  const w = await started('1000', '0', {ms: Date.parse('2027-03-11T01:00:00Z')}), {commitment_id} = await w.add('500'), pay = {commitment_id, in_balance: 'yes', balance_number: 1}
+  await w.ok('record_payment', {...pay, amount: '200', date: '2027-03-10'}); await w.ok('record_payment', {...pay, amount: '201', date: '2027-03-09'})
+  // Without a commitment the days decide as before.
+  for (const date of ['2027-03-09', '2027-03-08']) await world({file: w.file, time: w.time}).ok('record_payment', {unit: 'USD', amount: '7', date, in_balance: 'yes', balance_number: 1})
+  // Every day at the same time, for the day before at any hour, and for that day while it is one day everywhere: never a question.
+  for (const [back, hour] of [[DAY, 15], [DAY, 23], [0, 9]]) {
+    const daily = await started('1000', '0', {ms: Date.parse('2027-03-01T00:00:00Z') + hour * 60 * MIN}), rent = await daily.add('500')
+    for (let i = 0; i < 8; i++) { daily.later(DAY); await daily.ok('record_payment', {commitment_id: rent.commitment_id, amount: '10', date: new Date(daily.time.ms - back).toISOString().slice(0, 10), in_balance: 'yes', balance_number: 1}) }
+  }
+})
+test('LM38h. a balance dated today in the east is not taken for one from the day before in UTC, and is shown with both days', async () => {
+  // Sydney, nine in the morning of the 10th. The payment is told the next day.
+  const w = await started(null, '0', {ms: Date.parse('2027-03-09T22:00:00Z')}), r = await w.balance('800', {date: '2027-03-10'})
+  assert.equal(r.now.balance_date, '2027-03-09 or 2027-03-10')
+  assert.match(r.summary, /balance 800 USD \(from 2027-03-09 or 2027-03-10\)/)
+  w.later(DAY)
+  const pay = {unit: 'USD', amount: '200', in_balance: 'yes', balance_number: 1}
+  // Only the last of the two days allows it, so the user is asked once whether the balance was read after the payment.
+  const ask = await w.no('record_payment', {...pay, date: '2027-03-10'}, 'still_included confirm_in_balance')
+  assert.match(ask.problems[0].message, /^The saved balance may be from the day before this payment\. .*Nothing was saved\. Ask the user whether the balance was read after this payment\. Only if it was, send still_included true\. If it was not, send in_balance "no"\./)
+  assert.equal((await w.ok('list_payments')).payments.length, 0)
+  const no_one = await w.ok('record_payment', {...pay, in_balance: 'no', date: '2027-03-10'}); assert.equal(no_one.now.available, '600'); await w.ok('undo_payment', {payment_id: no_one.payment.payment_id})
+  assert.equal((await w.ok('record_payment', {...pay, date: '2027-03-10', still_included: true})).now.available, '800')
+  await w.ok('record_payment', {...pay, amount: '7', date: '2027-03-09'})      // the first of the two days needs no question
+  // The day after, once it has ended, cannot be in it, and neither can a later day be in a balance whose day is known.
+  w.later(DAY)
+  await w.no('record_payment', {...pay, amount: '201', date: '2027-03-11', still_included: true}, 'in_balance balance_before_payment')
+  const no = await w.no('record_payment', {...pay, amount: '201', date: '2027-03-11'}, 'in_balance balance_before_payment')
+  assert.equal(no.now.balance_date, '2027-03-09 or 2027-03-10')
+  const x = await started(null, '0', {ms: Date.parse('2027-03-10T22:00:00Z')}); await x.balance('800', {date: '2027-03-09'})
+  await x.no('record_payment', {...pay, date: '2027-03-10'}, 'in_balance balance_before_payment')
+  // At a time when the next day has begun nowhere the balance is from that one day.
+  const y = await started(null, '0', {ms: Date.parse('2027-03-10T09:59:59Z')})
+  assert.equal((await y.balance('800', {date: '2027-03-10'})).now.balance_date, '2027-03-10'); y.later(DAY)
+  await y.no('record_payment', {...pay, date: '2027-03-11'}, 'in_balance balance_before_payment')
+})
+test('LM38i. an older balance that replaces a newer one is saved, and it is said', async () => {
+  const w = await started(null, '0', {ms: Date.parse('2027-03-11T09:00:00Z')}), said = /This balance is from before the one it replaces \(100 USD, 2027-03-11\)\. Ask the user whether that is right\./
+  await w.balance('100', {date: '2027-03-11'})
+  assert.match((await w.balance('1000', {date: '2027-03-01'})).summary, said)
+  for (const date of ['2027-03-01', '2027-03-02', '2027-03-11', undefined, '2027-03-01']) assert.doesNotMatch((await w.balance('100', {date})).summary, /from before the one/, String(date))
+  // Days that may be the same are no older day.
+  const x = await started(null, '0', {ms: Date.parse('2027-03-09T22:00:00Z')}); await x.balance('800', {date: '2027-03-10'})
+  assert.doesNotMatch((await x.balance('800', {date: '2027-03-09'})).summary, /from before the one/)
+})
+test('LM38f. a stated day that has not ended in UTC is shown as the two days it can be, and is never taken for an ended one', async () => {
+  // Sydney, nine in the morning of the 24th.
+  const w = await started('1000', '0', {ms: Date.parse('2026-12-23T22:00:00Z')}), pay = {unit: 'USD', amount: '200', date: '2026-12-24', in_balance: 'no', balance_number: 1}
+  const {payment} = await w.ok('record_payment', pay)
+  assert.equal(payment.date, '2026-12-23 or 2026-12-24')
+  const r = await world({file: w.file, ms: Date.parse('2026-12-24T03:00:00Z')}).no('record_payment', pay, 'separate possible_repeat')
+  assert.match(r.summary ?? r.problems[0].message, /perhaps for the same day/)
+  assert.equal(r.payments[0].date, '2026-12-23 or 2026-12-24')
+  assert.match((await w.ok('list_payments')).summary, /200 USD, paid 2026-12-23 or 2026-12-24, /)
+  // A day that had ended is one day, and so is one that had begun nowhere else.
+  assert.equal((await w.ok('record_payment', {...pay, amount: '1', date: '2026-12-22'})).payment.date, '2026-12-22')
+  assert.equal((await (await started('1000', '0', {ms: Date.parse('2026-12-23T09:59:59Z')})).ok('record_payment', {...pay, date: '2026-12-23'})).payment.date, '2026-12-23')
+  // In the last second of a day in UTC the next day has not ended either. An hour before midnight or in that second: the same questions.
+  for (const time of ['2026-12-23T23:59:58Z', '2026-12-23T23:59:59Z', '2026-12-24T00:00:00Z']) {
+    const x = await started('1000', '0', {ms: Date.parse(time)}), later = world({file: x.file, ms: Date.parse('2026-12-26T02:00:00Z')})
+    await x.ok('record_payment', {...pay, in_balance: 'yes'})
+    await later.no('record_payment', {...pay, in_balance: 'yes'}, 'separate possible_repeat')
+    await later.no('set_balance', {unit: 'USD', amount: '900', date: '2026-12-24', balance_number: 1}, 'still_included confirm_included')
+  }
+  // The day that ends in that second is still that day.
+  assert.equal((await (await started('1000', '0', {ms: Date.parse('2026-12-23T23:59:59Z')})).ok('record_payment', {...pay, date: '2026-12-23'})).payment.date, '2026-12-23')
 })
 
 test('LM39. a journal left without its file: nothing is made beside it, and nothing that was deleted comes back', async () => {

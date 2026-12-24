@@ -1,0 +1,106 @@
+{
+  "format": "tenorlock-records",
+  "version": 1,
+  "scale": 18,
+  "workspace_id": "wsp_fc8f7781cfd55a278d0c2ba003181793",
+  "revision": 12,
+  "saved_at": "2026-12-24T07:55:55Z",
+  "accounts": [
+    {
+      "id": "acc_056491e5202e12a0e2b6defd4d845c9b",
+      "unit": "USD",
+      "label": null,
+      "is_default": true,
+      "status": "open",
+      "revision": 1,
+      "created_at": "2026-12-24T07:55:55Z",
+      "balance": {
+        "amount": "5000000000000000000000",
+        "as_of": null,
+        "recorded_at": "2026-12-24T07:55:55Z"
+      },
+      "reserve": {
+        "amount": "0",
+        "recorded_at": "2026-12-24T07:55:55Z"
+      }
+    }
+  ],
+  "commitments": [
+    {
+      "id": "obl_d3824dd418dde649bce4ec3aac213356",
+      "account_id": "acc_056491e5202e12a0e2b6defd4d845c9b",
+      "category": "promise",
+      "status": "open",
+      "outstanding": "900000000000000000000",
+      "due_at": null,
+      "label": "Rent",
+      "revision": 4,
+      "created_at": "2026-12-24T07:55:55Z"
+    },
+    {
+      "id": "obl_8a021b2968cfb68bab36a579934bbdcf",
+      "account_id": "acc_056491e5202e12a0e2b6defd4d845c9b",
+      "category": "promise",
+      "status": "open",
+      "outstanding": "600000000000000000000",
+      "due_at": null,
+      "label": "Loan",
+      "revision": 5,
+      "created_at": "2026-12-24T07:55:55Z"
+    }
+  ],
+  "payments": [
+    {
+      "id": "pay_b0391fc9c0e0866c5dfc9c6599dee747",
+      "account_id": "acc_056491e5202e12a0e2b6defd4d845c9b",
+      "amount": "900000000000000000000",
+      "paid_at": null,
+      "commitment_id": "obl_d3824dd418dde649bce4ec3aac213356",
+      "covered": "900000000000000000000",
+      "in_balance": "no",
+      "conflict": null,
+      "status": "voided",
+      "revision": 2,
+      "created_at": "2026-12-24T07:55:55Z"
+    },
+    {
+      "id": "pay_7ed59e84f362dea0843bb4ac5bdf8d27",
+      "account_id": "acc_056491e5202e12a0e2b6defd4d845c9b",
+      "amount": "400000000000000000000",
+      "paid_at": null,
+      "commitment_id": "obl_d3824dd418dde649bce4ec3aac213356",
+      "covered": "100000000000000000000",
+      "in_balance": "no",
+      "conflict": null,
+      "status": "recorded",
+      "revision": 1,
+      "created_at": "2026-12-24T07:55:55Z"
+    },
+    {
+      "id": "pay_fc42350e2f0207097d72be096f112eeb",
+      "account_id": "acc_056491e5202e12a0e2b6defd4d845c9b",
+      "amount": "900000000000000000000",
+      "paid_at": null,
+      "commitment_id": "obl_8a021b2968cfb68bab36a579934bbdcf",
+      "covered": "900000000000000000000",
+      "in_balance": "no",
+      "conflict": null,
+      "status": "voided",
+      "revision": 2,
+      "created_at": "2026-12-24T07:55:55Z"
+    },
+    {
+      "id": "pay_e053950dae3f3bb310f0593bafc54c94",
+      "account_id": "acc_056491e5202e12a0e2b6defd4d845c9b",
+      "amount": "400000000000000000000",
+      "paid_at": null,
+      "commitment_id": "obl_8a021b2968cfb68bab36a579934bbdcf",
+      "covered": "100000000000000000000",
+      "in_balance": "no",
+      "conflict": null,
+      "status": "recorded",
+      "revision": 1,
+      "created_at": "2026-12-24T07:55:55Z"
+    }
+  ]
+}

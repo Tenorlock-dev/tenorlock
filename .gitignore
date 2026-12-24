@@ -7,3 +7,4 @@ dist/
 *.log
 .astro/
 lab/.lab-build-*/
+/tmp/

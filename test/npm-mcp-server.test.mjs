@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { MCP_CLIENT, MCP_ROUTE, without } from './packages.mjs'
 import { TOOL, TOOL_NAME, checkPayment } from '../src/public-mcp/check-payment.ts'
 import { LOCAL_TOOLS, inputSchema } from '../src/local-mcp/tools.ts'
@@ -157,7 +158,7 @@ test('NPS6. check_payment needs nothing of the saved figures: it opens no file a
   writeFileSync(join(TEMP, 'a-file'), 'not a folder')
   mkdirSync(join(TEMP, 'foreign')); writeFileSync(join(TEMP, 'foreign/workspace.db'), 'Some other text. '.repeat(100))
   const save = tool(1, 'add_commitment', {unit: 'USD', amount: '5'})
-  for (const [options, code] of [[{node: ['--no-experimental-sqlite']}, 'old_node'], [{env: {TENORLOCK_DATA_DIR: join(TEMP, 'a-file')}}, 'cannot_save'], [{env: {TENORLOCK_DATA_DIR: 'relative'}}, 'invalid_folder'], [{env: {TENORLOCK_DATA_DIR: join(TEMP, 'foreign')}}, 'foreign_file']]) {
+  for (const [options, code] of [[{node: ['--no-experimental-sqlite']}, 'old_node'], [{env: {TENORLOCK_DATA_DIR: join(TEMP, 'a-file')}}, 'cannot_save'], [{env: {TENORLOCK_DATA_DIR: 'relative'}}, 'invalid_folder'], [{env: {TENORLOCK_AGENT: 'two\nlines'}}, 'invalid_agent'], [{env: {TENORLOCK_DATA_DIR: join(TEMP, 'foreign')}}, 'foreign_file']]) {
     const r = await session([HELLO, call(0, ARGS), save, call(2, ARGS)], options)
     assert.deepEqual([r.code, withoutNote(r.err), r.answers.get(1).result.structuredContent.error, ...[0, 2].map(id => r.answers.get(id).result.structuredContent.shortfall)], [0, '', code, '700', '700'], code)
   }
@@ -170,4 +171,51 @@ test('NPS7. what one program saves, the next one finds; no network, and no figur
   const second = await session([HELLO, tool(1, 'check_with_records', {unit: 'USD', amount: '100.01'}), tool(2, 'list_commitments')], {env, node: recorder(''), wait: 300})
   assert.deepEqual([second.answers.get(1).result.structuredContent.fits, second.answers.get(1).result.structuredContent.shortfall, second.answers.get(2).result.structuredContent.commitments[0].label], [false, '0.01', LABEL])
   for (const r of [first, second]) assert.deepEqual([r.code, withoutNote(r.err)], [0, ''])
+})
+
+test('NPS8. two programs as they are installed, each with its own name: one holds, the other sees who and is told what is left', {skip}, async () => {
+  const env = {TENORLOCK_DATA_DIR: join(TEMP, 'shared')}, usd = {unit: 'USD'}
+  const first = await session([HELLO, tool(1, 'set_reserve', {...usd, amount: '0'}), tool(2, 'set_balance', {...usd, amount: '100'}), tool(3, 'hold_funds', {...usd, amount: '60'})], {env: {...env, TENORLOCK_AGENT: 'Planner'}, paced: true})
+  const second = await session([HELLO, tool(1, 'hold_funds', {...usd, amount: '60'}), tool(2, 'list_holds')], {env: {...env, TENORLOCK_AGENT: 'Buyer'}, paced: true})
+  const of = (r, id) => r.answers.get(id).result.structuredContent
+  assert.deepEqual([of(first, 3).held, of(second, 1).held, of(second, 1).shortfall, of(second, 2).holds.map(h => [h.amount, h.agent, h.this_session])], [true, false, '20', [['60', 'Planner', false]]])
+})
+
+test('NPS9. a what-if from the installed program leaves no trace for the next one', {skip}, async () => {
+  const env = {TENORLOCK_DATA_DIR: join(TEMP, 'whatif')}, usd = {unit: 'USD'}, of = (r, id) => r.answers.get(id).result.structuredContent
+  const first = await session([HELLO, tool(1, 'set_reserve', {...usd, amount: '100'}), tool(2, 'set_balance', {...usd, amount: '1000'}), tool(3, 'try_scenario', {...usd, change: 'balance_falls', percent: 50, payment: '500'})], {env, paced: true})
+  const second = await session([HELLO, tool(1, 'get_overview', usd), tool(2, 'list_checks')], {env, paced: true})
+  assert.deepEqual([of(first, 3).what_if, of(first, 3).verdict, of(first, 3).shortfall, of(first, 3).now.available], [true, 'does_not_fit', '100', '900'])
+  assert.deepEqual([of(second, 1).positions[0].available, of(second, 2).checks], ['900', []])
+})
+
+test('NPS10. records in which the published 0.2.0 undid a payment: the installed program asks before anything is paid, until the amount is entered', {skip}, async () => {
+  // The file was written by 0.2.0. Both bills were 1000, 900 paid by mistake, then 400, and the 900 undone. "Loan" was then corrected by hand to 600.
+  const env = {TENORLOCK_DATA_DIR: join(TEMP, 'undone')}, path = fileURLToPath(new URL('./fixtures/local-mcp/undone-by-0.2.0.json', import.meta.url)), of = (r, id) => r.answers.get(id).result
+  const go = async (...calls) => { const r = await session([HELLO, ...calls.map(([name, args], i) => tool(i + 1, name, args))], {env, paced: true}); return calls.map((_, i) => of(r, i + 1)) }
+  const DO_NOT = /Do not pay yet\. A payment for this commitment may not be counted correctly, see below\..* To check: payment pay_\w+ of 400 USD, 100 USD of it\./
+  const [, listed, payments] = await go(['import_records', {path}], ['list_commitments', {}], ['list_payments', {}])
+  const bill = label => listed.structuredContent.commitments.find(c => c.label === label), left = label => payments.structuredContent.payments.find(p => p.commitment_id === bill(label).commitment_id && p.amount === '400').payment_id
+  for (const [label, owed] of [['Rent', '900'], ['Loan', '600']]) {
+    const id = bill(label).commitment_id, now = async () => (await go(['list_commitments', {status: 'all'}]))[0].structuredContent.commitments.find(c => c.commitment_id === id)
+    assert.equal(bill(label).amount, owed)
+    const [paid] = await go(['record_payment', {commitment_id: id, amount: '100', in_balance: 'no', balance_number: 1, separate: true}]), [undone, again] = await go(...Array(2).fill(['undo_payment', {payment_id: paid.structuredContent.payment.payment_id}]))
+    assert.match(undone.content[0].text, DO_NOT); assert.deepEqual([undone.structuredContent.payments_to_check, undone.structuredContent.commitment.amount], [[{payment_id: left(label), amount: '400', counted: '100'}], owed])
+    assert.deepEqual([again.structuredContent.repeated, again.structuredContent.payments_to_check], [true, undefined])
+    // The word to pay is held back as well.
+    const [held] = await go(['hold_funds', {commitment_id: id, amount: owed}]), hold_id = held.structuredContent.hold.hold_id
+    assert.deepEqual(held.structuredContent.payments_not_counted_in_full, [{payment_id: left(label), amount: '400', counted: '100'}])
+    const [start] = await go(['start_payment', {hold_id, request_key: 'start-' + label}]); assert.equal(start.isError, true); assert.match(start.content[0].text, /Do not pay yet\. A payment is recorded for this commitment that does not count in full/)
+    await go(['release_hold', {hold_id, other_agent: true}])
+    // Cancelled and opened again.
+    await go(['set_commitment_status', {commitment_id: id, revision: (await now()).revision, status: 'cancelled'}])
+    const [open] = await go(['set_commitment_status', {commitment_id: id, revision: (await now()).revision, status: 'open'}])
+    assert.match(open.content[0].text, DO_NOT); assert.deepEqual([open.structuredContent.commitment.amount, open.structuredContent.payments_to_check.map(p => p.payment_id)], [owed, [left(label)]])
+    // The amount is entered: from then on nothing is asked, and the payment can be started.
+    await go(['update_commitment', {commitment_id: id, revision: (await now()).revision, amount: '600'}])
+    const [more] = await go(['record_payment', {commitment_id: id, amount: '100', in_balance: 'no', balance_number: 1, separate: true}]), [calm] = await go(['undo_payment', {payment_id: more.structuredContent.payment.payment_id}])
+    assert.deepEqual([calm.structuredContent.payments_to_check, calm.structuredContent.commitment.amount], [undefined, '600']); assert.doesNotMatch(calm.content[0].text, /Do not pay/)
+    const hold = (await go(['hold_funds', {commitment_id: id, amount: '600'}]))[0].structuredContent; assert.deepEqual([hold.held, hold.payments_not_counted_in_full], [true, undefined])
+    const [ended] = await go(['release_hold', {hold_id: hold.hold.hold_id, other_agent: true}]); assert.equal(ended.isError, undefined)
+  }
 })

@@ -45,7 +45,7 @@ class World {
     if (!hold) return null
     const id = this.id('hld'); this.book.holds.push({id, run_id, ...hold}); return id
   }
-  start(id, key = 'key-one') { this.tick(); const r = claims.startPayment(this.book, id, key); if (r.change) this.patch('holds', {id, ...r.change}); return r }
+  start(id, key = 'key-one', q = {}) { this.tick(); const r = claims.startPayment(this.book, id, key, {now: this.now, ...q}); if (r.change) this.patch('holds', {id, ...r.change}); return r }
   pay(amount, q = {}) {
     this.tick()
     const r = claims.recordPayment(this.book, {account_id: 'acc', amount: a18(amount), now: this.now, seen: this.number, in_balance: 'no', paid_at: null, ...q})
@@ -56,8 +56,8 @@ class World {
     if (r.commitment) { const {kind, ...change} = r.commitment; this.patch('commitments', change) }
     return {...r, id}
   }
-  undo(id) { this.tick(); const r = claims.undoPayment(this.book, id); this.patch('payments', r.payment); if (r.commitment) { const {kind, ...change} = r.commitment; this.patch('commitments', change) } return r }
-  close(id, to) { const {kind, ...change} = claims.closeCommitment(this.book, id, to); this.patch('commitments', change); return kind }
+  undo(id) { this.tick(); const r = claims.undoPayment(this.book, id); this.patch('payments', r.payment); if (r.commitment) { const {kind, ...change} = r.commitment; this.patch('commitments', change) } for (const p of r.payments) this.patch('payments', p); return r }
+  close(id, to) { const {commitment: {kind, ...change}, payments} = claims.closeCommitment(this.book, id, to); this.patch('commitments', change); for (const p of payments) this.patch('payments', p); return kind }
   get commitment() { return Object.fromEntries(this.book.commitments.map(c => [c.id, `${h(c.outstanding)} ${c.status}`])) }
   get p() { return claims.position(this.book, 'acc', this.now) }
   get available() { return h(this.p.available) }
@@ -127,6 +127,12 @@ test('CL5. a balance from before a payment cannot be said to contain it', () => 
   // Without a date the time of recording counts.
   const undated = w.pay('40').id
   refused(() => w.balance('600', {as_of: '2026-12-23T11:00:00Z', payments: {[undated]: 'yes'}}), 'balance_older_than_payment', [undated])
+  // Unless the program says how long before its report such a payment may have been made: then only the user knows, and is asked.
+  const back = {as_of: '2026-12-23T11:00:00Z', payments: {[undated]: 'yes'}, undated_back_ms: Date.parse(w.now) - Date.parse('2026-12-23T11:00:00Z')}
+  refused(() => w.balance('600', back), 'confirm_included', [undated])
+  refused(() => w.balance('600', {...back, undated_back_ms: back.undated_back_ms - 1000, still_included: true}), 'balance_older_than_payment', [undated])
+  refused(() => w.balance('600', {...back, as_of: '2026-12-19T10:00:00Z', undated_back_ms: 30 * 86_400_000, still_included: true}), 'balance_older_than_payment', [paid])      // a stated day is a stated day
+  assert.deepEqual(claims.placeBalance(w.book, {account_id: 'acc', amount: a18('600'), now: w.now, seen: claims.currentBalance(w.book, 'acc').seq, ...back, still_included: true}).payments, [{id: undated, in_balance: 'yes'}])
   // A correction places every payment again, also those that were included.
   refused(() => w.balance('1000', {correction: true, payments: {[undated]: 'no'}}), 'payments_not_placed', [paid])
   refused(() => w.balance('1000', {payments: {[undated]: 'no', [paid]: 'no'}}), 'correction_required', [paid])
@@ -140,6 +146,13 @@ test('CL5b. a payment cannot be recorded as in a balance from an earlier day', (
   w.balance('1000', {as_of: '2026-12-20T08:00:00Z'})
   refused(() => pay('2026-12-21T00:00:00Z'), 'balance_before_payment')
   refused(() => pay('2026-12-22T10:00:00Z'), 'balance_before_payment')
+  // The program may know that the balance can be from a later day than its time says. Then only a payment after that day is refused.
+  // Up to that day the user is asked, because the balance may just as well be from the day before.
+  const until = (paid_at, balance_until, still_included) => w.pay('1', {in_balance: 'yes', paid_at, balance_until, still_included})
+  for (const said of [undefined, true]) refused(() => until('2026-12-22T10:00:00Z', '2026-12-21T23:59:59Z', said), 'balance_before_payment')
+  refused(() => pay('2026-12-22T10:00:00Z'), 'balance_before_payment')
+  refused(() => until('2026-12-22T10:00:00Z', '2026-12-22T23:59:59Z'), 'confirm_in_balance')
+  w.undo(until('2026-12-22T10:00:00Z', '2026-12-22T23:59:59Z', true).id)
   // The same day, an earlier day, no stated date, and the two other answers are recorded.
   for (const args of [['2026-12-20T23:59:59Z'], ['2026-12-19T10:00:00Z'], [null], ['2026-12-22T10:00:00Z', 'unknown']]) pay(...args)
   assert.equal(w.available, '990')
@@ -309,7 +322,7 @@ test('CL13. settling, undoing, cancelling and opening again', () => {
   const one = w.pay('100', {commitment_id: bill}), two = w.pay('250', {commitment_id: bill})
   assert.deepEqual([one.commitment.kind, two.commitment.kind, h(two.payment.covered), w.commitment[bill]], ['partial_payment', 'settle', '200', '0 settled'])
   refused(() => w.close(bill, 'open'), 'undo_a_payment')
-  assert.deepEqual([w.undo(one.id).commitment.kind, w.commitment[bill], w.available], ['reopen', '100 open', '650'])
+  assert.deepEqual([w.undo(one.id).commitment.kind, w.commitment[bill], w.available], ['reopen', '50 open', '700'], '250 was paid for it, so 50 is left')
   refused(() => w.undo(one.id), 'already_voided')
   assert.equal(w.undo(two.id).balance_needed, false)
   assert.deepEqual([w.commitment[bill], w.available], ['300 open', '700'])
@@ -340,7 +353,7 @@ test('CL14. holds larger than their commitment count beyond it, and a closed com
   w.pay('100', {commitment_id: bill})
   assert.deepEqual([w.available, h(w.p.held)], ['200', '500'])
   const several = new World('1000'), shared = several.add('300')
-  several.hold('200', {commitment_id: shared}); several.hold('200', {commitment_id: shared})
+  several.hold('200', {commitment_id: shared}); several.hold('200', {commitment_id: shared, separate: true})
   assert.equal(several.available, '600')
 })
 
@@ -351,17 +364,17 @@ test('CL15. budgets: counted once, shown for every write, and moved with the due
   assert.deepEqual([use.verdict, h(use.left), h(use.shortfall), use.month], ['does_not_fit', '-4000', '4000', null])
   const m = new World('100000'), monthly = m.budget('1000', 'month'), bill = m.add('300', {due: '2026-12-31T23:59:59Z', budget: monthly})
   assert.deepEqual([m.used(monthly, '2026-12'), m.used(monthly, '2027-01')], ['300', '0'])
-  const {kind, ...moved} = claims.amendCommitment(m.book, bill, {due_at: '2027-01-05T23:59:59Z'})
+  const {kind, ...moved} = claims.amendCommitment(m.book, bill, {due_at: '2027-01-05T23:59:59Z'}).commitment
   m.patch('commitments', moved)
   assert.deepEqual([kind, m.used(monthly, '2026-12'), m.used(monthly, '2027-01')], ['amend', '0', '300'])
   // What a hold has beyond its commitment moves with the commitment.
   const h9 = new World('1000'), hm = h9.budget('1000', 'month'), dated = h9.add('300', {due: '2026-12-31T23:59:59Z', budget: hm})
   h9.hold('300', {commitment_id: dated})
-  const {kind: __, ...change} = claims.amendCommitment(h9.book, dated, {outstanding: a18('200'), due_at: '2027-01-05T23:59:59Z'})
+  const {kind: __, ...change} = claims.amendCommitment(h9.book, dated, {outstanding: a18('200'), due_at: '2027-01-05T23:59:59Z'}).commitment
   h9.patch('commitments', change)
   assert.deepEqual([h9.used(hm, '2026-12'), h9.used(hm, '2027-01')], ['0', '300'])
   // Without a date it counts in every month, and a planned one is compared with the fullest month.
-  const {kind: _, ...undated} = claims.amendCommitment(m.book, bill, {due_at: null})
+  const {kind: _, ...undated} = claims.amendCommitment(m.book, bill, {due_at: null}).commitment
   m.patch('commitments', undated)
   assert.deepEqual([undated.budget_period, m.used(monthly, '2026-12'), m.used(monthly, '2031-07')], ['undated', '300', '300'])
   m.add('600', {due: '2027-03-01T23:59:59Z', budget: monthly})
@@ -372,6 +385,24 @@ test('CL15. budgets: counted once, shown for every write, and moved with the due
   const paid = m.pay('300', {commitment_id: bill, paid_at: '2026-11-30T23:59:59Z'})
   assert.deepEqual([paid.payment.budget_period, m.used(monthly, '2026-11'), m.used(monthly, '2026-12')], ['2026-11', '300', '0'])
   assert.equal(m.pay('10', {budget_id: monthly}).payment.budget_period, '2026-12')
+})
+
+test('CL15b. the periods of a budget: all months in which something counts, and always the present one', () => {
+  const w = new World('10000'), once = w.budget('50'), monthly = w.budget('1000', 'month')
+  assert.deepEqual([claims.budgetPeriods(w.book, once, NOW), claims.budgetPeriods(w.book, monthly, NOW)], [['all'], [NOW.slice(0, 7)]])
+  w.add('10', {due: '2027-03-01T23:59:59Z', budget: monthly}); w.add('10', {budget: monthly}); w.pay('5', {budget_id: monthly, paid_at: '2026-10-31T12:00:00Z'})
+  assert.deepEqual(claims.budgetPeriods(w.book, monthly, NOW), ['2026-10', NOW.slice(0, 7), '2027-03'], 'one without a date adds no month of its own')
+  refused(() => claims.budgetPeriods(w.book, 'none', NOW), 'not_found')
+})
+
+test('CL15c. a started payment is in doubt from the next balance on, until it is recorded or released', () => {
+  const w = new World('1000'), hold = w.hold('100'), ids = () => claims.startedInDoubt(w.book, 'acc').map(x => x.id)
+  w.start(hold)
+  assert.deepEqual(ids(), [])
+  w.balance('900')
+  assert.deepEqual(ids(), [hold])
+  w.patch('holds', {id: hold, ...claims.releaseHold(w.book, hold, {run_id: 'run', not_paid: true}).change})
+  assert.deepEqual(ids(), [])
 })
 
 test('CL16. budgets: holds, part payments and accounts are never counted twice', () => {
@@ -454,6 +485,7 @@ test('CL19. after a restart a hold goes on with what it had left when last seen'
 test('CL20. starting, extending and releasing a hold', () => {
   const w = new World('1000'), hold = w.hold('400')
   assert.equal(claims.extendHold(w.book, hold, 30 * MIN, w.up).left_ms, 30 * MIN)
+  assert.deepEqual(claims.extendHold(w.book, hold, MIN, w.up), {ttl_ms: 15 * MIN, left_ms: 15 * MIN, ...w.up}, 'asking for less never shortens it')
   for (const ttl of [0, -1, 1.5, claims.MAX_HOLD_MS + 1]) refused(() => claims.extendHold(w.book, hold, ttl, w.up), 'invalid_hold_time')
   assert.equal(w.start(hold, 'first').repeat, false)
   assert.equal(w.start(hold, 'first').repeat, true)
@@ -468,6 +500,78 @@ test('CL20. starting, extending and releasing a hold', () => {
   assert.equal(w.hold('1001'), null)
   const paid = w.hold('5'); w.pay('5', {hold_id: paid})
   refused(() => claims.releaseHold(w.book, paid, {run_id: 'run'}), 'hold_settled')
+})
+
+test('CL20b. one bill is held once: a second hold for what others hold already is asked about, however much money there is', () => {
+  const w = new World('100000'), bill = w.add('1000'), one = w.hold('600', {commitment_id: bill})
+  refused(() => w.hold('600', {commitment_id: bill}), 'commitment_on_hold', [one])
+  refused(() => w.hold('400.000000000000000001', {commitment_id: bill}), 'commitment_on_hold', [one])
+  const two = w.hold('400', {commitment_id: bill})
+  assert.ok(two, 'two parts of one bill are no question')
+  refused(() => w.hold('0.000000000000000001', {commitment_id: bill}), 'commitment_on_hold', [one, two])
+  assert.ok(w.hold('1000', {commitment_id: bill, separate: true}))
+  // A larger payment than the bill is new spending, not a second one. An ended hold is no obstacle.
+  const other = w.add('10'), large = w.hold('15', {commitment_id: other})
+  assert.ok(large)
+  w.patch('holds', {id: large, ...claims.releaseHold(w.book, large, {run_id: 'run'}).change})
+  assert.ok(w.hold('10', {commitment_id: other}))
+})
+
+test('CL20c. nothing is paid for a bill that is closed, or that a started payment covers already', () => {
+  const pair = () => { const w = new World('100000'), bill = w.add('1000'); return {w, bill, a: w.hold('1000', {commitment_id: bill}), b: w.hold('1000', {commitment_id: bill, separate: true})} }
+  const {w, bill, a, b} = pair()
+  w.start(a, 'a')
+  for (const anyway of [false, true]) refused(() => w.start(b, 'b', {anyway}), 'other_payment_started', [a])
+  assert.equal(w.start(a, 'a').repeat, true, 'the first may repeat')
+  const {id} = w.pay('1000', {hold_id: a})
+  for (const anyway of [false, true]) refused(() => w.start(b, 'b', {anyway}), 'commitment_paid', [b, bill, id])
+  w.undo(id)
+  assert.equal(w.start(b, 'b').repeat, false, 'the payment was undone, so the bill is open again')
+  // Also for a payment that is already under way, and for a cancelled bill, which a program that knows no holds may leave behind.
+  const x = pair()
+  x.w.start(x.a, 'a'); x.w.pay('1000', {commitment_id: x.bill})
+  refused(() => x.w.start(x.a, 'a'), 'commitment_paid')
+  x.w.patch('commitments', {id: x.bill, status: 'cancelled'})
+  refused(() => x.w.start(x.b, 'b'), 'commitment_cancelled', [x.b, x.bill, x.w.book.payments[0].id])
+  // Two parts of one bill may be under way at the same time.
+  const y = new World('5000'), rent = y.add('1000'), half = [y.hold('500', {commitment_id: rent}), y.hold('500', {commitment_id: rent})]
+  for (const [i, part] of half.entries()) assert.equal(y.start(part, 'key ' + i).again.fits, true)
+})
+
+test('CL20d. starting asks again: the money, the budget and what is owed may have changed since', () => {
+  const asks = (w, id, look) => { refused(() => w.start(id), 'confirm_start', [id]); const r = w.start(id, 'k', {anyway: true}); assert.equal(r.again.fits, false); look?.(r.again); return r }
+  const poor = new World('1000'), p = poor.hold('900'); poor.balance('100')
+  asks(poor, p, ({decision}) => assert.deepEqual([decision.verdict, h(decision.account.shortfall)], ['does_not_fit', '800']))
+  // Exactly enough is enough.
+  const just = new World('1000'), j = just.hold('900'); just.balance('900'); assert.equal(just.start(j).again.fits, true)
+  const less = new World('5000'), bill = less.add('1200'), l = less.hold('1200', {commitment_id: bill}); less.patch('commitments', {id: bill, outstanding: a18('200')})
+  // More than is owed is never started, whoever wants it. With the right amount it is.
+  for (const anyway of [false, true]) refused(() => less.start(l, 'k', {anyway}), 'less_is_owed', [l])
+  assert.equal(h(claims.checkAgain(less.book, l, less.now).owed), '200')
+  less.patch('holds', {id: l, ...claims.releaseHold(less.book, l, {run_id: 'run'}).change})
+  assert.equal(less.start(less.hold('200', {commitment_id: bill})).again.fits, true)
+  // The budget of a bill counts too, although paying the bill adds nothing to it. Exactly used up is not exceeded.
+  const tight = new World('5000'), trip = tight.budget('600'), hotel = tight.add('500', {budget: trip}), g = tight.hold('500', {commitment_id: hotel})
+  tight.patch('budgets', {id: trip, limit_amount: a18('500')}); assert.equal(claims.checkAgain(tight.book, g, tight.now).fits, true)
+  tight.patch('budgets', {id: trip, limit_amount: a18('499')})
+  asks(tight, g, ({over, decision}) => assert.deepEqual([over, decision.verdict, h(decision.budget.shortfall)], [true, 'fits', '1']))
+  // The budget of a hold: its limit, its own month although a new one has begun, and also when the budget was closed since.
+  const full = new World('5000'), b = full.budget('500', 'month'), f = full.hold('500', {budget_id: b, minutes: 1440})
+  full.later(1000, 10 * 1440 * MIN); full.patch('budgets', {id: b, status: 'closed'})
+  assert.equal(full.start(f).again.decision.budget.period, '2026-12')
+  const cut = new World('5000'), c = cut.budget('500'), k = cut.hold('500', {budget_id: c}); cut.patch('budgets', {id: c, limit_amount: a18('499')})
+  asks(cut, k, ({decision}) => assert.equal(h(decision.budget.shortfall), '1'))
+  // Without a balance a hold on a budget stays compared with the budget alone. A missing reserve or balance is never taken for zero.
+  const alone = new World(null, null), d = alone.budget('50'), m = alone.hold('50', {budget_id: d, budget_only: true})
+  assert.equal(alone.start(m).again.fits, true)
+  const bare = new World('1000'), n = bare.hold('10'); bare.reserve(null)
+  asks(bare, n, ({decision}) => assert.deepEqual([decision.verdict, decision.missing], ['unknown', ['reserve']]))
+  // Paying a saved bill needs the cash for it. Other bills do not stop it, as in a check.
+  const many = new World('1000'), first = many.add('600'), q = many.hold('600', {commitment_id: first}); many.add('900')
+  assert.deepEqual([many.start(q).again.fits, many.start(q).again.decision.covers_all], [true, false])
+  // In doubt whether another payment is in the balance already: ask.
+  const vague = new World('1000'), s = vague.hold('300'), t = vague.hold('300'); vague.start(s, 'other'); vague.balance('400')
+  asks(vague, t, ({decision}) => assert.equal(decision.verdict, 'unclear'))
 })
 
 test('CL21. commitments without a date are a group of their own and always count', () => {
@@ -500,7 +604,7 @@ test('CL23. smaller cases: who is in conflict with whom, closed budgets, and row
   const d = w.check('300', {commitment_id: bill})
   assert.deepEqual([d.verdict, d.budget.verdict, w.check('301', {commitment_id: bill}).verdict], ['fits', 'does_not_fit', 'does_not_fit'])
   const own = w.hold('100', {commitment_id: bill}), more = [w.hold('100', {commitment_id: bill}), w.hold('100', {commitment_id: bill})]
-  const {kind, ...lower} = claims.amendCommitment(w.book, bill, {outstanding: a18('250')})
+  const {kind, ...lower} = claims.amendCommitment(w.book, bill, {outstanding: a18('250')}).commitment
   w.patch('commitments', lower)
   assert.deepEqual([w.available, h(w.p.held), w.used(b)], ['700', '50', '300'], 'three holds, 50 beyond the lowered commitment')
   assert.equal(h(w.check('1', {commitment_id: bill}).commitment.free), '0')
@@ -527,7 +631,7 @@ test('CL23. smaller cases: who is in conflict with whom, closed budgets, and row
   // A closed budget takes nothing new; what is in it may still change.
   const c = new World('1000'), closed = c.budget('500', 'month'), inside = c.add('10', {budget: closed, due: '2026-12-31T23:59:59Z'}), outside = c.add('10')
   c.patch('budgets', {id: closed, status: 'closed'})
-  assert.equal(claims.amendCommitment(c.book, inside, {due_at: '2027-02-01T23:59:59Z'}).budget_period, '2027-02')
+  assert.equal(claims.amendCommitment(c.book, inside, {due_at: '2027-02-01T23:59:59Z'}).commitment.budget_period, '2027-02')
   refused(() => claims.amendCommitment(c.book, outside, {budget_id: closed}), 'budget_closed')
   refused(() => claims.commitmentBudget(c.book, 'acc', closed, null), 'budget_closed')
   refused(() => c.pay('10', {commitment_id: outside, budget_id: closed}), 'budget_from_commitment')
@@ -536,4 +640,124 @@ test('CL23. smaller cases: who is in conflict with whom, closed budgets, and row
   const foreign = c.hold('5')
   for (const work of [() => c.check('1', {account_id: 'other', commitment_id: inside}), () => c.pay('1', {account_id: 'other', seen: null, commitment_id: inside}), () => c.pay('1', {account_id: 'other', seen: null, hold_id: foreign})]) refused(work, 'other_account')
   refused(() => claims.amendCommitment(c.book, (c.close(inside, 'cancelled'), inside), {due_at: null}), 'commitment_closed')
+})
+
+test('CL40. a wrong payment is undone: the other payments of the commitment count for it, and only the rest is owed again', () => {
+  const part = (w, id) => { const p = w.book.payments.find(p => p.id === id); return [h(p.covered), p.conflict] }, set = () => { const w = new World('5000'); return [w, w.add('1000')] }
+  // 900 by mistake, then the right 400. Undoing the 900 leaves 600 open, not 900.
+  const [w, bill] = set(), wrong = w.pay('900', {commitment_id: bill}).id, right = w.pay('400', {commitment_id: bill}).id
+  assert.deepEqual([w.commitment[bill], part(w, right), w.available], ['0 settled', ['100', null], '3700'])
+  const r = w.undo(wrong)
+  assert.deepEqual([w.commitment[bill], part(w, right), w.available, r.commitment.kind, r.payments.map(p => p.id)], ['600 open', ['400', null], '4000', 'reopen', [right]])
+  assert.deepEqual(claims.notCounted(w.book, bill), [])
+  w.pay('600', {commitment_id: bill})
+  assert.deepEqual([w.commitment[bill], w.available], ['0 settled', '4000'])
+  // The whole bill twice: undoing one leaves it paid by the other, which is no longer marked as one too many.
+  const [x, one] = set(), first = x.pay('1000', {commitment_id: one}).id, second = x.pay('1000', {commitment_id: one}).id
+  assert.deepEqual(part(x, second), ['0', 'already_settled'])
+  assert.deepEqual([x.undo(first).commitment, x.commitment[one], part(x, second), x.available], [null, '0 settled', ['1000', null], '4000'])
+  assert.equal(x.undo(second).commitment.kind, 'reopen')
+  assert.deepEqual([x.commitment[one], x.available], ['1000 open', '4000'])
+  // Several: the oldest first, each at most with its own amount. More than the bill stays more.
+  const [y, two] = set(), a = y.pay('1000', {commitment_id: two}).id, b = y.pay('300', {commitment_id: two}).id, c = y.pay('900', {commitment_id: two}).id, d = y.pay('5', {commitment_id: two}).id
+  assert.deepEqual(y.undo(a).payments.map(p => p.id), [b, c])
+  assert.deepEqual([y.commitment[two], part(y, b), part(y, c), part(y, d)], ['0 settled', ['300', null], ['700', null], ['0', 'already_settled']])
+  y.undo(b)
+  assert.deepEqual([y.commitment[two], part(y, c), part(y, d)], ['95 open', ['900', null], ['5', null]])
+  // Paid while it was cancelled: that counts when it opens again, and not before.
+  const [z, off] = set(), early = z.pay('100', {commitment_id: off}).id
+  z.close(off, 'cancelled'); const meanwhile = z.pay('250', {commitment_id: off}).id
+  z.undo(early)
+  assert.deepEqual([z.commitment[off], part(z, meanwhile)], ['1000 cancelled', ['0', 'already_settled']])
+  assert.equal(z.close(off, 'open'), 'reopen')
+  assert.deepEqual([z.commitment[off], part(z, meanwhile), z.available], ['750 open', ['250', null], '4000'])
+  z.close(off, 'cancelled'); z.pay('800', {commitment_id: off})
+  assert.equal(z.close(off, 'open'), 'settle')
+  assert.deepEqual([z.commitment[off], z.available], ['0 settled', '3950'])
+  // Another amount changes the bill, not what was paid for it.
+  const [q, more] = set(), p1 = q.pay('900', {commitment_id: more}).id
+  q.patch('commitments', {id: more, outstanding: a18('400')}); q.pay('700', {commitment_id: more}); q.undo(p1)
+  assert.deepEqual([q.commitment[more], q.available], ['600 open', '3700'])
+})
+
+// ---- Records that an older version changed: it left payments out when something was owed again.
+// What the older version did, on the same rows.
+const older = {
+  undo(w, id) {
+    const p = w.book.payments.find(q => q.id === id), c = w.book.commitments.find(q => q.id === p.commitment_id), back = String(BigInt(c.outstanding) + BigInt(p.covered))
+    w.tick(); w.patch('payments', {id, status: 'voided'}); w.patch('commitments', {id: c.id, outstanding: back, status: c.status === 'settled' && back !== '0' ? 'open' : c.status})
+  },
+  close(w, id, to) { w.tick(); w.patch('commitments', {id, status: to}) },
+  set(w, id, amount) { w.tick(); w.patch('commitments', {id, outstanding: a18(amount)}) }
+}
+const amount = (w, id, value) => { w.tick(); const {commitment: {kind, ...change}, payments} = claims.amendCommitment(w.book, id, {outstanding: a18(value)}); w.patch('commitments', change); for (const p of payments) w.patch('payments', p); return payments }
+
+test('CL41. payments that an older version left out are never counted silently: the higher amount stays, and the user is asked', () => {
+  // 1000, 900 by mistake, then 400, and the older version undid the 900: 900 owed, although only 600 are.
+  const old = () => { const w = new World(); w.balance('5000'); const bill = w.add('1000'), wrong = w.pay('900', {commitment_id: bill}).id, right = w.pay('400', {commitment_id: bill}).id; older.undo(w, wrong); assert.equal(w.commitment[bill], '900 open'); return {w, bill, right} }
+  const again = (x, value) => x.w.undo(x.w.pay(value, {commitment_id: x.bill}).id)
+  const a = old(); assert.deepEqual([again(a, '100').check_outstanding, a.w.commitment[a.bill]], [[a.right], '900 open'])
+  // The amount entered now settles it: every payment counts in full, and undoing one gives all of it back.
+  const b = old(); assert.deepEqual(amount(b.w, b.bill, '600'), [{id: b.right, covered: a18('400'), conflict: null}])
+  assert.deepEqual([again(b, '100').check_outstanding, b.w.commitment[b.bill], b.w.undo(b.right).check_outstanding, b.w.commitment[b.bill]], [[], '600 open', [], '1000 open'])
+  // Corrected with the older version: nobody can see that, so nothing is counted, also after it was paid or cancelled in between.
+  const c = old(); older.set(c.w, c.bill, '600'); assert.deepEqual([again(c, '600').check_outstanding, c.w.commitment[c.bill]], [[c.right], '600 open'])
+  const d = old(); assert.deepEqual([again(d, '900').check_outstanding, d.w.commitment[d.bill]], [[d.right], '900 open'])
+  for (const x of [old(), (() => { const y = old(); older.set(y.w, y.bill, '600'); return y })()]) {
+    const owed = x.w.commitment[x.bill]; x.w.close(x.bill, 'cancelled')
+    const r = claims.closeCommitment(x.w.book, x.bill, 'open'); assert.deepEqual([r.check_outstanding, r.payments, a18(owed.split(' ')[0])], [[x.right], [], r.commitment.outstanding])
+  }
+  // Undoing the payment that was left out gives all of it back. That may be too much, so it is asked as well.
+  const e = old(); older.set(e.w, e.bill, '600'); assert.deepEqual([e.w.undo(e.right).check_outstanding, e.w.commitment[e.bill]], [[e.right], '1000 open'])
+  // Counted with nothing, opened, corrected and cancelled again: cancelling keeps the trace.
+  const f = new World(); f.balance('5000'); const bill = f.add('1000'); f.close(bill, 'cancelled'); const paid = f.pay('400', {commitment_id: bill}).id
+  older.close(f, bill, 'open'); older.set(f, bill, '600'); f.close(bill, 'cancelled')
+  assert.deepEqual([claims.closeCommitment(f.book, bill, 'open').check_outstanding, f.book.payments[0].covered, f.book.payments[0].conflict], [[paid], '0', null])
+  // Changing only the date settles nothing.
+  const g = old(); assert.deepEqual(claims.amendCommitment(g.w.book, g.bill, {due_at: null}).payments, [])
+  assert.deepEqual(again(g, '100').check_outstanding, [g.right])
+})
+
+test('CL42. random histories that begin with the older version: never too low, and never changed without a question', () => {
+  let seed = 41, asked = 0, exact = 0
+  const below = n => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) % n }, some = () => String(100 * (1 + below(12)))
+  for (let run = 0; run < 4000; run++) {
+    const w = new World(), first = some(), id = w.add(first), before = run % 5 ? 1 + below(8) : 0, said = []
+    let face = BigInt(a18(first)), sure = !before, question = false, set = false
+    const row = () => w.book.commitments[0], recorded = () => w.book.payments.filter(p => p.status === 'recorded'), paid = () => recorded().reduce((n, p) => n + BigInt(p.amount), 0n), owed = () => face > paid() ? face - paid() : 0n
+    for (let i = 0; i < before + 10; i++) {
+      const now = i >= before, k = below(9), c = row(); let r = null
+      // What the older version alone left too low, and a correction it cancelled afterwards, leave no trace.
+      if (i === before && before && (BigInt(c.outstanding) < owed() || set && c.status === 'cancelled')) break
+      if (k < 4) { const v = some(); w.pay(v, {commitment_id: id}); said.push('pay ' + v) }
+      else if (k < 6) { const list = recorded(); if (!list.length) continue; const p = list[below(list.length)]; said.push('undo ' + p.amount); if (now) r = w.undo(p.id); else older.undo(w, p.id) }
+      else if (k === 6 && c.status === 'open') { const v = some(); if (now) { amount(w, id, v); sure = true; question = false } else { older.set(w, id, v); set = true } face = BigInt(a18(v)) + paid(); said.push('set ' + v) }
+      else if (k === 7 && c.status === 'open') { if (now) w.close(id, 'cancelled'); else older.close(w, id, 'cancelled'); said.push('cancel') }
+      else if (k === 8 && c.status === 'cancelled') { if (now) { w.tick(); r = claims.closeCommitment(w.book, id, 'open'); w.patch('commitments', (({kind, ...x}) => x)(r.commitment)); for (const p of r.payments) w.patch('payments', p) } else older.close(w, id, 'open'); said.push('open') }
+      else continue
+      if (!now) continue
+      const at = `${first}, ${before} steps before: ${said.join(', ')}`, y = row(), is = BigInt(y.outstanding)
+      for (const p of w.book.payments) assert.ok(BigInt(p.covered) <= BigInt(p.amount), at)
+      if (r?.check_outstanding.length) { assert.ok(!sure || said.at(-1) === 'open' && r.payments.length, 'asked without a reason: ' + at); question = true; asked++ }
+      if (y.status === 'cancelled') continue
+      assert.ok(is >= owed(), 'too low: ' + at)
+      if (sure) { assert.equal(is, owed(), at); exact++ } else if (r && y.status === 'open' && is !== owed()) assert.ok(question, 'not asked: ' + at)
+    }
+  }
+  assert.ok(asked > 300 && exact > 5000, `${asked} questions, ${exact} exact`)
+})
+
+test('CL43. opening a cancelled commitment again: a payment that counts then is always named, because it may have been left out before', () => {
+  const reopen = (w, id) => { w.tick(); const r = claims.closeCommitment(w.book, id, 'open'); w.patch('commitments', (({kind, ...x}) => x)(r.commitment)); for (const p of r.payments) w.patch('payments', p); return r }
+  const last = w => w.book.payments.at(-1).id
+  // Paid while it was cancelled: exact, and asked.
+  const w = new World(), id = w.add('1000'); w.close(id, 'cancelled'); w.pay('300', {commitment_id: id})
+  assert.deepEqual([reopen(w, id).check_outstanding, w.commitment[id]], [[last(w)], '700 open'])
+  // Nothing was paid meanwhile: nothing to ask.
+  const v = new World(), plain = v.add('1000'); v.pay('300', {commitment_id: plain}); v.close(plain, 'cancelled')
+  assert.deepEqual([reopen(v, plain).check_outstanding, v.commitment[plain]], [[], '700 open'])
+  // The older version: 700 paid, 200 more, the 700 undone, corrected to 400, cancelled. The 200 may be in the 400 already, so it is asked.
+  const o = new World(), bill = o.add('700'); o.pay('700', {commitment_id: bill}); const first = last(o); o.pay('200', {commitment_id: bill}); const extra = last(o)
+  older.undo(o, first); older.set(o, bill, '400'); older.close(o, bill, 'cancelled')
+  assert.deepEqual(reopen(o, bill).check_outstanding, [extra])
 })
