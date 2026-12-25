@@ -1,19 +1,19 @@
 # TENORLOCK
 
-**Prototype | Robinhood Chain Testnet only | Synthetic data only**
+**Prototype | Synthetic data only**
 
 Can an agent tell how much it can still promise? TENORLOCK keeps a register of what a wallet has already committed (obligations with due dates, reserves, escrow) and compares a proposed payment with the part of the balance that is still uncommitted. Agents ask through MCP or a small REST API, and every answer shows its arithmetic, its freshness and what it does not know.
 
 TENORLOCK only reads. It never signs, holds keys, moves money or gives spending advice. Missing data stays unknown and is never turned into zero, and no AI model decides an outcome.
 
 ## Status
-- This is an early prototype. All data in this repository is synthetic, and the only chain it reads is the public Robinhood Chain Testnet.
+- This is an early prototype. All data in this repository is synthetic. The demos read no chain or the public Robinhood Chain Testnet. The holder check (`src/lab/`) can also read Robinhood Chain, and the npm package can read one wallet there if its user sets that up.
 - The public website and a small demo (`/lab`) are built for Cloudflare Workers. The public website is at https://tenorlock.com.
 - The private app (operator dashboard, agent REST tools and MCP) runs locally. It is not open to the public.
-- Work proceeds in numbered phases and gates (see the glossary below). Each remote step needs the maintainer's explicit approval.
+- Every deployment needs the maintainer's approval.
 
 ## Try it offline
-Use Node.js 24 (see `.nvmrc`). No package installation, account, network access or key is needed for this path.
+Use Node.js 24 (see `.nvmrc`). This path runs offline and needs no installed packages.
 
 ```sh
 node --test "test/*.test.mjs"
@@ -56,7 +56,8 @@ Open http://127.0.0.1:8788. With the stack running, `node scripts/p7-journey.mjs
 | `src/import.ts`, `src/csv.ts` | Import validation and the preview diff, for JSON and CSV. Pure |
 | `src/app/` | The private app Worker: Access JWT checks, workspace-scoped storage, agent tokens and grants, the register, imports, signed replay receipts, the RPC ceiling, log pseudonyms, export and deletion, and restore safeguards |
 | `src/checkpoint/` | The `tenorlock-checkpoint` Worker: one SQLite Durable Object holding the recovery checkpoint, with no public route |
-| `src/chain/` | A dependency-free, read-only Robinhood Chain Testnet reader: Keccak-256, EIP-55 checks and a small JSON-RPC client |
+| `src/chain/` | A dependency-free, read-only reader for Robinhood Chain and its test network: Keccak-256, EIP-55 checks and a small JSON-RPC client |
+| `packages/mcp/`, `src/public-mcp/`, `src/local-mcp/` | The npm package `@tenorlock-dev/mcp`: `check_payment`, the saved records and the wallet tools |
 | `app/` | The operator dashboard (Vue), served by the app Worker as static assets |
 | `src/worker.ts`, `src/demo*.ts`, `src/mcp.ts` | The public demo Worker: read-only REST and a two-tool MCP endpoint over a fixed synthetic snapshot |
 | `site/` | The public website (Astro, static output) |

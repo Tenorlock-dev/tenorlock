@@ -214,13 +214,13 @@ test('C13. endpoint allowlist: off when unset, the public testnet RPC, loopback 
     assert.throws(() => rpcEndpoint(bad), /chain_misconfigured/, bad)
 })
 
-test('C14. config lint: chain 4663 (decimal, 0x1237 or as a BigInt literal), the mainnet USDG address and any RPC or provider host other than the public testnet appear nowhere in src/ outside src/lab/, nor in the app config; inside src/lab/ they appear only in src/lab/config.ts', () => {
+test('C14. config lint: chain 4663 (decimal, 0x1237 or as a BigInt literal), the mainnet USDG address and any RPC or provider host other than the public testnet appear nowhere in src/ outside src/lab/ and the one table of the local tools, nor in the app config; inside src/lab/ they appear only in src/lab/config.ts', () => {
   const files = []
   const walk = dir => { for (const e of readdirSync(dir, {withFileTypes: true})) e.isDirectory() ? walk(`${dir}/${e.name}`) : files.push(`${dir}/${e.name}`) }
   walk('src')
-  const lab = f => f.startsWith('src/lab/')
+  const lab = f => f.startsWith('src/lab/'), TABLE = 'src/local-mcp/networks.ts'      // read on a person's own computer, with that person's settings
   const MAINNET = /\b4663n?\b|\b0x1237n?\b/i
-  for (const file of [...files.filter(f => !lab(f)), 'wrangler.app.jsonc']) {
+  for (const file of [...files.filter(f => !lab(f) && f !== TABLE), 'wrangler.app.jsonc']) {
     const text = readFileSync(file, 'utf8')
     assert.doesNotMatch(text, MAINNET, `${file}: mainnet chain ID`)
     assert.doesNotMatch(text, /https:\/\/rpc\.(?!testnet\.chain\.robinhood\.com)[a-z0-9.-]+/i, `${file}: another RPC host`)
@@ -231,7 +231,12 @@ test('C14. config lint: chain 4663 (decimal, 0x1237 or as a BigInt literal), the
     assert.doesNotMatch(text, MAINNET, `${file}: the chain belongs in src/lab/config.ts`)
     assert.doesNotMatch(text, /alchemy\.com|https:\/\/rpc\./i, `${file}: hosts belong in src/lab/config.ts`)
   }
-  for (const file of files) assert.doesNotMatch(readFileSync(file, 'utf8'), /0x5fc5360D/i, `${file}: the mainnet USDG address`)
+  for (const file of files.filter(f => f !== TABLE)) assert.doesNotMatch(readFileSync(file, 'utf8'), /0x5fc5360D/i, `${file}: the mainnet USDG address`)
+  // What the table holds is written out here, so that nothing can be added to it without a word.
+  const table = readFileSync(TABLE, 'utf8'), all = pattern => [...table.matchAll(pattern)].map(m => m[0])
+  assert.deepEqual(all(/0x[0-9a-fA-F]{40}/g), ['0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', '0x7E955252E15c84f5768B83c41a71F9eba181802F'])
+  assert.deepEqual(all(/https?:[^'"\s)]+/g), ['https://rpc.mainnet.chain.robinhood.com', 'https://rpc.testnet.chain.robinhood.com'])
+  assert.deepEqual(all(/\b\d{4,}\b/g), ['4663', '46630'])
   assert.doesNotMatch(readFileSync('wrangler.app.jsonc', 'utf8'), /CHAIN_RPC_URL/, 'chain reads stay off in the checked-in config')
 })
 

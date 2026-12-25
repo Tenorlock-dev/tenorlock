@@ -1,5 +1,6 @@
 // The workspace file on this computer: where it lies, opening, one transaction for one call, and changing its format.
 // The only file that touches SQLite. SQLite is loaded with the first call that needs the workspace, never before.
+import { networkOfChain } from './networks.ts'
 import { randomBytes } from 'node:crypto'
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, platform, uptime } from 'node:os'
@@ -96,6 +97,11 @@ export type Tx = {
   revision: {changed: boolean, set: number | null},                 // set: the number an opened records file brings with it
   insert(table: Table, row: Row, kind?: string): Row, change(table: Table, id: string, patch: Row, kind: string): Row, book(): Book
 }
+// In the field for the transaction of a payment: it was not paid from the wallet of its account, so there is none to look for.
+export const ELSEWHERE = 'elsewhere'
+// Only of a payment that counts, and only with "yes". A program before 0.5.0 leaves the mark on a payment that it takes back or answers
+// anew; there it says nothing any more.
+export const paidElsewhere = (p: Row): boolean => p.status === 'recorded' && p.in_balance === 'yes' && p.external_ref === ELSEWHERE
 type Table = 'accounts' | 'balances' | 'reserves' | 'budgets' | 'commitments' | 'holds' | 'payments'
 // The tables that name the agent which wrote a row, from the settings of the AI app. It is a name, not a proof.
 const SIGNED: readonly Table[] = ['balances', 'reserves', 'holds', 'payments']
@@ -140,10 +146,10 @@ function transaction(db: DatabaseSync, clock: Clock, run_id: string, agent: stri
       const holds = holdsNow(all('SELECT * FROM holds ORDER BY rowid') as Book['holds'][number][], seen, up)
       if (holds.changed.length) tx.noticed = true
       return {
-        accounts: all('SELECT id, unit FROM accounts'),
+        accounts: all('SELECT id, unit, chain_id FROM accounts').map(({chain_id, ...a}) => ({...a, network: networkOfChain(chain_id)})),
         balances: all(`SELECT * FROM balances WHERE seq IN (SELECT max(seq) FROM balances GROUP BY account_id UNION SELECT max(seq) FROM balances WHERE status = 'ok' GROUP BY account_id)`),
         reserves: all('SELECT * FROM reserves WHERE seq IN (SELECT max(seq) FROM reserves GROUP BY account_id)'),
-        budgets: all('SELECT * FROM budgets'), commitments: all('SELECT * FROM commitments ORDER BY rowid'), payments: all('SELECT * FROM payments ORDER BY rowid'),
+        budgets: all('SELECT * FROM budgets'), commitments: all('SELECT * FROM commitments ORDER BY rowid'), payments: all('SELECT * FROM payments ORDER BY rowid').map(p => paidElsewhere(p) ? {...p, paid_elsewhere: true} : p),
         holds: holds.holds
       } as unknown as Book
     }

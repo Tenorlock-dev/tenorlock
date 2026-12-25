@@ -50,10 +50,13 @@ test('NPK1. the build gives the same bytes twice, from the one engine and the sh
   await buildPackage(b)
   const code = readFileSync(join(a, FILE), 'utf8')
   assert.ok(code === readFileSync(join(b, FILE), 'utf8'))
-  assert.deepEqual(own, ['packages/mcp/main.ts', 'packages/mcp/package.json', 'src/claims.ts', 'src/core.ts', 'src/local-mcp/format.ts', 'src/local-mcp/server.ts', 'src/local-mcp/store.ts',
+  assert.deepEqual(own, ['packages/mcp/main.ts', 'packages/mcp/package.json', 'src/chain/address.ts', 'src/chain/balance.ts', 'src/chain/keccak.ts', 'src/chain/rpc.ts', 'src/chain/transfers.ts', 'src/claims.ts', 'src/core.ts',
+    'src/local-mcp/format.ts', 'src/local-mcp/matching.ts', 'src/local-mcp/network.ts', 'src/local-mcp/networks.ts', 'src/local-mcp/server.ts', 'src/local-mcp/store.ts',
     'src/local-mcp/tools.ts', 'src/local-mcp/workspace.ts', 'src/public-mcp/check-payment.ts', 'src/public-mcp/server.ts', 'src/records.ts', 'src/scenarios.ts'])
   assert.match(code, /^#!\/usr\/bin\/env node\n/)
-  assert.deepEqual([...code.matchAll(/^import .* from ["']([^"']+)["']/gm)].map(m => m[1]), ['node:process', 'node:crypto', 'node:fs', 'node:os', 'node:path'])
+  assert.deepEqual([...code.matchAll(/^import .* from ["']([^"']+)["']/gm)].map(m => m[1]), ['node:process', 'node:crypto', 'node:fs', 'node:os', 'node:path', 'node:dns', 'node:net'])
+  // Of the last two only how names are looked up and how long a connection may take. Nothing is opened with them.
+  assert.match(code, /^import \{ setDefaultResultOrder \} from "node:dns";\nimport \{ setDefaultAutoSelectFamilyAttemptTimeout \} from "node:net";$/m)
   // The part for saved figures is loaded with the first call that needs it. Nothing else is loaded while running.
   assert.deepEqual([...code.matchAll(/await import\(([^)]*)\)/g)].map(m => m[1]), ['"node:sqlite"'])
   assert.ok(statSync(join(a, FILE)).mode & 0o111)
@@ -111,10 +114,30 @@ const at = '@', FORBIDDEN = {
 const CONTACT = `info${at}tenorlock.com`   // the public contact address, the only one allowed
 const findings = content => Object.entries(FORBIDDEN).filter(([, [pattern]]) => pattern.test(content.replaceAll(CONTACT, ''))).map(([name]) => name)
 
+// The wallet reading needs two networks, and the program says which: exactly these names, numbers, contracts and hosts. Whatever else
+// looks like one is refused as before. Each is written here once more by hand, so a change in the table is noticed.
+const NETWORKS = {
+  addresses: ['0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', '0x7E955252E15c84f5768B83c41a71F9eba181802F'],
+  lines: ['network("robinhood", 4663, "Robinhood Chain", "https://rpc.mainnet.chain.robinhood.com", "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168")',
+    'network("robinhood-testnet", 46630, "Robinhood Chain Testnet", "https://rpc.testnet.chain.robinhood.com", "0x7E955252E15c84f5768B83c41a71F9eba181802F")'],
+  names: ['robinhood: "Robinhood Chain"', '"robinhood-testnet": "Robinhood Chain Testnet"', 'network === "robinhood-testnet"', String.raw`must be \"robinhood\" or \"robinhood-testnet\"`]
+}
+const withoutNetworks = code => [...NETWORKS.lines, ...NETWORKS.names].reduce((rest, line) => { assert.equal(rest.split(line).length, 2, `exactly once: ${line}`); return rest.replace(line, () => '') }, code)
+// The README and the changelog name the networks too: how many times in each, and only in these words. The setting takes no other names.
+const SAID = {'README.md': [['`robinhood` for Robinhood Chain, or `robinhood-testnet` for its test network', 1], ['"TENORLOCK_NETWORK": "robinhood"', 1], ['TENORLOCK_NETWORK=robinhood ', 2], ['on Robinhood Chain.', 1]], 'CHANGELOG.md': [['on Robinhood Chain or its test network', 1]]}
+const withoutNames = (file, words) => (SAID[file] ?? []).reduce((rest, [name, n]) => { assert.equal(rest.split(name).length - 1, n, `${file}: ${name}`); return rest.replaceAll(name, '') }, words)
+// The addresses of the documents about JSON and of the licences are no hosts the program talks to.
+const DOCUMENTS = /^https?:\/\/(?:(?:www\.)?json-schema\.org|datatracker\.ietf\.org|github\.com|raw\.githubusercontent\.com|openid\.net|standardschema\.dev)(?:\/|$)/
+
 test('NPK4. nothing internal, personal or secret in the packed files or in the sources that become public', {skip}, async () => {
   for (const [name, [, planted]] of Object.entries(FORBIDDEN)) assert.ok(findings(`text\n  ${planted}\n text`).includes(name), `the search finds ${name}`)
   const {files, open} = await pack()
-  for (const f of files) assert.deepEqual(findings(readFileSync(join(open, f), 'utf8')), [], f)
+  const program = readFileSync(join(open, 'dist/tenorlock-mcp.mjs'), 'utf8')
+  for (const f of files.filter(f => f !== 'dist/tenorlock-mcp.mjs')) assert.deepEqual(findings(withoutNames(f, readFileSync(join(open, f), 'utf8'))), [], f)
+  assert.deepEqual(findings(withoutNames('README.md', readFileSync(join(open, 'README.md'), 'utf8') + ' robinhood')), ['development data'], 'any other place is found')
+  assert.deepEqual(findings(withoutNetworks(program)), [], 'the program, apart from the two networks')
+  assert.throws(() => withoutNetworks(program.replaceAll('46630', '46631'))); assert.throws(() => withoutNetworks(program + NETWORKS.lines[0]))
+  assert.deepEqual(findings(withoutNetworks(program + ' const x = "0x' + 'ab'.repeat(20) + '", y = 46630')), ['an address on a chain', 'development data'], 'a third address or a second use is found')
   for (const f of ['main.ts', 'build.mjs', 'tsconfig.json']) assert.deepEqual(findings(text('packages/mcp/' + f)), [], f)
 })
 
@@ -135,4 +158,18 @@ test('NPK5. it installs from the packed file into an empty place without a netwo
     const answers = stdout.trim().split('\n').map(line => JSON.parse(line))
     assert.deepEqual([status, stderr, answers.length, answers.find(a => a.id === 2)?.result.structuredContent.shortfall], [0, '', 2, '200'], command + ' ' + args.join(' '))
   }
+})
+
+test('NPK6. the program can open one kind of connection, in one place, with five questions, and only when the settings name a wallet', {skip}, async () => {
+  const {open} = await pack(), code = readFileSync(join(open, 'dist/tenorlock-mcp.mjs'), 'utf8'), plain = code.replace(/^\s*(?:\/\/|\*|\/\*).*$/gm, '')
+  assert.deepEqual([...plain.matchAll(/https?:\/\/[^\s"'`)\\]+/g)].map(m => m[0]).filter(u => !DOCUMENTS.test(u) && /^https?:\/\/[\w-]+(?:\.[\w-]+)+/.test(u)).sort(), ['https://rpc.mainnet.chain.robinhood.com', 'https://rpc.testnet.chain.robinhood.com'])
+  assert.deepEqual([...plain.matchAll(/(?<![.\w])fetch\)?\(/g)].length, 1); assert.match(plain, /return \(outside\.fetch \?\? fetch\)\(to, \{/)
+  assert.doesNotMatch(plain, /WebSocket|XMLHttpRequest|EventSource|node:(?:https?|tls|dgram|http2)\b|\bcreateConnection\b|sendBeacon|child_process/)
+  assert.deepEqual([...new Set(plain.match(/\beth_\w+/g))].sort(), ['eth_call', 'eth_chainId', 'eth_getBalance', 'eth_getBlockByNumber', 'eth_getLogs'])
+  assert.doesNotMatch(plain, /eth_send|eth_sign|personal_|wallet_(?:send|sign|request|switch|add)|privateKey|mnemonic/i)
+  // Without the settings the tool does not exist; a program that is only asked for its tools sends nothing.
+  const ask = env => { const {stdout, status} = spawnSync(process.execPath, [join(open, 'dist/tenorlock-mcp.mjs')], {env: {PATH: process.env.PATH, TENORLOCK_DATA_DIR: folder('data'), ...env}, input: HELLO + '{"jsonrpc":"2.0","id":3,"method":"tools/list"}\n', encoding: 'utf8', timeout: 20_000}); assert.equal(status, 0); return stdout.trim().split('\n').map(l => JSON.parse(l)) }
+  const names = r => r.find(a => a.id === 3).result.tools.map(t => t.name), told = r => r.find(a => a.id === 1).result.instructions, none = ask({}), some = ask({TENORLOCK_NETWORK: 'robinhood', TENORLOCK_RPC_URL: 'https://node.example/k3y-nobody-sees', TENORLOCK_WALLET: '0x' + '1'.repeat(40)})
+  assert.deepEqual(names(some).filter(n => !names(none).includes(n)), ['read_balance', 'compare_payments', 'confirm_match']); assert.doesNotMatch(told(none), /read_balance/); assert.match(told(some), /read_balance/)
+  assert.doesNotMatch(JSON.stringify(some), /k3y-nobody-sees|node\.example|0x1{40}/)
 })

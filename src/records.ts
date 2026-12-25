@@ -1,4 +1,4 @@
-// The TENORLOCK records file, version 1: one person's commitments, recorded payments, balances and reserves as JSON text.
+// The TENORLOCK records file, versions 1 and 2: one person's commitments, recorded payments, balances and reserves as JSON text.
 // Every program that opens or saves such a file uses this module, so there is one format and one set of checks.
 // Pure, like core.ts: no storage, no clock. It reads, checks and writes. Which rows count is decided elsewhere.
 //
@@ -8,7 +8,11 @@
 //   - Each program says which features it supports. A file that contains anything else is refused by the name of it.
 //   - A time that lies in the future is kept as it is and reported: the clock of a computer was or is wrong, the records are not.
 //     New entries with such a date are refused where they are entered.
-// The file holds no wallet address, sign-in, agent name or result.
+// The file holds no wallet address, block, transaction, endpoint, sign-in, agent name or result.
+// Version 2 says in addition what came from a wallet: the network, that a balance was read from it, a later reading that failed, and which
+// payments were matched with a movement of the wallet or were not made from it. And a file with one currency names in left_out the others
+// that the records it came from also have, so that nobody takes it for a full copy. If none of its currencies is one of the wallet, trial_network says that the records are from a trial. Version 2 is written only when a file says one of these
+// things. Every earlier program refuses it as made by a newer version. Without them the file is version 1, the same text as before.
 // Budgets and money on hold were added later, under names that every earlier program refuses. They are written only when there
 // are any: a file without them is the same text as before and opens everywhere.
 // A program must decode a file strictly as UTF-8 (TextDecoder with fatal: true) and refuse what cannot be decoded.
@@ -16,6 +20,7 @@ import { CATEGORIES, DomainError, STATUSES, parseAtomic, parseInstant, utcInstan
 
 export const RECORDS_FORMAT = 'tenorlock-records'
 export const RECORDS_VERSION = 1
+export const WALLET_VERSION = 2           // only for a file that says something about a wallet, or that is a part; writeRecords() chooses
 export const RECORDS_SCALE = 18            // every amount: whole number as text, 1 = 0.000000000000000001 of the unit
 export const MAX_LABEL = 60                // characters, the same in every program
 export const MAX_ACCOUNTS = 100
@@ -27,11 +32,24 @@ export const MAX_DEPTH = 8                 // lists and entries inside each othe
 export const MAX_REVISION = 1_000_000_000_000   // far below the highest whole number, so that the next save is always possible
 export const CLOCK_TOLERANCE_MS = 300_000  // two computers rarely agree exactly on the time
 
-export type Balance = {amount: string, as_of: string | null, recorded_at: string}   // as_of null: the date was not stated
+// The networks a balance can be read from, by the name in the file and the name to show. A figure from the test network is not real money.
+export const NETWORKS = Object.freeze({robinhood: 'Robinhood Chain', 'robinhood-testnet': 'Robinhood Chain Testnet'})
+export type Network = keyof typeof NETWORKS
+export const isTestNetwork = (network: string | null | undefined) => network === 'robinhood-testnet'
+export const WALLET_UNITS = ['ETH', 'USDG'] as const
+// Why a reading failed. 'interrupted': the program was stopped before it had an answer.
+export const READING_FAILURES = ['rpc_unavailable', 'rpc_rate_limited', 'rpc_invalid_response', 'block_replaced', 'chain_mismatch', 'time_differs', 'node_behind',
+  'missing_code', 'bad_return', 'call_reverted', 'decimals_mismatch', 'amount_out_of_range', 'interrupted'] as const
+export type FailedReading = {at: string, reason: typeof READING_FAILURES[number]}
+// as_of null: the date was not stated. source 'wallet': read from a wallet, and as_of is the time of the block. Without it the user stated the balance.
+export type Balance = {amount: string, as_of: string | null, recorded_at: string, source?: 'wallet'}
 export type Reserve = {amount: string, recorded_at: string}
 export type Account = {
   id: string, unit: string, label: string | null, is_default: boolean, status: 'open' | 'closed', revision: number, created_at: string,
-  balance: Balance | null, reserve: Reserve | null                                   // the newest of each
+  balance: Balance | null, reserve: Reserve | null,                                  // the newest of each
+  network?: Network,                                                                 // these records belong to a wallet on this network; the same in the whole file
+  wallet_unit?: typeof WALLET_UNITS[number],                                         // always with network: the currency read there. It has to equal unit, so a figure that was read is never shown in another currency
+  failed_reading?: FailedReading                                                     // a later reading failed, so the balance above, read before it, is older
 }
 export type Commitment = {
   id: string, account_id: string, category: Category, status: Status, outstanding: string, due_at: string | null, label: string | null,
@@ -45,7 +63,9 @@ export type Commitment = {
 export type Payment = {
   id: string, account_id: string, amount: string, paid_at: string | null, commitment_id: string | null, covered: string | null,
   in_balance: 'yes' | 'no' | 'unknown', conflict: 'already_settled' | 'other_hold' | 'late' | 'separate_payment' | null, status: 'recorded' | 'voided',
-  revision: number, created_at: string, budget_id?: string, budget_period?: string
+  revision: number, created_at: string, budget_id?: string, budget_period?: string,
+  match?: {day: string},                               // the user confirmed that a movement of the wallet on this day (UTC) is this payment
+  paid_elsewhere?: true                                // not paid from this wallet: nothing of it is subtracted, and in_balance is 'yes'
 }
 // One amount in all ('once'), or one for each month in UTC. account_id null: for all accounts of the currency.
 // budget_period says where a row counts: 'all', a month as YYYY-MM, or 'undated' for a commitment without a due date, which counts in every month.
@@ -64,14 +84,16 @@ export type Hold = {
 // Between two programs it proves nothing. Both go on counting from the same file, so neither the higher number nor the later
 // saved_at shows which set is newer or what the other one lacks. compareRecords() shows that.
 export type Records = {
-  format: typeof RECORDS_FORMAT, version: typeof RECORDS_VERSION, scale: typeof RECORDS_SCALE,
+  format: typeof RECORDS_FORMAT, version: typeof RECORDS_VERSION | typeof WALLET_VERSION, scale: typeof RECORDS_SCALE,
   workspace_id: string, revision: number, saved_at: string, accounts: Account[], commitments: Commitment[], payments: Payment[],
-  budgets?: Budget[], holds?: Hold[]                                                 // left out when there are none
+  budgets?: Budget[], holds?: Hold[],                                                // left out when there are none
+  trial_network?: Network                                                            // only of a test network, and only if no account says it: the figures are from a trial, not real money
+  left_out?: string[]                                                                // this file has one currency; the records it came from also have these
 }
 
 // What a valid file may contain beyond one open account with dated commitments and their payments.
 export const FEATURES = ['undated_commitments', 'payments_in_doubt', 'payments_without_commitment', 'several_units',
-  'several_accounts_in_one_unit', 'closed_accounts', 'settled_without_payment', 'holds', 'budgets'] as const
+  'several_accounts_in_one_unit', 'closed_accounts', 'settled_without_payment', 'holds', 'budgets', 'wallet_readings', 'payment_matches', 'payments_elsewhere', 'left_out', 'trial_network'] as const
 export type Feature = typeof FEATURES[number]
 // Names kept free for later. No program can read them yet, so a file that uses one is refused whatever the program supports.
 export const RESERVED = ['wallet_accounts', 'payment_references', 'import_sources'] as const
@@ -80,7 +102,7 @@ export type Limit = 'decimals' | 'open_commitments'
 
 export type Program = {supports: readonly Feature[], maxDecimals?: number, maxOpenCommitments?: number}
 export type Contents = {
-  accounts: number, units: string[], commitments: Record<Status, number>, payments: Record<Payment['status'], number>, budgets?: number, holds?: number,
+  accounts: number, units: string[], commitments: Record<Status, number>, payments: Record<Payment['status'], number>, budgets?: number, holds?: number, network?: Network, left_out?: string[],
   decimals: number, features: Feature[],
   times_in_future: string[],   // the places of all times but due dates that lie ahead of now: "check the clock of this computer"
   balance_needed: string[]     // the accounts whose balance still counts an undone payment and must be entered again
@@ -179,7 +201,7 @@ function walk(text: string, names: boolean): void {
 function checkHead(value: unknown): void {
   if (!isObject(value) || value.format !== RECORDS_FORMAT) return refuse('not_records')
   if (!Number.isSafeInteger(value.version) || (value.version as number) < 1) refuse('invalid_version', 'version')
-  if ((value.version as number) > RECORDS_VERSION) refuse('newer_version', 'version')
+  if ((value.version as number) > WALLET_VERSION) refuse('newer_version', 'version')
 }
 
 const HOLD_CONFLICTS = ['other_hold', 'late', 'separate_payment']     // these only arise with holds
@@ -220,6 +242,16 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
   }
   const unit: Check = (v, at) => { if (typeof v !== 'string' || !/^[A-Z][A-Z0-9]{0,9}$/.test(v)) refuse('invalid_unit', at) }
   const label: Check = (v, at) => { if (labelProblem(v)) refuse('invalid_label', at) }
+  // What only version 2 has. In version 1 these names are as unknown as they are to an earlier program.
+  const wallet = isObject(value) && value.version === WALLET_VERSION
+  // The currencies that this file does not hold, each once.
+  const others: Check = (v, at) => {
+    list(MAX_ACCOUNTS - 1, unit)(v, at)
+    const names = v as string[], twice = names.findIndex((x, i) => names.indexOf(x) < i)
+    if (!names.length) refuse('invalid_value', at)
+    if (twice >= 0) refuse('contradiction', `${at}[${twice}]`)
+  }
+  const day: Check = (v, at) => { if (typeof v !== 'string') refuse('invalid_time', at); past(v + 'T00:00:00Z', at) }
   const period: Check = (v, at) => { if (typeof v !== 'string' || !/^(all|undated|[0-9]{4}-(0[1-9]|1[0-2]))$/.test(v)) refuse('invalid_value', at) }
   const duration = (least: number): Check => (v, at) => { if (!Number.isSafeInteger(v) || (v as number) < least || (v as number) > MAX_HOLD_MS) refuse('invalid_value', at) }
 
@@ -254,14 +286,15 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
 
   checkHead(value)
   object({
-    format: oneOf([RECORDS_FORMAT]), version: oneOf([RECORDS_VERSION]), scale: oneOf([RECORDS_SCALE]),
+    format: oneOf([RECORDS_FORMAT]), version: oneOf([RECORDS_VERSION, WALLET_VERSION]), scale: oneOf([RECORDS_SCALE]),
     workspace_id: id('wsp'), revision: counter, saved_at: past,
     accounts: list(MAX_ACCOUNTS, object({
       id: id('acc'), unit, label: orNull(label), is_default: oneOf([true, false]), status: oneOf(['open', 'closed']), revision: counter, created_at: past,
-      balance: orNull(object({amount, as_of: orNull(past), recorded_at: past}, {source: 'wallet_accounts', block_number: 'wallet_accounts',
-        block_hash: 'wallet_accounts', block_time: 'wallet_accounts', finality: 'wallet_accounts'})),
+      balance: orNull(object({amount, as_of: orNull(past), recorded_at: past}, {...(wallet ? {} : {source: 'wallet_accounts' as const}), block_number: 'wallet_accounts',
+        block_hash: 'wallet_accounts', block_time: 'wallet_accounts', finality: 'wallet_accounts'}, wallet ? {source: oneOf(['wallet'])} : {})),
       reserve: orNull(object({amount, recorded_at: past}))
-    }, {chain_id: 'wallet_accounts', address: 'wallet_accounts', asset_ref: 'wallet_accounts', asset_decimals: 'wallet_accounts'})),
+    }, {chain_id: 'wallet_accounts', address: 'wallet_accounts', asset_ref: 'wallet_accounts', asset_decimals: 'wallet_accounts'},
+    wallet ? {network: oneOf(Object.keys(NETWORKS)), wallet_unit: oneOf(WALLET_UNITS), failed_reading: object({at: past, reason: oneOf(READING_FAILURES)})} : {})),
     // Zero would be a commitment that cannot be paid, or one that opens again at nothing. Only a settled one has nothing left.
     commitments: list(MAX_ROWS, (row, at) => object({
       id: id('obl'), account_id: id('acc'), category: oneOf(CATEGORIES), status: oneOf(STATUSES),
@@ -271,8 +304,9 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
       id: id('pay'), account_id: id('acc'), amount: aboveZero, paid_at: orNull(past), commitment_id: orNull(id('obl')), covered: orNull(amount),
       in_balance: oneOf(['yes', 'no', 'unknown']), status: oneOf(['recorded', 'voided']), revision: counter, created_at: past,
       conflict: (v, at) => { if (!knows.holds && HOLD_CONFLICTS.includes(v as string)) reserve('holds', at); else oneOf([null, 'already_settled', ...HOLD_CONFLICTS])(v, at) }
-    }, {external_ref: 'payment_references', ...noBudget, ...(knows.holds ? {} : {hold_id: 'holds'})}, {...onBudget, ...(knows.holds ? {hold_id: ended} : {})}))
+    }, {external_ref: 'payment_references', ...noBudget, ...(knows.holds ? {} : {hold_id: 'holds'})}, {...onBudget, ...(knows.holds ? {hold_id: ended} : {}), ...(wallet ? {match: object({day}), paid_elsewhere: oneOf([true])} : {})}))
   }, {...(knows.holds ? {} : {holds: 'holds'}), ...(knows.budgets ? {} : {budgets: 'budgets'})}, {
+    ...(wallet && {left_out: others, trial_network: oneOf(Object.keys(NETWORKS).filter(isTestNetwork))}),
     ...(knows.budgets && {budgets: list(MAX_FEW, object({
       id: id('bud'), unit, account_id: orNull(id('acc')), label: orNull(label), limit_amount: amount, period: oneOf(['once', 'month']), status: oneOf(['open', 'closed']),
       revision: counter, created_at: past
@@ -286,12 +320,23 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
 
   // Links between the rows. Each fault names the row that points to the wrong place.
   const accounts = new Map<string, Account>(), commitments = new Map<string, Commitment>(), payments = new Set<string>()
+  const network = wallet ? file.accounts.find(a => a.network)?.network : undefined
+  const left_out = wallet && file.left_out ? [...file.left_out].sort() : null
+  if (file.trial_network && network) refuse('contradiction', 'trial_network')
+  if (wallet && !network && !left_out && !file.trial_network) refuse('contradiction', 'version')  // such a file is version 1, so it opens everywhere
+  if (left_out && new Set(file.accounts.map(a => a.unit)).size !== 1) refuse('contradiction', 'left_out')
+  if (left_out) { const here = file.left_out!.indexOf(file.accounts[0].unit); if (here >= 0) refuse('contradiction', `left_out[${here}]`) }
   const defaults = new Set<string>(), paid = new Set<string>(), toCorrect = new Set<string>()
   file.accounts.forEach((a, i) => {
     const at = `accounts[${i}]`
     if (accounts.has(a.id)) refuse('duplicate_id', at + '.id')
     if (a.is_default && defaults.has(a.unit)) refuse('contradiction', at + '.is_default')
     if (a.balance?.as_of && a.balance.as_of > a.balance.recorded_at) refuse('contradiction', at + '.balance.as_of')
+    if (wallet && a.network && (a.network !== network || !(WALLET_UNITS as readonly string[]).includes(a.unit))) refuse('contradiction', at + '.network')
+    if (wallet && a.network && !a.wallet_unit) refuse('missing_field', at + '.wallet_unit')
+    if (wallet && a.wallet_unit && (!a.network || a.wallet_unit !== a.unit)) refuse('contradiction', at + '.wallet_unit')
+    if (wallet && a.balance?.source && (!a.network || a.balance.as_of === null)) refuse('contradiction', at + '.balance.source')
+    if (a.failed_reading && !a.balance?.source) refuse('contradiction', at + '.failed_reading')
     if (a.is_default) defaults.add(a.unit)
     accounts.set(a.id, a)
   })
@@ -311,6 +356,8 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
     if (p.covered !== null && parseAtomic(p.covered) > parseAtomic(p.amount)) refuse('contradiction', at + '.covered')
     if (p.conflict === 'already_settled' && p.covered !== '0') refuse('contradiction', at + '.conflict')
     if (p.status === 'recorded' && p.in_balance !== 'no' && account.balance === null) refuse('contradiction', at + '.in_balance')
+    if (p.match && (!account.network || p.status !== 'recorded')) refuse('contradiction', at + '.match')
+    if (p.paid_elsewhere && (!account.network || p.status !== 'recorded' || p.in_balance !== 'yes' || p.match)) refuse('contradiction', at + '.paid_elsewhere')
     if (p.status === 'recorded' && p.commitment_id !== null && p.covered !== '0') paid.add(p.commitment_id)
     if (p.status === 'voided' && p.in_balance === 'yes' && account.balance !== null) toCorrect.add(account.id)
   })
@@ -321,6 +368,7 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
     const at = `budgets[${i}]`
     if (budgets.has(b.id)) refuse('duplicate_id', at + '.id')
     if (b.account_id !== null && accounts.get(b.account_id)?.unit !== b.unit) refuse('unknown_reference', at + '.account_id')
+    if (left_out && b.unit !== file.accounts[0].unit) refuse('contradiction', at + '.unit')      // a part has one currency
     budgets.set(b.id, b)
   })
   const placed = (row: {account_id: string, budget_id?: string | null, budget_period?: string | null}, at: string, undated: boolean) => {
@@ -364,7 +412,11 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
     closed_accounts: where(file.accounts, 'accounts', a => a.status === 'closed'),
     settled_without_payment: where(file.commitments, 'commitments', c => c.status === 'settled' && (c.outstanding !== '0' || !paid.has(c.id))),
     holds: !knows.holds ? [] : allHolds.length ? where(allHolds, 'holds', () => true) : where(file.payments, 'payments', p => HOLD_CONFLICTS.includes(p.conflict!)),
-    budgets: where(allBudgets, 'budgets', () => true)
+    budgets: where(allBudgets, 'budgets', () => true),
+    wallet_readings: where(file.accounts, 'accounts', a => !!a.network),
+    payment_matches: where(file.payments, 'payments', p => !!p.match),
+    payments_elsewhere: where(file.payments, 'payments', p => !!p.paid_elsewhere),
+    left_out: (left_out ?? []).map((_, i) => `left_out[${i}]`), trial_network: file.trial_network ? ['trial_network'] : []
   }
   const found: Found[] = [
     ...(['holds', 'budgets', ...RESERVED] as const).flatMap(name => { const r = reserved.get(name); return r ? [{name, count: r.listed ?? r.rows.size, first: r.first}] : [] }),
@@ -385,17 +437,21 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
   }
   for (const c of file.commitments) contents.commitments[c.status]++
   for (const p of file.payments) contents.payments[p.status]++
+  if (network ?? file.trial_network) contents.network = network ?? file.trial_network
+  if (left_out) contents.left_out = left_out
   if (allBudgets.length) contents.budgets = allBudgets.length
   if (allHolds.length) contents.holds = allHolds.length
 
   // A copy with a fixed order of fields, so the same records always give the same text.
   const counted = (row: {budget_id?: string | null, budget_period?: string | null}) => row.budget_id ? {budget_id: row.budget_id, budget_period: row.budget_period!} : {}
   const records: Records = {
-    format: RECORDS_FORMAT, version: RECORDS_VERSION, scale: RECORDS_SCALE, workspace_id: file.workspace_id, revision: file.revision, saved_at: file.saved_at,
+    format: RECORDS_FORMAT, version: network || left_out || file.trial_network ? WALLET_VERSION : RECORDS_VERSION, scale: RECORDS_SCALE, workspace_id: file.workspace_id, revision: file.revision, saved_at: file.saved_at,
+    ...(left_out ? {left_out} : {}), ...(file.trial_network ? {trial_network: file.trial_network} : {}),
     accounts: file.accounts.map(a => ({
       id: a.id, unit: a.unit, label: a.label, is_default: a.is_default, status: a.status, revision: a.revision, created_at: a.created_at,
-      balance: a.balance && {amount: a.balance.amount, as_of: a.balance.as_of, recorded_at: a.balance.recorded_at},
-      reserve: a.reserve && {amount: a.reserve.amount, recorded_at: a.reserve.recorded_at}
+      balance: a.balance && {amount: a.balance.amount, as_of: a.balance.as_of, recorded_at: a.balance.recorded_at, ...(a.balance.source ? {source: a.balance.source} : {})},
+      reserve: a.reserve && {amount: a.reserve.amount, recorded_at: a.reserve.recorded_at},
+      ...(a.network ? {network: a.network, wallet_unit: a.wallet_unit} : {}), ...(a.failed_reading ? {failed_reading: {at: a.failed_reading.at, reason: a.failed_reading.reason}} : {})
     })),
     commitments: file.commitments.map(c => ({
       id: c.id, account_id: c.account_id, category: c.category, status: c.status, outstanding: c.outstanding, due_at: c.due_at, label: c.label,
@@ -403,7 +459,8 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
     })),
     payments: file.payments.map(p => ({
       id: p.id, account_id: p.account_id, amount: p.amount, paid_at: p.paid_at, commitment_id: p.commitment_id, covered: p.covered,
-      in_balance: p.in_balance, conflict: p.conflict, status: p.status, revision: p.revision, created_at: p.created_at, ...counted(p)
+      in_balance: p.in_balance, conflict: p.conflict, status: p.status, revision: p.revision, created_at: p.created_at, ...counted(p),
+      ...(p.match ? {match: {day: p.match.day}} : {}), ...(p.paid_elsewhere ? {paid_elsewhere: true as const} : {})
     })),
     ...(allBudgets.length ? {budgets: allBudgets.map(b => ({
       id: b.id, unit: b.unit, account_id: b.account_id, label: b.label, limit_amount: b.limit_amount, period: b.period, status: b.status, revision: b.revision, created_at: b.created_at
@@ -444,16 +501,18 @@ export function readRecords(text: string, program: Program, now: string): ReadRe
 }
 
 // Writes the text of a file. It passes through the same checks, so no program can save a file that cannot be opened again,
-// and a row with something the file has no place for is refused instead of losing it.
+// and a row with something the file has no place for is refused instead of losing it. The version follows from what is in it.
 export function writeRecords(value: Records, now: string): WriteResult {
   try {
-    const {records, contents, found} = check(value, now, {holds: true, budgets: true})
+    const {records, contents, found} = check({...value, version: value.left_out || value.trial_network || Array.isArray(value.accounts) && value.accounts.some(a => a?.network) ? WALLET_VERSION : RECORDS_VERSION}, now, {holds: true, budgets: true})
     if (found.some(isReserved)) return unsupported(found.filter(isReserved))
     return {ok: true, text: JSON.stringify(records, null, 2) + '\n', contents}   // always shorter than MAX_FILE_LENGTH, see the row limits
   } catch (error) { return failed(error) }
 }
 
 // Two record sets side by side, by ID and whatever the order of the rows: what only one of them has, and what differs.
+// What a file says it leaves out (left_out) is not compared: two sets with the same rows are the same. contents.left_out shows it. Nor is
+// trial_network, which contents.network shows.
 // `fields` names what a person entered or what counts, such as 'outstanding' or 'balance.amount'. The bookkeeping (revision and the
 // times of saving) is left out: two sets that differ in nothing else are the same records. Two times of saving do count, because
 // they stand in for a date nobody stated: 'balance.recorded_at' where as_of is null in both, 'created_at' where paid_at is.
@@ -480,9 +539,11 @@ export function compareRecords(first: Records, second: Records): Comparison {
   const budgetOf = (row: OnBudget, other: OnBudget) => row.budget_id || other.budget_id ? {budget_id: row.budget_id ?? null, budget_period: row.budget_period ?? null} : {}
   const accounts = compare(first.accounts, second.accounts, (a, other) => ({unit: a.unit, label: a.label, is_default: a.is_default, status: a.status,
     'balance.amount': a.balance?.amount ?? null, 'balance.as_of': a.balance?.as_of ?? null,
-    'balance.recorded_at': a.balance?.as_of === null && other.balance?.as_of === null ? a.balance.recorded_at : null, 'reserve.amount': a.reserve?.amount ?? null}))
+    'balance.recorded_at': a.balance?.as_of === null && other.balance?.as_of === null ? a.balance.recorded_at : null, 'reserve.amount': a.reserve?.amount ?? null,
+    'balance.source': a.balance?.source ?? null, network: a.network ?? null, failed_reading: a.failed_reading ? `${a.failed_reading.at} ${a.failed_reading.reason}` : null}))
   const commitments = compare(first.commitments, second.commitments, ({revision, created_at, ...c}, other) => ({...c, ...budgetOf(c, other)}))
-  const payments = compare(first.payments, second.payments, ({revision, created_at, ...p}, other) => ({...p, ...budgetOf(p, other), created_at: p.paid_at === null && other.paid_at === null ? created_at : null}))
+  const payments = compare(first.payments, second.payments, ({revision, created_at, match, paid_elsewhere, ...p}, other) => ({...p, ...budgetOf(p, other),
+    ...(match || other.match ? {match: match?.day ?? null} : {}), ...(paid_elsewhere || other.paid_elsewhere ? {paid_elsewhere: !!paid_elsewhere} : {}), created_at: p.paid_at === null && other.paid_at === null ? created_at : null}))
   const budgets = first.budgets || second.budgets ? compare(first.budgets ?? [], second.budgets ?? [], ({revision, created_at, ...b}) => b) : null
   // The time left always differs.
   const holds = first.holds || second.holds ? compare(first.holds ?? [], second.holds ?? [], ({revision, created_at, ttl_ms, left_ms, ...h}) => h) : null

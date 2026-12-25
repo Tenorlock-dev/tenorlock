@@ -1,4 +1,4 @@
-// Shared cases for the records file, version 1. Every program that opens or saves such a file runs all of them.
+// Shared cases for the records file, versions 1 and 2. Every program that opens or saves such a file runs all of them.
 //
 // valid:   files that can be read. "figures" are the results by account number, as people write them. available is null when
 //          something is not entered. available_if_included appears when nobody could say whether a payment is in the balance:
@@ -42,7 +42,12 @@ export const valid = [
   {name: 'budgets-and-holds', figures: one('490', {available_if_included: '510'}), features: ['holds', 'budgets']},
   {name: 'budget-alone', figures: one('150'), features: ['budgets']},
   {name: 'payment-after-hold', figures: one('700'), features: ['holds']},
-  {name: 'undone-in-balance', figures: one('-550'), balance_needed: [accountId(1)]}
+  {name: 'undone-in-balance', figures: one('-550'), balance_needed: [accountId(1)]},
+  {name: 'wallet', figures: {1: {available: '150'}, 2: {available: '0.4'}}, decimals: 1, features: ['payments_without_commitment', 'several_units', 'wallet_readings', 'payment_matches', 'payments_elsewhere']},
+  {name: 'wallet-typed-on-testnet', figures: one('150'), features: ['wallet_readings']},
+  {name: 'one-currency', figures: one('150'), features: ['payments_without_commitment', 'wallet_readings', 'payment_matches', 'payments_elsewhere', 'left_out']},
+  {name: 'one-currency-typed', figures: one('150'), features: ['left_out']},
+  {name: 'one-currency-of-a-trial', figures: one('150'), features: ['left_out', 'trial_network']}
 ].map(c => ({features: [], decimals: 0, times_in_future: [], balance_needed: [], ...c, text: text(c.name)}))
 
 const cut = (name, share) => { const t = text(name); return t.slice(0, Math.floor(t.length * share)) }
@@ -51,6 +56,7 @@ const change = (name, from, to) => {
   if (!t.includes(from)) throw new Error(`case is out of date: ${name} does not contain ${from}`)
   return t.replace(from, () => to)
 }
+const LEFT = '"left_out": [\n    "CHF"\n  ]'
 const ACC2 = accountId(2), BIG = '1' + '0'.repeat(36)
 export const refused = [
   // not a whole file of this kind
@@ -61,7 +67,42 @@ export const refused = [
   {why: 'another format', text: change('plain', '"tenorlock-records"', '"tenorlock.obligations/v1"'), code: 'not_records'},
   {why: 'a list', text: '[]', code: 'not_records'},
   {why: 'just null', text: 'null', code: 'not_records'},
-  {why: 'made by a newer version', text: change('plain', '"version": 1', '"version": 2,\n  "goals": []'), code: 'newer_version', field: 'version'},
+  {why: 'made by a newer version', text: change('plain', '"version": 1', '"version": 3,\n  "goals": []'), code: 'newer_version', field: 'version'},
+  // version 2: what came from a wallet
+  {why: 'a file about a wallet that calls itself version 1', text: change('wallet', '"version": 2', '"version": 1'), code: 'unknown_field', field: 'accounts[0].network'},
+  {why: 'version 2 without a wallet', text: change('plain', '"version": 1', '"version": 2'), code: 'contradiction', field: 'version'},
+  {why: 'an unknown network', text: change('wallet', '"network": "robinhood"', '"network": "Robinhood Chain"'), code: 'invalid_value', field: 'accounts[0].network'},
+  {why: 'two networks in one file', text: change('wallet', '"network": "robinhood"', '"network": "robinhood-testnet"'), code: 'contradiction', field: 'accounts[1].network'},
+  {why: 'a network for a currency that is on none', text: change('wallet', '"USDG"', '"USD"'), code: 'contradiction', field: 'accounts[0].network'},
+  {why: 'another source of a balance', text: change('wallet', '"source": "wallet"', '"source": "bank"'), code: 'invalid_value', field: 'accounts[0].balance.source'},
+  {why: 'read from a wallet, but no network', text: change('wallet', '"network": "robinhood",\n      "wallet_unit": "USDG",\n      ', ''), code: 'contradiction', field: 'accounts[0].balance.source'},
+  {why: 'read from a wallet, but no time', text: change('wallet', '"as_of": "2027-03-10T10:59:58Z"', '"as_of": null'), code: 'contradiction', field: 'accounts[0].balance.source'},
+  {why: 'a failed reading after a balance that was typed', text: change('wallet', ',\n        "source": "wallet"', ''), code: 'contradiction', field: 'accounts[0].failed_reading'},
+  {why: 'a reason nobody knows', text: change('wallet', '"rpc_rate_limited"', '"https://node.example/key"'), code: 'invalid_value', field: 'accounts[0].failed_reading.reason'},
+  {why: 'a match with the time of its block', text: change('wallet', '"day": "2027-03-09"', '"day": "2027-03-09T10:00:00Z"'), code: 'invalid_time', field: 'payments[0].match.day'},
+  {why: 'a match that names its transaction', text: change('wallet', '"day": "2027-03-09"', '"day": "2027-03-09", "transaction": "0x1"'), code: 'unknown_field', field: 'payments[0].match.transaction'},
+  {why: 'a match of a payment that was undone', text: change('wallet', '"status": "recorded"', '"status": "voided"'), code: 'contradiction', field: 'payments[0].match'},
+  {why: 'paid from elsewhere and matched as well', text: change('wallet', '"paid_elsewhere": true', '"paid_elsewhere": true, "match": {"day": "2027-03-09"}'), code: 'contradiction', field: 'payments[1].paid_elsewhere'},
+  {why: 'paid from elsewhere, but still subtracted', text: change('wallet', '"in_balance": "yes",\n      "conflict": null,\n      "status": "recorded",\n      "revision": 1', '"in_balance": "no",\n      "conflict": null,\n      "status": "recorded",\n      "revision": 1'), code: 'contradiction', field: 'payments[1].paid_elsewhere'},
+  {why: 'paid from elsewhere, said as false', text: change('wallet', '"paid_elsewhere": true', '"paid_elsewhere": false'), code: 'invalid_value', field: 'payments[1].paid_elsewhere'},
+  // version 2: only one of several currencies, and the currency that a wallet was read in
+  {why: 'a part that calls itself version 1', text: change('one-currency-typed', '"version": 2', '"version": 1'), code: 'unknown_field', field: 'left_out'},
+  {why: 'version 1 with the currency of a wallet', text: change('plain', '"unit": "', '"wallet_unit": "USDG",\n      "unit": "'), code: 'unknown_field', field: 'accounts[0].wallet_unit'},
+  {why: 'what is left out as a text', text: change('one-currency-typed', LEFT, '"left_out": "CHF"'), code: 'invalid_list', field: 'left_out'},
+  {why: 'an empty list of what is left out', text: change('one-currency-typed', LEFT, '"left_out": []'), code: 'invalid_value', field: 'left_out'},
+  {why: 'left out: no currency code', text: change('one-currency-typed', LEFT, '"left_out": ["chf"]'), code: 'invalid_unit', field: 'left_out[0]'},
+  {why: 'left out: the same twice', text: change('one-currency-typed', LEFT, '"left_out": ["CHF", "CHF"]'), code: 'contradiction', field: 'left_out[1]'},
+  {why: 'left out: the currency that is in the file', text: change('one-currency', '"ETH",', '"USDG",'), code: 'contradiction', field: 'left_out[0]'},
+  {why: 'left out: a hundred currencies', text: change('one-currency-typed', LEFT, `"left_out": ${JSON.stringify(Array.from({length: 100}, (_, i) => 'C' + i))}`), code: 'too_many_rows', field: 'left_out'},
+  {why: 'something left out, but two currencies', text: change('wallet', '"accounts": [', '"left_out": ["EUR"],\n  "accounts": ['), code: 'contradiction', field: 'left_out'},
+  {why: 'something left out, and no account', text: change('empty', '"version": 1', '"version": 2,\n  "left_out": ["EUR"]'), code: 'contradiction', field: 'left_out'},
+  {why: 'a trial in version 1', text: change('plain', '"accounts": [', '"trial_network": "robinhood-testnet",\n  "accounts": ['), code: 'unknown_field', field: 'trial_network'},
+  {why: 'a trial on the main network', text: change('one-currency-of-a-trial', '"robinhood-testnet"', '"robinhood"'), code: 'invalid_value', field: 'trial_network'},
+  {why: 'a trial that an account says as well', text: change('wallet-typed-on-testnet', '"accounts": [', '"trial_network": "robinhood-testnet",\n  "accounts": ['), code: 'contradiction', field: 'trial_network'},
+  {why: 'a wallet without the currency it was read in', text: change('one-currency', '\n      "wallet_unit": "USDG",', ''), code: 'missing_field', field: 'accounts[0].wallet_unit'},
+  {why: 'the currency of a wallet, but no network', text: change('one-currency', '\n      "network": "robinhood",', ''), code: 'contradiction', field: 'accounts[0].wallet_unit'},
+  {why: 'a wallet in another currency', text: change('one-currency', '"wallet_unit": "USDG"', '"wallet_unit": "EUR"'), code: 'invalid_value', field: 'accounts[0].wallet_unit'},
+  {why: 'USDG that was renamed to ETH', text: change('one-currency', '"unit": "USDG"', '"unit": "ETH"').replace('"ETH",\n    "EUR"', '"EUR"'), code: 'contradiction', field: 'accounts[0].wallet_unit'},
   {why: 'version as text', text: change('plain', '"version": 1', '"version": "1"'), code: 'invalid_version', field: 'version'},
   {why: 'another scale', text: change('plain', '"scale": 18', '"scale": 6'), code: 'invalid_value', field: 'scale'},
   // fields

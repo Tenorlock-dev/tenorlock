@@ -5,7 +5,6 @@
 TENORLOCK is a local MCP server that helps AI agents check whether a proposed payment fits within available funds after accounting for existing financial commitments and reserves.
 
 - Runs locally on your computer.
-- No TENORLOCK-imposed usage quotas.
 - No financial data transmitted to TENORLOCK.
 - Exact decimal arithmetic.
 
@@ -17,10 +16,11 @@ TENORLOCK is a local MCP server that helps AI agents check whether a proposed pa
 
 **The official package is `@tenorlock-dev/mcp`,** published by the npm account `tenorlock-dev`. Packages under any other name are not from us.
 
-The package adds tools to AI apps that support MCP, a common way to connect AI apps to tools. You can use it in two ways:
+The package adds tools to AI apps that support MCP, a common way to connect AI apps to tools. You can use it in three ways:
 
 - **One question with all figures:** `check_payment` calculates with what you type and saves nothing.
 - **With your records:** the other tools keep your balance, reserve, commitments, payments, budgets and holds in one file on your computer, so that you do not type them every time.
+- **With a wallet, if you set one up:** `read_balance` reads how much ETH or USDG one wallet holds on Robinhood Chain. This is off until you name the network, an endpoint and one public address in the settings of your AI app.
 
 ## An example
 All figures are made up. Your AI app words the answer in its own way; the sums are the tool's.
@@ -70,13 +70,13 @@ Choose one way.
 **With npx.** Nothing to install first. `npx` downloads the package and may contact the npm registry when it starts. Your AI app runs this command for you:
 
 ```
-npx -y @tenorlock-dev/mcp@0.4.0
+npx -y @tenorlock-dev/mcp@0.5.0
 ```
 
 **Installed once.** Choose this if the tool should start reliably without the internet:
 
 ```
-npm install -g @tenorlock-dev/mcp@0.4.0
+npm install -g @tenorlock-dev/mcp@0.5.0
 ```
 
 The command is then `tenorlock-mcp`.
@@ -86,13 +86,13 @@ The command is then `tenorlock-mcp`.
 **Claude Code.** With `--scope user` it works in all your folders, without it only in the present one.
 
 ```
-claude mcp add --scope user tenorlock -- npx -y @tenorlock-dev/mcp@0.4.0
+claude mcp add --scope user tenorlock -- npx -y @tenorlock-dev/mcp@0.5.0
 ```
 
 **Codex**
 
 ```
-codex mcp add tenorlock -- npx -y @tenorlock-dev/mcp@0.4.0
+codex mcp add tenorlock -- npx -y @tenorlock-dev/mcp@0.5.0
 ```
 
 **Claude Desktop,** in `claude_desktop_config.json`, **and Cursor,** in `~/.cursor/mcp.json`
@@ -102,7 +102,7 @@ codex mcp add tenorlock -- npx -y @tenorlock-dev/mcp@0.4.0
   "mcpServers": {
     "tenorlock": {
       "command": "npx",
-      "args": ["-y", "@tenorlock-dev/mcp@0.4.0"]
+      "args": ["-y", "@tenorlock-dev/mcp@0.5.0"]
     }
   }
 }
@@ -110,7 +110,7 @@ codex mcp add tenorlock -- npx -y @tenorlock-dev/mcp@0.4.0
 
 If the file already lists other servers, add only the `tenorlock` part. Restart the app afterwards.
 
-**VS Code:** open the command palette, choose "MCP: Add Server", then "Command (stdio)", and enter `npx -y @tenorlock-dev/mcp@0.4.0`.
+**VS Code:** open the command palette, choose "MCP: Add Server", then "Command (stdio)", and enter `npx -y @tenorlock-dev/mcp@0.5.0`.
 
 If you installed the package once, use `tenorlock-mcp` in place of `npx` and everything after it. In the settings files, `args` is then `[]`.
 
@@ -122,7 +122,7 @@ If you installed the package once, use `tenorlock-mcp` in place of `npx` and eve
 | Claude Code | Tried with version 0.1.0 and made-up figures | Tried with version 0.2.0. Budgets, holds and what-if questions: tried with version 0.4.0 and made-up figures |
 | Codex | Tried with version 0.1.0 and made-up figures | Tried with version 0.2.0 and made-up figures |
 | Linux | Tried with version 0.4.0 | Tried with version 0.4.0 |
-| Node.js 22.20, 24.15 and 26.13 | Tried | Tried |
+| Node.js 22.20, 24.15 and 26.13 | Tried with version 0.5.0 and made-up figures | Tried with version 0.5.0 and made-up figures |
 
 ## More examples
 These figures are made up, too.
@@ -173,7 +173,7 @@ With saved records, payments that you have made but that have not left your save
 - **Due dates are optional.** With a date for every commitment, the answer also shows what is overdue, due in days 0 to 7, due in days 8 to 30, and due later. These periods do not overlap.
 - **A date means the end of that day in UTC.** Days are counted as 24 hours from the moment of the check. So a payment due exactly 7 days from today counts in days 8 to 30, and one due exactly 30 days from today counts as later.
 
-**Please do not type** account numbers, card numbers, wallet addresses, passwords, recovery phrases or private keys. No tool needs them.
+**Please do not type** account numbers, card numbers, wallet addresses, passwords, recovery phrases or private keys in the conversation. No tool asks for them. If you want a wallet to be read, its public address belongs in the settings of your AI app only.
 
 ## Saved records
 | Tool | What it does |
@@ -190,6 +190,8 @@ With saved records, payments that you have made but that have not left your save
 | `commit_hold` | Turn a hold into a commitment |
 | `get_overview`, `list_commitments`, `list_payments`, `list_checks`, `list_budgets`, `list_holds` | Show what is saved |
 | `export_records`, `import_records` | Save the records as a file, or open such a file |
+| `read_balance` | Read the balance of the wallet in the settings, in ETH or USDG, and save it |
+| `compare_payments`, `confirm_match` | Show which recorded USDG payments may be which transfers, and save which one you confirmed |
 | `records_info` | Show where the records are |
 
 - **A missing balance or reserve gives "unknown",** never zero.
@@ -200,7 +202,7 @@ With saved records, payments that you have made but that have not left your save
 - **The same commitment twice:** if an open commitment with the same amount, due date and label is already saved, also by another agent, you are asked before it is saved again. If it was paid in the last 7 days, the answer says so. **Without a label, a second entry from another agent is not noticed.**
 - **Equal payments on days that follow each other** can bring the same question. Then say that it is another payment. A day that had not ended in UTC when you entered it can be shown as two, such as "2026-12-23 or 2026-12-24".
 - **If you enter a balance every day,** you can be asked whether it is from after a payment of the day before. Only the day is known, and days differ between time zones. For the same reason you can be asked whether a balance was read after a payment.
-- **The balance is as right as your last entry.** Every answer shows its date. After 7 days it is called old, and it still counts.
+- **The balance is as right as your last entry or reading.** Every answer shows its date or its age. A balance you entered is called old after 7 days, a balance read from a wallet after 15 minutes. It still counts.
 - **A check keeps no money for you.** If two agents check at the same time, both can get the answer "fits" for the same money. A hold is for that, see the next section. Save a commitment as soon as you agree to it.
 - **Labels are optional.** Use a short word such as Rent, at most 60 characters, and no names of people.
 
@@ -247,8 +249,62 @@ This works for a saved commitment that every agent names with its ID. **What an 
 **Names for your agents.** The setting `TENORLOCK_AGENT` gives an agent a name, at most 60 characters, that is saved beside its entries. Every app can set any name, so it proves nothing. Please use no names of people. In Claude Code, for example:
 
 ```
-claude mcp add tenorlock --scope user -e TENORLOCK_AGENT=Planner -- npx -y @tenorlock-dev/mcp@0.4.0
+claude mcp add tenorlock --scope user -e TENORLOCK_AGENT=Planner -- npx -y @tenorlock-dev/mcp@0.5.0
 ```
+
+### Reading a wallet balance
+This is off until you set it up. TENORLOCK can then read how much ETH or USDG **one** wallet holds, and save it as your balance. It reads only: it has no key, signs nothing and cannot pay or move anything.
+
+| Setting | What to enter |
+|---|---|
+| `TENORLOCK_NETWORK` | `robinhood` for Robinhood Chain, or `robinhood-testnet` for its test network |
+| `TENORLOCK_RPC_URL` | The address of an endpoint, beginning with `https://`, or the word `public`. An endpoint is a server that answers questions about the blockchain. `public` means the public endpoint of the network you chose |
+| `TENORLOCK_WALLET` | The public address of the wallet. **Never a private key or a recovery phrase** |
+
+All three are needed. Enter them yourself in the settings of your AI app, not in the conversation, and restart the app. In the settings files, add them to the `tenorlock` part:
+
+```json
+"env": {
+  "TENORLOCK_NETWORK": "robinhood",
+  "TENORLOCK_RPC_URL": "public",
+  "TENORLOCK_WALLET": "your public address"
+}
+```
+
+In Claude Code, first remove the old entry, then:
+
+```
+claude mcp add tenorlock --scope user -e TENORLOCK_NETWORK=robinhood -e TENORLOCK_RPC_URL=public -e TENORLOCK_WALLET=your-public-address -- npx -y @tenorlock-dev/mcp@0.5.0
+```
+
+In Codex:
+
+```
+codex mcp add tenorlock --env TENORLOCK_NETWORK=robinhood --env TENORLOCK_RPC_URL=public --env TENORLOCK_WALLET=your-public-address -- npx -y @tenorlock-dev/mcp@0.5.0
+```
+
+In VS Code, add the same `"env"` part to the `tenorlock` entry in the settings file in which VS Code saved it.
+
+If you also use `TENORLOCK_AGENT` or `TENORLOCK_DATA_DIR`, put them into the same command.
+
+Then ask, for example: "Read my USDG balance."
+
+- **It reads when you ask,** not by itself, and at most once a minute.
+- **The operator of the endpoint sees** the address, your IP address and the time. See Privacy.
+- **An endpoint address can contain a key.** The tools never show it, but it is in the settings file of your AI app.
+- **You are asked about recorded payments.** The program cannot always know whether the balance already contains one. A payment by card or from another wallet does not count against this wallet: say that it was paid from somewhere else.
+- **If a reading fails,** no figure changes. You see the last balance, its age and the reason. A failed reading is never counted as zero.
+- **If more has left the wallet than your payments explain,** the answer says so. Perhaps a payment was not recorded. For ETH, network fees can be the reason.
+- **A test network is for trying things out.** Its coins are not real money. Every answer with figures from your records says so. Use an empty folder for it, see `TENORLOCK_DATA_DIR`.
+- **One wallet and one network for one folder.** For another wallet, use another folder.
+
+### Comparing payments with the wallet
+`compare_payments` puts the USDG payments you recorded beside the USDG transfers out of the wallet, for up to 31 days. It changes nothing.
+
+- **A match is a suggestion.** Amount and day fit, and that is all. You decide, and `confirm_match` saves your answer. You can take it back.
+- **"Not found" speaks only of the days that were read.** The answer names them. It does not mean that a payment was not made.
+- **ETH payments are not compared.** A plain ETH transfer leaves no entry that can be searched for in the same way.
+- **After you confirm,** your records file keeps the transaction of that payment. If you take the match back, the transaction stays in the history of that file until you delete the records. A file made with `export_records` keeps only its day.
 
 ### Where they are
 | System | Folder |
@@ -264,26 +320,29 @@ claude mcp add tenorlock --scope user -e TENORLOCK_AGENT=Planner -- npx -y @teno
 - AI apps on the same computer that use the same folder share the records.
 
 ### Copy, move and delete
-- **`export_records`** writes a new file into the folder `exports` beside the records. It contains commitments, payments, budgets, holds that have not ended, and the newest balance and reserve, but not the history, ended holds or earlier checks. It is not encrypted either.
-- **`import_records`** opens such a file, but only while nothing is saved on this computer. It never combines two sets of records. It takes one account per currency and no closed accounts. If a file contains anything this version cannot use, the whole file is refused and the answer names the reason. Holds go on with the time they had left when the file was made. Before one of them is paid or turned into a commitment, you are asked whether it was paid since.
+- **`export_records`** writes a new file into the folder `exports` beside the records. It contains commitments, payments, budgets, holds that have not ended, and the newest balance and reserve, but not the history, ended holds or earlier checks. It is not encrypted either. If a balance was read from a wallet, the file says so and names the network and the time, but not the address, the block or a transaction. If the last reading failed, the file also contains its time and the reason. For a program that keeps one currency, you can ask for a file with only one. It names the other currencies that are missing, without figures, and is no backup of all records.
+- **`import_records`** opens such a file, but only while nothing is saved on this computer. It never combines two sets of records. It takes one account per currency and no closed accounts. If a file contains anything this version cannot use, the whole file is refused and the answer names the reason. Holds go on with the time they had left when the file was made. Before one of them is paid or turned into a commitment, you are asked whether it was paid since. A file with one currency out of several is opened only after you confirm it.
 - **Version 0.2.0 and other TENORLOCK programs that do not know budgets and holds** refuse a file that contains them. They may also refuse one if budgets or holds were used at some time. As soon as a budget or a hold was saved, version 0.2.0 can no longer write a file of your records, also after the hold has ended or the budget is closed.
+- **Versions 0.2.0 and 0.4.0** refuse a file of records that belong to a wallet, come from a trial on the test network, or are only one currency out of several.
 - **To delete everything,** close the AI apps that use TENORLOCK and delete the folder `tenorlock`. **This also deletes the files in `exports`,** so move those you want to keep.
 - **If you set `TENORLOCK_DATA_DIR`,** do not delete the whole folder when it holds anything else. Delete the files whose names begin with `workspace.db` (the records and their backups), and in `exports` the files whose names begin with `tenorlock-records-`.
 - **To remove a label,** ask for it, also after a commitment is paid or cancelled, a budget is closed or a hold has ended. The program deletes it from your records and from the copies it makes before a format change. Files you exported earlier still contain it.
+- **If you set up a wallet,** its full address is in the records file and its backups. It stays there after you take the wallet out of the settings, until you delete the records.
 - **TENORLOCK has no copy** and cannot restore anything.
 
 ## Privacy
-- **This package** makes no internet connection of its own. `check_payment` saves nothing. The other tools save your figures only in the file on your computer described above.
-- **Your AI app and its provider** usually receive what you type, the figures passed to a tool and the answer. That includes saved records and labels that an answer shows. Their own privacy rules apply, and they may keep them.
+- **This package** connects to the internet only if you set up a wallet, and then only to the endpoint you chose, when one of the wallet tools is used. `check_payment` saves nothing. The other tools save your figures only in the file on your computer described above.
+- **The operator of the endpoint** sees the public address of the wallet, your IP address and the time. When payments are compared, it also sees which days you ask about. With each reading or comparison, it can also be asked about the block of your last reading. With each reading, it can be asked about the blocks of transfers you confirmed, too, so it can tell which transfers those are. It does not receive your commitments, recorded payments, labels or reserve. Its own privacy rules apply, and it may keep what it sees.
+- **Your AI app and its provider** usually receive what you type, the figures passed to a tool and the answer. That includes saved records and labels that an answer shows, a balance read from the wallet and a shortened address. When payments are compared, it also includes the USDG transfers out of the wallet on those days, with amount, time and shortened recipient, also those you did not record. Their own privacy rules apply, and they may keep them.
 - **npm** may contact its registry to download, check or update packages. It then sees your IP address and technical details, but not the figures you give the tools. What it does depends on your npm version and settings.
 - **TENORLOCK** receives none of this, unless you write to us.
 
 ## Limits
-- It knows only what your AI app passes on and what you have saved. It does not check the figures, find commitments or read a bank account or wallet.
+- It knows only what your AI app passes on, what you have saved and what it reads from the wallet you set up. It does not check the figures you enter, find commitments or read a bank account.
 - AI apps make mistakes. Compare the figures in the answer with your own.
 - "Fits" is arithmetic, not advice or approval.
 - `check_payment` remembers nothing. It needs all the figures again each time.
-- This version sets no quota on how many checks you run. `check_payment` takes at most 100 commitments, and amounts have at most 18 decimal places. Nothing is rounded.
+- This version sets no quota on how many checks you run. The balance of a wallet is read at most once a minute. Payments are compared at most once a minute, too, for at most 31 days at once. `check_payment` takes at most 100 commitments, and amounts have at most 18 decimal places. Nothing is rounded.
 
 ## If something goes wrong
 | What you see | What to do |
@@ -291,6 +350,11 @@ claude mcp add tenorlock --scope user -e TENORLOCK_AGENT=Planner -- npx -y @teno
 | "Nothing was calculated", followed by a field name | A figure is missing or cannot be read. The message says which one. Give it to your AI app and ask again |
 | "Unknown", with a balance or reserve that is not saved | Tell your AI app the missing figure and ask it to save it |
 | "Another program is using the saved figures" | Try again in a moment |
+| "The balance was not read" | The answer names the reason. Your last balance stays. Try again later, or tell your AI app your present balance |
+| "This setting ..." | One of the three wallet settings is missing or wrong. The message names it. Correct it in the settings of your AI app and restart the app |
+| "The wallet is read at most once a minute" or "The transfers are read at most once a minute" | Wait a moment and ask again |
+| "The endpoint refused because of too many requests" | This can happen when an endpoint is asked often in a short time, also with `public`. No figure was changed. Wait a few minutes, then try again |
+| "These records belong to another wallet" | Check the address in the settings. If you changed the wallet on purpose, say so. For a second wallet, use another folder |
 | "Already started", for the payment of a hold | Another call may have paid. Check whether the payment was made before anyone pays. Then ask your AI app to record it, or to release the hold if nothing was paid |
 | "Do not pay" or "Do not pay yet" | The answer names the reason. For example, the commitment is already paid, another payment for it was started, something is short, or the hold comes from a records file. Decide yourself, then tell your AI app |
 | "SQLite is an experimental feature" in the log of the AI app | Harmless. Node.js 22 prints this line once |
@@ -309,12 +373,12 @@ To see whether the package starts, run the `npx` command from above, or `tenorlo
 ## Updates
 The commands above name a fixed version, so nothing new runs without you. `CHANGELOG.md` says what changed in each version. To update, use the new number:
 
-- **Claude Code:** first run `claude mcp remove tenorlock`, then the add command from above.
-- **Codex:** run the add command from above. It replaces the old entry.
+- **Claude Code:** first run `claude mcp remove tenorlock`, then the add command from above **that contains your settings**. The old entry is removed with its settings, so enter the wallet settings and `TENORLOCK_AGENT` again if you use them.
+- **Codex:** run the add command from above, with your settings if you use any. It replaces the old entry.
 - **Other apps:** change the number in the settings and restart the app.
 - **Installed once:** run `npm install -g` from above.
 
-**From 0.2.0:** your records stay as they are, and nothing has to be converted. Update every AI app that uses the same folder. Version 0.2.0 counts holds in its figures, but it does not show budgets, and it does not say when a budget is exceeded or when another agent is about to pay a commitment.
+**From 0.2.0 or 0.4.0:** your records stay as they are, and nothing has to be converted. Update every AI app that uses the same folder. Once a balance was read from a wallet, versions 0.2.0 and 0.4.0 calculate nothing in that currency, save nothing in it and do not show the overview of all currencies. They still list payments, but show one that was not made from this wallet as contained in the balance. **To go back to one of these versions, first enter a balance yourself with version 0.5.0, for each currency whose balance was read from a wallet.** The older versions refuse to take it. Even then, they can no longer write a file of these records.
 
 ## License and contact
 Apache License 2.0, see `LICENSE`. The licenses of the software built into this package are in `THIRD-PARTY-NOTICES.txt`.

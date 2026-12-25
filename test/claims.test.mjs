@@ -761,3 +761,26 @@ test('CL43. opening a cancelled commitment again: a payment that counts then is 
   older.undo(o, first); older.set(o, bill, '400'); older.close(o, bill, 'cancelled')
   assert.deepEqual(reopen(o, bill).check_outstanding, [extra])
 })
+
+test('CL35. a balance read from a wallet: what it carries on, what it asks, and that it is old after 15 minutes', () => {
+  const payment = (id, in_balance, more = {}) => ({id, account_id: 'acc', amount: a18('10'), paid_at: null, hold_id: null, commitment_id: null, covered: null, budget_id: null, budget_period: null, in_balance, status: 'recorded', created_at: NOW, ...more})
+  const book = (source, payments) => ({accounts: [{id: 'acc', unit: 'USDG', network: 'robinhood'}], balances: [{seq: 4, account_id: 'acc', source, status: 'ok', amount: a18('100'), as_of: NOW, recorded_at: NOW}], reserves: [], budgets: [], commitments: [], holds: [], payments})
+  const place = (b, more = {}) => claims.placeReading(b, {account_id: 'acc', amount: a18('90'), now: NOW, seen: 4, block_time: NOW, carried: true, other_wallet: false, ...more})
+  const yes = [payment('p1', 'yes')], refusal = (work, code, ids) => assert.throws(work, e => { assert.deepEqual([e.code, e.ids], [code, ids]); return true })
+  assert.deepEqual(place(book('wallet', yes)), {balance: {amount: a18('90'), as_of: NOW}, payments: []})
+  refusal(() => place(book('typed', yes)), 'confirm_included', ['p1'])                        // the user said so then, no reading showed it
+  refusal(() => place(book('wallet', yes), {carried: false}), 'confirm_included', ['p1'])
+  refusal(() => place(book('wallet', yes), {correction: true}), 'payments_not_placed', ['p1'])
+  for (const v of ['no', 'unknown']) refusal(() => place(book('wallet', [...yes, payment('p2', v)])), 'payments_not_placed', ['p2'])
+  assert.deepEqual(place(book('wallet', [payment('p2', 'no')]), {payments: {p2: 'elsewhere'}}).payments, [{id: 'p2', in_balance: 'yes', paid_elsewhere: true}])
+  // Paid from elsewhere: never asked again for the same wallet, asked with all others for another one.
+  const card = [payment('p3', 'yes', {paid_elsewhere: true})]
+  assert.deepEqual(place(book('wallet', card), {carried: false}).payments, [])
+  refusal(() => place(book('wallet', card), {carried: false, other_wallet: true}), 'confirm_included', ['p3'])
+  assert.deepEqual(place(book('wallet', card), {carried: false, other_wallet: true, still_included: true}).payments, [{id: 'p3', in_balance: 'yes', paid_elsewhere: false}])
+  // Undone: what was read is right whatever was recorded, so no new balance is needed. A typed one is wrong now.
+  assert.deepEqual([claims.undoPayment(book('wallet', yes), 'p1').balance_needed, claims.undoPayment(book('wallet', yes), 'p1').payment.in_balance, claims.undoPayment(book('typed', yes), 'p1').balance_needed, claims.undoPayment(book('typed', card), 'p3').balance_needed], [false, 'no', true, false])
+  const old = ms => claims.position(book('wallet', []), 'acc', new Date(Date.parse(NOW) + ms).toISOString().slice(0, 19) + 'Z').balance.old
+  assert.deepEqual([old(15 * MIN), old(15 * MIN + 1000)], [false, true])
+  refusal(() => claims.placeBalance({...book('typed', yes), accounts: [{id: 'acc', unit: 'USD'}]}, {account_id: 'acc', amount: '1', now: NOW, seen: 4, as_of: null, payments: {p1: 'elsewhere'}}), 'elsewhere_needs_wallet', [])
+})

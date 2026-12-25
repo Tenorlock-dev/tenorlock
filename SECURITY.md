@@ -1,10 +1,10 @@
 # Security policy
 
 ## Scope
-TENORLOCK is an early prototype. It reads the public Robinhood Chain Testnet only, and every wallet, obligation, workspace and identity in this repository is synthetic. It holds no keys, signs nothing and moves no funds. The npm package `@tenorlock-dev/mcp` is different: it calculates with the figures its user supplies, on that user's computer. When asked to, it also saves a balance, a reserve, commitments, payments, budgets and holds in a file on that computer.
+TENORLOCK is an early prototype. Apart from the npm package and the holder check (`src/lab/`), it reads the public Robinhood Chain Testnet only, and every wallet, obligation, workspace and identity in this repository is synthetic. It holds no keys, signs nothing and moves no funds. The npm package `@tenorlock-dev/mcp` is different: it calculates on its user's computer, with the figures the user supplies. If the user names a network, an endpoint and one public address in the settings, it also reads the balance of that wallet from that endpoint. It then also reads the USDG transfers out of that wallet. It has no key and signs nothing. When asked to, it also saves a balance, a reserve, commitments, payments, budgets and holds in a file on that computer.
 
 Reports are welcome for anything in this repository, in particular:
-- the npm package `@tenorlock-dev/mcp` (`packages/mcp/`, `src/public-mcp/`, `src/local-mcp/`, `src/claims.ts`, `src/records.ts` and `src/scenarios.ts`), for example a wrong result, a network connection, saved figures that are wrong, lost or readable from another user account, anything that `check_payment` saves, figures in a log, or a package that pretends to be ours;
+- the npm package `@tenorlock-dev/mcp` (`packages/mcp/`, `src/public-mcp/`, `src/local-mcp/`, `src/chain/`, `src/claims.ts`, `src/records.ts` and `src/scenarios.ts`), for example a wrong result, a connection to anything other than the endpoint its user set, the reading of a wallet its user did not set, an endpoint address shown in an answer, a log or a file, a full wallet address or a transaction in an answer or an exported file, saved figures that are wrong, lost or readable from another user account, anything that `check_payment` saves, figures in a log, or a package that pretends to be ours;
 - authentication or authorization in the private app (`src/app/`), including workspace isolation and agent grants;
 - the recovery checkpoint (`src/checkpoint/`) and restore safeguards;
 - anything that could make an assessment wrong without saying so, such as missing data treated as zero;
@@ -16,7 +16,7 @@ Please report privately through GitHub's private vulnerability reporting: open t
 
 A useful report says what is affected, how to reproduce it (with synthetic data) and what you expect the impact to be.
 
-Please do not test against deployed services. Everything can be reproduced locally (see the README), with no account or network access.
+Please do not test against deployed services. Reproduce the problem on your own computer instead (see the README).
 
 ## Supported versions
 Before you report a problem in the npm package, please check whether it is also in the latest published version. For everything else in this repository, please check the latest commit on the default branch. Older versions are not updated.

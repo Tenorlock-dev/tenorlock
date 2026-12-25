@@ -11,12 +11,16 @@ import type { Status, TransitionKind } from './core.ts'
 export const RULES = 'c1'                       // stored with every check, so that an old result can be understood later
 export const MAX_HOLD_MS = 86_400_000           // a hold ends after at most 24 hours
 export const OLD_BALANCE_DAYS = 7               // after this a typed balance is called old; it still counts
+export const OLD_READING_MS = 15 * 60_000      // the same for a balance that was read from a wallet
 
 export type InBalance = 'yes' | 'no' | 'unknown'
+// An answer about a payment of an account that belongs to a wallet. 'elsewhere': it was made by card or from another wallet, so it never
+// leaves this one. It is kept as 'yes' with a mark, because nothing of it is still to be subtracted.
+export type Answer = InBalance | 'elsewhere'
 export type HoldState = 'active' | 'paying' | 'settled' | 'converted' | 'released' | 'expired'
 export type Verdict = 'fits' | 'does_not_fit' | 'unclear' | 'unknown'
 export type Conflict = 'separate_payment' | 'already_settled' | 'other_hold' | 'late'
-export type AccountRow = {id: string, unit: string}
+export type AccountRow = {id: string, unit: string, network?: string | null}   // network: the account belongs to a wallet there
 export type BalanceRow = {seq: number, account_id: string, source: string, status: string, amount: string | null, as_of: string | null, recorded_at: string}
 export type ReserveRow = {seq: number, account_id: string, amount: string | null}   // amount null: withdrawn, which is "not set", never zero
 export type BudgetRow = {id: string, unit: string, account_id: string | null, limit_amount: string, period: string, status: string}
@@ -25,7 +29,8 @@ export type CommitmentRow = {id: string, account_id: string, status: Status, out
 export type HoldRow = {id: string, account_id: string, amount: string, commitment_id: string | null, budget_id: string | null, budget_period: string | null,
   state: HoldState, ttl_ms: number, left_ms: number, boot_id: string | null, up_ms: number, paying_key: string | null, paying_after: number | null, run_id: string}
 export type PaymentRow = {id: string, account_id: string, amount: string, paid_at: string | null, hold_id: string | null, commitment_id: string | null,
-  covered: string | null, budget_id: string | null, budget_period: string | null, in_balance: InBalance, status: 'recorded' | 'voided', conflict?: string | null, created_at: string}
+  covered: string | null, budget_id: string | null, budget_period: string | null, in_balance: InBalance, status: 'recorded' | 'voided', conflict?: string | null, created_at: string,
+  paid_elsewhere?: boolean}
 // The rows a decision needs. Rows of other accounts may be present: they are never added to this account, but a budget
 // may cover several accounts. Closed rows may be left out unless the call names them.
 export type Book = {accounts: readonly AccountRow[], balances: readonly BalanceRow[], reserves: readonly ReserveRow[], budgets: readonly BudgetRow[],
@@ -67,8 +72,8 @@ const newest = <T extends {seq: number}>(rows: T[]): T | null => rows.reduce<T |
 // The newest balance is the one with the highest number, never the one with the latest date.
 export function currentBalance(book: Book, account_id: string): BalanceRow | null {
   const row = newest(book.balances.filter(b => b.account_id === account_id && b.status === 'ok'))
-  // A balance read from a chain ages within minutes and needs a rule of its own. Until there is one it is not used here.
-  if (row && row.source !== 'typed') throw new RuleError('unsupported_source', 'balance')
+  // Typed by the user, or read from a wallet at one block. Anything else comes from a newer program and is not used.
+  if (row && row.source !== 'typed' && row.source !== 'wallet') throw new RuleError('unsupported_source', 'balance')
   return row
 }
 export const currentReserve = (book: Book, account_id: string): string | null =>
@@ -131,8 +136,8 @@ export function position(book: Book, account_id: string, now: string) {
   const j = balance && reserve !== null ? judge(balance.amount!, reserve, claims, '0') : null
   return {
     rules: RULES, account_id, unit: account.unit, missing,
-    balance: balance && {seq: balance.seq, amount: balance.amount!, as_of: balance.as_of, recorded_at: balance.recorded_at,
-      old: utcInstant(now) - utcInstant(balance.as_of ?? balance.recorded_at) > OLD_BALANCE_DAYS * 86_400_000},
+    balance: balance && {seq: balance.seq, amount: balance.amount!, as_of: balance.as_of, recorded_at: balance.recorded_at, ...(balance.source === 'wallet' ? {source: 'wallet' as const} : {}),
+      old: utcInstant(now) - utcInstant(balance.as_of ?? balance.recorded_at) > (balance.source === 'wallet' ? OLD_READING_MS : OLD_BALANCE_DAYS * 86_400_000)},
     failed_reading: failed && {seq: failed.seq, status: failed.status, recorded_at: failed.recorded_at},   // later than the balance above
     reserve, claims, committed: sum('commitment'), held: sum('hold'), paid_not_in_balance: sum('payment'),
     doubtful: total(claims.filter(c => c.doubtful).map(c => c.amount)),
@@ -243,7 +248,7 @@ export type NewBalance = {
   account_id: string, amount: string, now: string,
   seen: number | null,                                 // number of the newest balance the caller saw; null: there was none
   as_of: string | null,                                // when it was true; null: not stated
-  payments?: Readonly<Record<string, InBalance>>,      // is this payment in the new balance?
+  payments?: Readonly<Record<string, Answer>>,         // is this payment in the new balance?
   still_included?: boolean,                            // the new balance still contains the payments marked as included before
   correction?: boolean                                 // the user corrects the record: every payment is placed again
   undated_back_ms?: number                             // so long before it was reported a payment without a date may have been made: then `still_included` answers
@@ -252,22 +257,26 @@ const paidTime = (p: PaymentRow) => utcInstant(p.paid_at ?? p.created_at)   // w
 const seenNewest = (book: Book, account_id: string, seen: number | null) => {
   if (seen !== (currentBalance(book, account_id)?.seq ?? null)) throw new RuleError('stale_balance', 'seen')
 }
+// What the new balance says of a payment. paid_elsewhere: only if that changes.
+export type Placed = {id: string, in_balance: InBalance, paid_elsewhere?: boolean}
 export function placeBalance(book: Book, q: NewBalance) {
-  find(book.accounts, q.account_id, 'account_id')
+  const {network} = find(book.accounts, q.account_id, 'account_id')
   parseAtomic(q.amount, 'amount', 'amount')
   seenNewest(book, q.account_id, q.seen)
   notFuture(q.as_of, q.now, 'as_of')
-  const said = q.payments ?? {}, rows = recorded(book, q.account_id), has = (p: PaymentRow) => Object.hasOwn(said, p.id)
+  const answers = q.payments ?? {}, rows = recorded(book, q.account_id), has = (p: PaymentRow) => Object.hasOwn(answers, p.id)
+  const said = Object.fromEntries(Object.entries(answers).map(([id, v]) => [id, v === 'elsewhere' ? 'yes' : v])), away = (p: PaymentRow) => has(p) ? answers[p.id] === 'elsewhere' : p.paid_elsewhere === true
   const ids = (list: PaymentRow[]) => list.map(p => p.id)
   const strangers = Object.keys(said).filter(id => !rows.some(p => p.id === id))
   if (strangers.length) throw new RuleError('unknown_payment', 'payments', strangers)
   if (Object.values(said).some(v => v !== 'yes' && v !== 'no' && v !== 'unknown')) throw new RuleError('invalid_request', 'payments')
+  if (!network && Object.values(answers).includes('elsewhere')) throw new RuleError('elsewhere_needs_wallet', 'payments')
   const open = rows.filter(p => (q.correction || p.in_balance !== 'yes') && !has(p))
   if (open.length) throw new RuleError('payments_not_placed', 'payments', ids(open))
-  const before = rows.filter(p => p.in_balance === 'yes'), taken = before.filter(p => has(p) && said[p.id] !== 'yes'), unsaid = before.filter(p => !has(p))
+  const before = rows.filter(p => p.in_balance === 'yes'), taken = before.filter(p => has(p) && said[p.id] !== 'yes'), unsaid = before.filter(p => !has(p) && !away(p))
   if (taken.length && !q.correction) throw new RuleError('correction_required', 'payments', ids(taken))
   // Also for a correction: a balance from before a payment cannot contain it.
-  const after = q.as_of === null ? [] : rows.filter(p => (has(p) ? said[p.id] : p.in_balance) === 'yes' && paidTime(p) > utcInstant(q.as_of))
+  const after = q.as_of === null ? [] : rows.filter(p => (has(p) ? said[p.id] : p.in_balance) === 'yes' && !away(p) && paidTime(p) > utcInstant(q.as_of))
   const late = after.filter(p => p.paid_at === null && paidTime(p) - (q.undated_back_ms ?? 0) <= utcInstant(q.as_of!)), later = after.filter(p => !late.includes(p))
   if (later.length) throw new RuleError('balance_older_than_payment', 'as_of', ids(later))
   if (late.length && !q.still_included) throw new RuleError('confirm_included', 'still_included', ids(late))
@@ -275,7 +284,29 @@ export function placeBalance(book: Book, q: NewBalance) {
   // An undone payment still marked "yes" means that the old balance was wrong. The new one settles that.
   const undone = book.payments.filter(p => p.account_id === q.account_id && p.status === 'voided' && p.in_balance === 'yes')
   return {balance: {amount: q.amount, as_of: q.as_of},
-    payments: [...rows.filter(p => has(p) && said[p.id] !== p.in_balance).map(p => ({id: p.id, in_balance: said[p.id]})), ...undone.map(p => ({id: p.id, in_balance: 'no' as InBalance}))]}
+    payments: [...rows.filter(p => has(p) && (said[p.id] !== p.in_balance || away(p) !== (p.paid_elsewhere === true))).map(p => ({id: p.id, in_balance: said[p.id], ...(away(p) !== (p.paid_elsewhere === true) ? {paid_elsewhere: away(p)} : {})})), ...undone.map(p => ({id: p.id, in_balance: 'no' as InBalance}))] as Placed[]}
+}
+// A balance that was read from a wallet, at one block. It goes through the same step as a typed one, so with the same answers it gives the
+// same figures; only what has to be asked differs. A chain goes on from block to block. So what an earlier reading of the same wallet
+// contained, this one contains as well, as long as that block is still a part of the chain: `carried`. Everything else is asked.
+export type NewReading = Pick<NewBalance, 'account_id' | 'amount' | 'now' | 'seen' | 'payments' | 'still_included' | 'correction'> & {
+  block_time: string,
+  carried: boolean                                     // the newest balance is an earlier reading of this wallet, and its block is still there
+  // What the chain itself shows of payments that the user matched with a movement of this wallet: is it in this block or an earlier one?
+  known?: Readonly<Record<string, 'yes' | 'no'>>
+  other_wallet: boolean                                // the account belonged to another wallet so far: what was paid from elsewhere is asked again
+}
+export function placeReading(book: Book, q: NewReading) {
+  const known = q.known ?? {}, said = q.payments ?? {}, against = Object.keys(known).filter(id => Object.hasOwn(said, id) && said[id] !== known[id])
+  if (against.length) throw new RuleError('payment_is_matched', 'payments', against)
+  const carried = q.carried && !q.correction && currentBalance(book, q.account_id)?.source === 'wallet'
+  const marked = q.other_wallet ? recorded(book, q.account_id).filter(p => p.paid_elsewhere) : [], fresh = book.payments.map(p => marked.includes(p) ? {...p, paid_elsewhere: false} : p)
+  const sure = new Set([...Object.keys(known), ...(!carried ? [] : recorded(book, q.account_id).filter(p => p.in_balance === 'yes' && !Object.hasOwn(said, p.id)).map(p => p.id))])
+  const {payments} = placeBalance({...book, accounts: book.accounts.map(a => a.id === q.account_id ? {...a, network: a.network ?? 'new'} : a), payments: fresh.filter(p => !sure.has(p.id))}, {...q, payments: Object.fromEntries(Object.entries(said).filter(([id]) => !Object.hasOwn(known, id))), as_of: null})
+  const matched = recorded(book, q.account_id).filter(p => Object.hasOwn(known, p.id) && p.in_balance !== known[p.id]).map(p => ({id: p.id, in_balance: known[p.id]}))
+  // The mark was about the other wallet: it is taken away, unless it was given again just now.
+  const again = (id: string) => payments.find(x => x.id === id), kept = marked.filter(p => !again(p.id)?.paid_elsewhere)
+  return {balance: {amount: q.amount, as_of: q.block_time}, payments: [...matched, ...payments.filter(p => !marked.some(m => m.id === p.id)), ...kept.map(p => ({id: p.id, in_balance: again(p.id)?.in_balance ?? p.in_balance, paid_elsewhere: false}))] as Placed[]}
 }
 // Removing the balance of an account, so that none is known. The program takes away every balance of the account, not only
 // the newest, and saves the returned payments with it. No payment is in a balance then, so the next one asks about each again.
@@ -289,7 +320,7 @@ export function removeBalance(book: Book, q: {account_id: string, seen: number |
 // ---- A payment that happened is a fact: it is recorded even if it is late, not covered, or beside somebody else's hold.
 export type NewPayment = {
   account_id: string, amount: string, now: string,
-  seen: number | null, in_balance?: InBalance | null,  // whether the balance `seen` contains it; needed as soon as there is one
+  seen: number | null, in_balance?: Answer | null,     // whether the balance `seen` contains it; needed as soon as there is one
   paid_at: string | null,                              // null: not stated
   commitment_id?: string | null, hold_id?: string | null, budget_id?: string | null,
   separate?: boolean                                   // a further payment, although the hold has one already
@@ -318,12 +349,17 @@ export function recordPayment(book: Book, q: NewPayment) {
   }
   seenNewest(book, q.account_id, q.seen)
   notFuture(q.paid_at, q.now, 'paid_at')                            // a payment still to come is a commitment
-  const known = q.seen !== null, in_balance = q.in_balance ?? (known ? null : 'no')
+  // A payment that was started after the balance was read from the wallet is not in it. The order of the records shows that, not a clock.
+  const balance = currentBalance(book, q.account_id), after = balance?.source === 'wallet' && named?.state === 'paying' && named.paying_after !== null && named.paying_after >= balance.seq
+  const known = q.seen !== null, paid_elsewhere = q.in_balance === 'elsewhere', in_balance: InBalance | null = q.in_balance === 'elsewhere' ? 'yes' : q.in_balance ?? (known && !after ? null : 'no')
   if (in_balance === null) throw new RuleError('in_balance_required', 'in_balance')
   if (!known && in_balance !== 'no') throw new RuleError('no_balance', 'in_balance')
+  if (paid_elsewhere && !find(book.accounts, q.account_id, 'account_id').network) throw new RuleError('elsewhere_needs_wallet', 'in_balance')
+  // If it was paid first and only then marked as started, the next reading settles that. Until then the figure is too low, never too high.
+  if (after && in_balance !== 'no' && !paid_elsewhere) throw new RuleError('started_after_reading', 'in_balance', [named!.id])
   // Only days are compared, and only stated ones: on the same day nobody knows which came first.
-  const at = currentBalance(book, q.account_id)?.as_of ?? null
-  const day = in_balance === 'yes' && at !== null && q.paid_at !== null ? utcInstant(q.paid_at.slice(0, 10) + 'T00:00:00Z') : null
+  const at = balance?.as_of ?? null
+  const day = in_balance === 'yes' && !paid_elsewhere && at !== null && q.paid_at !== null ? utcInstant(q.paid_at.slice(0, 10) + 'T00:00:00Z') : null
   if (day !== null && day > utcInstant(q.balance_until ?? at!)) throw new RuleError('balance_before_payment', 'in_balance')
   if (day !== null && day > utcInstant(at!) && !q.still_included) throw new RuleError('confirm_in_balance', 'still_included')
 
@@ -354,7 +390,7 @@ export function recordPayment(book: Book, q: NewPayment) {
   return {
     already: null,
     payment: {amount, paid_at: q.paid_at, hold_id: hold && hold.state !== 'converted' ? hold.id : null, commitment_id: c?.id ?? null, covered,
-      budget_id, budget_period, in_balance, conflict: rank.find(x => conflicts.includes(x)) ?? null},
+      budget_id, budget_period, in_balance, ...(paid_elsewhere ? {paid_elsewhere: true as const} : {}), conflict: rank.find(x => conflicts.includes(x)) ?? null},
     conflicts, hold: hold && state ? {id: hold.id, state} : null, commitment: change
   } as const
 }
@@ -395,7 +431,7 @@ function cover(book: Book, commitment_id: string, outstanding: string, undone: s
 // Undoing a payment gives its covered part back to the commitment, and other payments of the commitment then count for it. What is
 // left is owed again: a settled commitment opens, unless nothing is left. A cancelled one stays cancelled. `payments`: every other
 // payment that has changed, to be saved in the same step. If the balance was said to contain the payment, that balance is now wrong
-// and a new one is needed.
+// and a new one is needed. One that was read from a wallet is right whatever was recorded, so there only the entry was wrong.
 // Where an older version left payments out, none of them is counted, and all of the undone payment is owed again: the amount may be too
 // high then, but never too low. `check_outstanding` names the payments in question, else it is empty. Ask the user what is still owed
 // before anything is paid. Entering that amount settles it.
@@ -418,7 +454,8 @@ export function undoPayment(book: Book, payment_id: string) {
       else if (outstanding !== c.outstanding) change = {id: c.id, outstanding, status, kind: 'amend'}
     }
   }
-  return {payment: {id: p.id, status: 'voided' as const}, commitment: change, payments, check_outstanding, balance_needed: p.in_balance === 'yes'}
+  const read = p.in_balance === 'yes' && (p.paid_elsewhere === true || currentBalance(book, p.account_id)?.source === 'wallet')
+  return {payment: {id: p.id, status: 'voided' as const, ...(read ? {in_balance: 'no' as const} : {})}, commitment: change, payments, check_outstanding, balance_needed: p.in_balance === 'yes' && !read}
 }
 
 // ---- Commitments.

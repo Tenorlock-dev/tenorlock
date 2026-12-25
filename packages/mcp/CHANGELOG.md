@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0
+Reading a wallet balance, if you set it up.
+
+- New tool `read_balance`: reads how much ETH or USDG one wallet holds on Robinhood Chain or its test network, and saves it as the balance. It reads only and cannot pay, sign or move anything.
+- It is off until `TENORLOCK_NETWORK`, `TENORLOCK_RPC_URL` and `TENORLOCK_WALLET` are set. Without them, the package connects to nothing, as before.
+- The operator of the endpoint you choose sees the address, your IP address and the time. TENORLOCK receives nothing.
+- A payment by card or from another wallet can be recorded as not paid from this wallet. Nothing of it is then subtracted.
+- A failed reading changes no figure. The answer shows the last balance, its age and the reason.
+- New tools `compare_payments` and `confirm_match`: compare recorded USDG payments with the USDG transfers out of the wallet, and save the matches you confirm. ETH payments are not compared.
+- `export_records` can write a file with only one currency. The file says which others are missing. Versions 0.2.0 and 0.4.0 refuse such a file.
+- Records from 0.2.0 and 0.4.0 open as they are. Once a balance was read from a wallet, those versions calculate and save nothing in that currency, and refuse the overview of all currencies and a file of these records. Before you go back to one of them, enter a balance yourself with 0.5.0, for each currency whose balance was read from a wallet.
+
 ## 0.4.0
 Shared budgets and holds for several agents on one computer, and what-if questions.
 

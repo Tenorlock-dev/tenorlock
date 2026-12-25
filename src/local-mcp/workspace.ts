@@ -1,12 +1,15 @@
 // What the tools do with the workspace: each function is the work of one transaction. The rules come from src/claims.ts,
 // the records file from src/records.ts. Nothing is calculated or decided here; this file reads rows and writes decisions.
 import { createHash } from 'node:crypto'
-import { RULES, RuleError, amendCommitment, budgetPeriods, budgetUse, checkAgain, closeCommitment, commitHold, commitmentBudget, currentBalance, decide, extendHold, holdsOn, notCounted, placeBalance, planHold, position,
-  recordPayment, releaseHold, schedule, startPayment, startedInDoubt, timeLeft, total, undoPayment, type Book, type Decision, type HoldRow, type InBalance, type NewBalance, type PaymentChange } from '../claims.ts'
+import { RULES, RuleError, amendCommitment, budgetPeriods, budgetUse, checkAgain, closeCommitment, commitHold, commitmentBudget, currentBalance, decide, extendHold, holdsOn, notCounted, placeBalance, placeReading, planHold, position,
+  recordPayment, releaseHold, schedule, startPayment, startedInDoubt, timeLeft, total, undoPayment, type Answer, type Book, type Decision, type HoldRow, type InBalance, type Placed, type NewBalance, type PaymentChange } from '../claims.ts'
 import { DomainError } from '../core.ts'
-import { FEATURES, RECORDS_FORMAT, RECORDS_SCALE, RECORDS_VERSION, readRecords, writeRecords, type Records } from '../records.ts'
+import { FEATURES, RECORDS_FORMAT, RECORDS_SCALE, RECORDS_VERSION, isTestNetwork, readRecords, writeRecords, type Network, type Records } from '../records.ts'
 import { ScenarioError, simulateLocal, type LocalChange } from '../scenarios.ts'
-import { NO_HASH, newId, utc, type Row, type Tx } from './store.ts'
+import { matchPayments, timesOf, type Matching, type Paid, type Range } from './matching.ts'
+import type { CoinName, Moved, ReadFailure, Reading, SeenBlock, Wallet } from './network.ts'
+import { WALLET_NETWORKS, networkOfChain } from './networks.ts'
+import { ELSEWHERE, NO_HASH, newId, paidElsewhere, utc, type Row, type Tx } from './store.ts'
 
 // A refusal of this file. `info` holds rows the caller needs to do better.
 export class Refusal extends Error {
@@ -141,12 +144,12 @@ const recent = (tx: Tx, told: string) => tx.ms - Date.parse(told) < DAY_MS
 export type SetBalance = Pick<NewBalance, 'amount' | 'seen' | 'as_of' | 'still_included' | 'correction'> & {unit: string, payments: Record<string, InBalance>, request_key?: string, said_date?: string}
 export function setBalance(tx: Tx, q: SetBalance) {
   const account_id = ensureAccount(tx, q.unit)
-  let older: {amount: string, as_of: string} | null = null
+  let older: {amount: string, as_of: string} | null = null, unmatched: string[] = []
   // The number of the balance seen is no part of the comparison: by the time of a repeat it is out of date.
   const {id, repeated} = once(tx, 'set_balance', {request_key: q.request_key, separate: true}, [q.unit, q.amount, Object.entries(q.payments).sort(), q.said_date ?? null], () => {
     const book = tx.book()
     // Only the day is known. If a payment that was in the old balance may be from the same day, nobody knows which came first.
-    const same = q.as_of === null || q.still_included || q.correction ? [] : book.payments.filter(p => p.account_id === account_id && p.status === 'recorded' && p.in_balance === 'yes' && !Object.hasOwn(q.payments, p.id)
+    const same = q.as_of === null || q.still_included || q.correction ? [] : book.payments.filter(p => p.account_id === account_id && p.status === 'recorded' && p.in_balance === 'yes' && !p.paid_elsewhere && !Object.hasOwn(q.payments, p.id)
       && mayBeOneDay(daysOf(p.paid_at, p.created_at), daysOf(q.as_of, tx.now))).map(p => p.id)
     let placed: ReturnType<typeof placeBalance>
     // A payment without a date may have been told days late, so a balance from a day before the report may contain it. One question names all of them.
@@ -157,10 +160,140 @@ export function setBalance(tx: Tx, q: SetBalance) {
     const last = currentBalance(book, account_id)
     if (last?.as_of && q.as_of !== null && daysOf(q.as_of, tx.now, 0).last < daysOf(last.as_of, last.recorded_at, 0).first) older = {amount: last.amount!, as_of: last.as_of}
     const {seq} = tx.insert('balances', {account_id, source: 'typed', status: 'ok', ...placed!.balance, run_id: tx.run_id, recorded_at: tx.now})
-    for (const p of placed!.payments) tx.change('payments', p.id, {in_balance: p.in_balance, in_balance_seq: p.in_balance === 'yes' ? seq : null}, 'amend')
+    unmatched = placeAnew(tx, placed!.payments, seq)
     return {entity: 'balance', id: String(seq)}
   })
-  return {account_id, repeated, balance_number: Number(id), older: older as {amount: string, as_of: string} | null}
+  return {account_id, repeated, balance_number: Number(id), older: older as {amount: string, as_of: string} | null, unmatched}
+}
+
+// ---- A balance read from the wallet of the settings
+// One request a minute, for all programs that use these records: the attempt is written down before anything is sent, as a line of the
+// history. Beside a balance it is kept as well, with what became of it: 'reading' without more means that a program is reading at this
+// moment, or was stopped; 'asked' that the reading worked and waits for an answer of the user; 'failed' why there is no figure.
+// A currency that nothing was saved in yet gets no account by an attempt: a call that saves nothing leaves nothing that shows.
+export const READ_EVERY_MS = 60_000
+const newestReading = (tx: Tx, account_id: string | null) => tx.get(`SELECT * FROM balances WHERE source = 'wallet' AND status = 'ok' AND account_id IS ? ORDER BY seq DESC LIMIT 1`, account_id)
+// The records belong to one network, from the first reading on. Figures of the test network never stand beside real ones: for another
+// network there is another folder.
+// A part of the records of a trial may hold no currency of the wallet. That it is from a trial is then a line of the history.
+export const networkOf = (tx: Tx): Network | null => (networkOfChain(tx.get('SELECT chain_id FROM accounts WHERE address IS NOT NULL LIMIT 1')?.chain_id) ?? tx.get(`SELECT entity_id FROM changes WHERE entity = 'network' LIMIT 1`)?.entity_id ?? null) as Network | null
+const linkOf = (w: Wallet, unit: CoinName) => ({chain_id: w.chainId, address: w.address, asset_ref: w.coins[unit].contract?.toLowerCase() ?? 'native', asset_decimals: w.coins[unit].decimals})
+// 'unnamed': the records come from a file, which does not say which wallet it was.
+type Link = 'none' | 'unnamed' | 'same' | 'other'
+// The wallet that was read last. There is one for all coins, so the question whether it was changed is asked once and not for each coin.
+const walletOf = (tx: Tx): string | undefined => tx.get(`SELECT a.address FROM balances b JOIN accounts a ON a.id = b.account_id WHERE b.source = 'wallet' AND b.status = 'ok' ORDER BY b.seq DESC LIMIT 1`)?.address ?? undefined
+function linkedTo(tx: Tx, w: Wallet, account_id: string | null): Link {
+  const address = account_id === null ? undefined : tx.get('SELECT address FROM accounts WHERE id = ?', account_id)?.address
+  return address == null ? 'none' : address === '' ? 'unnamed' : address === w.address ? 'same' : 'other'
+}
+export type MayRead = {change_wallet?: boolean, trial_records?: boolean, start_over?: boolean}
+function mayRead(tx: Tx, w: Wallet, account_id: string | null, q: MayRead): Link {
+  const network = networkOf(tx), link = linkedTo(tx, w, account_id), before = walletOf(tx)
+  if (network !== null && network !== w.setting) throw new Refusal('other_network', null, {network, wanted: w.setting})
+  if (network === null && isTestNetwork(w.setting) && !q.trial_records && ['commitments', 'payments', 'reserves', 'budgets', 'holds', `balances WHERE status = 'ok'`].some(t => tx.get(`SELECT 1 FROM ${t} LIMIT 1`))) throw new Refusal('trial_or_real', 'trial_records')
+  if (before && before !== w.address && !q.change_wallet) throw new Refusal('other_wallet', 'change_wallet')
+  return link
+}
+// line: the line of the history with the attempt, so that it is known what happened after it. recent: the balance is from the last attempt.
+export type Slot = {account_id: string | null, last: SeenBlock[], seen: Record<CoinName, number | null>, wait_ms: number, recent: boolean, ms: number, line: number}
+// Which attempt a saved balance came from. An answer can be given minutes after the reading, when another attempt was made already.
+const savedFrom = (tx: Tx, seq: number): number | null => { const r = tx.get(`SELECT state FROM changes WHERE entity = 'reading' AND kind = 'saved' AND entity_id = ?`, String(seq)); return r ? JSON.parse(r.state).attempt : null }
+// The user confirmed that an earlier reading was wrong. What is saved of this coin from an attempt before that is compared with nothing any
+// more: neither its block nor the blocks of its matches. The wallet it was read from is still known.
+function outdated(tx: Tx, account_id: string | null): boolean {
+  const over = tx.get(`SELECT max(json_extract(state, '$.attempt')) AS line FROM changes WHERE entity = 'reading' AND kind = 'saved' AND json_extract(state, '$.start_over')`)?.line ?? null, mine = over === null ? undefined : newestReading(tx, account_id)
+  return mine !== undefined && (savedFrom(tx, mine.seq) ?? 0) < over
+}
+// Whether an endpoint names a block that cannot be: a higher number than that of an earlier reading or of a matched transfer, and an older
+// time, or the other way round. Then nobody knows which block the balance is from, so nothing of it may be saved.
+export function doesNotFit(tx: Tx, w: Wallet, {block, earlier}: Pick<Extract<Reading, {ok: true}>, 'block' | 'earlier'>): boolean {
+  const mine = tx.all('SELECT id FROM accounts').map(a => a.id as string).filter(a => linkedTo(tx, w, a) === 'same' && !outdated(tx, a))
+  const known = mine.flatMap(a => { const r = newestReading(tx, a); return [...(r ? [{block: r.block_number as string, hash: r.block_hash as string, time: r.block_time as string, final: r.finality === 'final'}] : []), ...matchedRows(tx, a).map(x => x.m)] })
+  // What was replaced says nothing any more, unless it was final: that counts without asking the chain again.
+  return known.some(x => (x.final || earlier[x.hash] !== false) && (BigInt(x.block) < BigInt(block.number) ? x.time > block.time : BigInt(x.block) > BigInt(block.number) && x.time < block.time))
+}
+export function beginReading(tx: Tx, w: Wallet, q: MayRead & {unit: CoinName}): Slot {
+  const account_id = accountOf(tx, q.unit), book = tx.book(), units = Object.keys(w.coins) as CoinName[]
+  mayRead(tx, w, account_id, q)
+  const last_try = tx.get(`SELECT seq, at FROM changes WHERE entity = 'reading' AND kind = 'begin' ORDER BY seq DESC LIMIT 1`), passed = last_try ? Math.abs(tx.ms - Date.parse(last_try.at)) : READ_EVERY_MS, mine = newestReading(tx, account_id)
+  const seen = Object.fromEntries(units.map(u => { const a = accountOf(tx, u); return [u, a === null ? null : currentBalance(book, a)?.seq ?? null] })) as Slot['seen']
+  // Both coins are read at one block and may both be saved from it, so everything is looked at that either of them needs: the block of its
+  // last reading, and those of confirmed matches that were not final yet. Whoever starts over compares with nothing that was read before.
+  const mine_all = q.start_over ? [] : units.map(u => accountOf(tx, u)).filter(a => a !== null && linkedTo(tx, w, a) === 'same' && !outdated(tx, a)) as string[]
+  const last: SeenBlock[] = mine_all.flatMap(a => { const r = newestReading(tx, a); return r?.block_hash ? [{number: r.block_number as string, hash: r.block_hash as string}] : [] })
+  for (const m of mine_all.flatMap(a => newestMatches(tx, a))) if (!last.some(b => b.hash === m.hash)) last.push({number: m.block, hash: m.hash})
+  if (passed < READ_EVERY_MS) return {account_id, last, seen, ms: tx.ms, wait_ms: READ_EVERY_MS - passed, line: last_try!.seq, recent: linkedTo(tx, w, account_id) === 'same' && mine !== undefined && mine.seq === seen[q.unit] && savedFrom(tx, mine.seq) === last_try!.seq}
+  const id = newId('try')
+  tx.run(`INSERT INTO changes (entity, entity_id, revision, kind, state, agent, run_id, at) VALUES ('reading', ?, 1, 'begin', '{}', ?, ?, ?)`, id, tx.agent, tx.run_id, tx.now)
+  if (account_id !== null) tx.insert('balances', {account_id, source: 'wallet', status: 'reading', amount: null, run_id: tx.run_id, recorded_at: tx.now})
+  return {account_id, last, seen, ms: tx.ms, wait_ms: 0, recent: false, line: tx.get(`SELECT seq FROM changes WHERE entity = 'reading' AND entity_id = ?`, id)!.seq}
+}
+// A failed reading is kept beside the balance. It never takes its place.
+export function readingFailed(tx: Tx, unit: CoinName, code: ReadFailure): string | null {
+  const account_id = accountOf(tx, unit)
+  if (account_id !== null) tx.insert('balances', {account_id, source: 'wallet', status: 'failed', amount: null, error_code: code, run_id: tx.run_id, recorded_at: tx.now})
+  return account_id
+}
+// The reading worked, but it cannot be saved before the user has answered.
+export function readingAsked(tx: Tx, unit: CoinName, line: number, ms: number): void {
+  const account_id = accountOf(tx, unit)
+  if (tx.get(`SELECT 1 FROM changes WHERE entity = 'reading' AND kind = 'begin' AND seq > ? LIMIT 1`, line)) return      // what became of a newer attempt is said
+  if (account_id === null || tx.get('SELECT status FROM balances WHERE account_id = ? ORDER BY seq DESC LIMIT 1', account_id)?.status === 'asked') return
+  tx.insert('balances', {account_id, source: 'wallet', status: 'asked', amount: null, run_id: tx.run_id, recorded_at: utc(ms)})
+}
+// What became of the newest attempt after the balance that counts. While a program is reading there is nothing to say yet.
+type Later = {state: 'failed' | 'asked', at: string, reason: string}
+function laterReading(tx: Tx, account_id: string, seq: number): Later | null {
+  const r = tx.all(`SELECT status, error_code, recorded_at FROM balances WHERE account_id = ? AND status <> 'ok' AND seq > ? ORDER BY seq DESC LIMIT 2`, account_id, seq)
+    .find(x => x.status !== 'reading' || Math.abs(tx.ms - Date.parse(x.recorded_at)) >= READ_EVERY_MS)
+  return !r ? null : {state: r.status === 'asked' ? 'asked' : 'failed', at: r.recorded_at, reason: r.error_code ?? 'interrupted'}
+}
+export type SaveReading = MayRead & {unit: CoinName, reading: Extract<Reading, {ok: true}>, seen: number | null, line: number, payments: Record<string, Answer>, still_included?: boolean, correction?: boolean}
+export function saveReading(tx: Tx, w: Wallet, q: SaveReading) {
+  const account_id = ensureAccount(tx, q.unit), book = tx.book(), last = currentBalance(book, account_id) as Row | null, link = mayRead(tx, w, account_id, q), start_over = q.start_over || outdated(tx, account_id), coin = q.reading.coins[q.unit], {block} = q.reading
+  if (!coin.ok) throw new Error('a failed reading cannot be saved')
+  if ((last?.seq ?? null) !== q.seen) throw new Refusal('reading_overtaken', 'reading_id')
+  // A payment that was matched with a transfer is in the balance as soon as the block of that transfer is. If that block is gone, or it
+  // cannot be seen whether it is, the payment is asked about like any other.
+  const known: Record<string, 'yes' | 'no'> = {}, ended: string[] = [], stillThere = (hash: string) => hash === block.hash ? true : q.reading.earlier[hash]
+  for (const p of tx.all(`SELECT id, external_ref FROM payments WHERE account_id = ? AND status = 'recorded' AND external_ref LIKE 'matched/%'`, account_id)) {
+    const m = matchOf(p), there = !m ? null : m.final || stillThere(m.hash)
+    // Confirmed after this reading was made: whether its transfer was there at that moment is not known, so a newer reading is needed.
+    if (m && link === 'same' && stillThere(m.hash) === undefined && tx.get(`SELECT 1 FROM changes WHERE entity = 'payment' AND entity_id = ? AND kind = 'match' AND seq > ?`, p.id, q.line)) throw new Refusal('reading_overtaken', 'reading_id', {say: 'match_since_reading'})
+    if (link === 'other' || there === false || m && (link !== 'same' || start_over)) ended.push(p.id)
+    else if (m && link === 'same' && there === true) known[p.id] = BigInt(m.block) <= BigInt(block.number) ? 'yes' : 'no'
+  }
+  // A match can have been confirmed while the user was asked.
+  if (!start_over && link === 'same' && doesNotFit(tx, w, q.reading)) throw new Refusal('reading_overtaken', 'reading_id', {say: 'match_since_reading'})
+  const before = link === 'same' && !start_over && last?.source === 'wallet' && last.block_hash !== null ? last : null
+  // The day of a payment is all that is known of it, but a block has an exact time. One that ends a day must not be taken for a whole day.
+  const block_time = (block.time < tx.now ? block.time : tx.now).replace('T23:59:59Z', 'T23:59:58Z')
+  const {balance, payments} = placeReading(book, {account_id, amount: coin.amount, now: tx.now, seen: q.seen, block_time, payments: q.payments, still_included: q.still_included, correction: q.correction, known,
+    // A file does not say which wallet it was, so there what was paid from elsewhere is asked about as well.
+    other_wallet: link === 'other' || link === 'unnamed', carried: before !== null && (before.finality === 'final' || stillThere(before.block_hash) === true)})
+  if (link !== 'same') tx.change('accounts', account_id, linkOf(w, q.unit), 'link_wallet')
+  const {seq} = tx.insert('balances', {account_id, source: 'wallet', status: 'ok', ...balance, block_number: block.number, block_hash: block.hash, block_time: block.time, finality: q.reading.finality, run_id: tx.run_id, recorded_at: tx.now})
+  tx.run(`INSERT INTO changes (entity, entity_id, revision, kind, state, agent, run_id, at) VALUES ('reading', ?, 1, 'saved', ?, ?, ?, ?)`, String(seq), JSON.stringify({attempt: q.line, ...(q.start_over ? {start_over: true} : {})}), tx.agent, tx.run_id, tx.now)
+  for (const id of ended) tx.change('payments', id, {external_ref: null}, 'unmatch')
+  const unmatched = placeAnew(tx, payments, seq)
+  // How much more left the wallet than the recorded payments can explain, also those in doubt. No figure depends on it.
+  const found = book.payments.filter(p => p.account_id === account_id && p.status === 'recorded' && p.in_balance !== 'yes').filter(p => {
+    const said = payments.find(x => x.id === p.id)
+    return (said?.in_balance ?? p.in_balance) !== 'no' && !said?.paid_elsewhere
+  }).reduce((a, p) => a + BigInt(p.amount), 0n)
+  const fall = before ? BigInt(before.amount) - BigInt(coin.amount) - found : 0n
+  return {account_id, fall: fall > 0n ? String(fall) : '0', ended, unmatched}
+}
+// Which payments the new balance contains, and which of them were not made from the wallet. Such a payment has no transfer: the answer
+// names those that were matched with one until now. A mark that an older program has made meaningless goes with the new answer.
+function placeAnew(tx: Tx, payments: Placed[], seq: number): string[] {
+  const unmatched: string[] = []
+  for (const {id, in_balance, paid_elsewhere} of payments) {
+    const row = one(tx, 'payments', id)
+    if (paid_elsewhere && matchedDay(row) !== null) unmatched.push(id)
+    tx.change('payments', id, {in_balance, in_balance_seq: in_balance === 'yes' ? seq : null, ...(paid_elsewhere ? {external_ref: ELSEWHERE} : row.external_ref === ELSEWHERE && (paid_elsewhere === false || !paidElsewhere(row)) ? {external_ref: null} : {})}, 'amend')
+  }
+  return unmatched
 }
 export function setReserve(tx: Tx, q: {unit: string, amount: string | null}) {
   const account_id = ensureAccount(tx, q.unit)
@@ -183,7 +316,7 @@ const alreadyRecorded = (tx: Tx, p: {account_id: string, commitment_id: string |
       (x.paid_at !== null || p.paid_at !== null || p.commitment_id !== null) && mayBeOneDay(toldOn(x.paid_at, x.created_at, week), toldOn(p.paid_at, tx.now, week)) ||
       p.commitment_id !== null && x.paid_at !== null && p.paid_at !== null && tx.ms - Date.parse(x.created_at) < 20 * HOUR_MS && nextTo(x.paid_at, p.paid_at) ||
       (x.paid_at === null || p.paid_at === null) && recent(tx, x.created_at))?.id
-export type SavePayment = Once & {unit: string | null, commitment_id: string | null, hold_id?: string | null, budget_id?: string | null, amount: string, paid_at: string | null, in_balance: InBalance | null, seen: number | null, still_included?: boolean, said_date?: string}
+export type SavePayment = Once & {unit: string | null, commitment_id: string | null, hold_id?: string | null, budget_id?: string | null, amount: string, paid_at: string | null, in_balance: Answer | null, seen: number | null, still_included?: boolean, said_date?: string}
 export function savePayment(tx: Tx, q: SavePayment) {
   const hold = q.hold_id == null ? null : one(tx, 'holds', q.hold_id), named = q.commitment_id === null ? null : one(tx, 'commitments', q.commitment_id)
   const budget = q.budget_id == null ? null : one(tx, 'budgets', q.budget_id)
@@ -204,7 +337,8 @@ export function savePayment(tx: Tx, q: SavePayment) {
     r = recordPayment(book, {account_id, amount: q.amount, now: tx.now, seen: q.seen, in_balance: q.in_balance, paid_at: q.paid_at, commitment_id: q.commitment_id, hold_id: q.hold_id, budget_id: q.budget_id, separate: q.separate, still_included: q.still_included,
       ...(last?.as_of ? {balance_until: daysOf(last.as_of, last.recorded_at).last + 'T23:59:59Z'} : {})})
     if (r.already !== null) return {entity: 'payment', id: r.already}
-    const row = tx.insert('payments', {id: newId('pay'), account_id, ...r.payment, in_balance_seq: r.payment.in_balance === 'yes' ? q.seen : null, external_ref: null,
+    const {paid_elsewhere, ...paid} = r.payment
+    const row = tx.insert('payments', {id: newId('pay'), account_id, ...paid, in_balance_seq: paid.in_balance === 'yes' ? q.seen : null, external_ref: paid_elsewhere ? ELSEWHERE : null,
       status: 'recorded', run_id: tx.run_id, revision: 1, created_at: tx.now})
     if (r.hold) tx.change('holds', r.hold.id, {state: r.hold.state}, 'settle')
     if (r.commitment) { const {id, kind, ...change} = r.commitment; tx.change('commitments', id, change, kind) }
@@ -230,10 +364,107 @@ export function voidPayment(tx: Tx, id: string) {
     if (e instanceof RuleError || !(e instanceof DomainError) || e.code !== 'amount_out_of_range') throw e
     throw new Refusal(e.code, 'payment_id', {say: 'undo_too_large', commitment: one(tx, 'commitments', row.commitment_id)})
   }
-  const payment = tx.change('payments', id, {status: r.payment.status}, 'void')
+  // Undone, it belongs to no movement of a wallet any more.
+  const {id: _, ...undone} = r.payment, payment = tx.change('payments', id, {...undone, external_ref: null}, 'void')
   if (r.commitment) { const {id, kind, ...change} = r.commitment; tx.change('commitments', id, change, kind) }
   const counted = recount(tx, r.payments), in_doubt = r.check_outstanding.map(p => one(tx, 'payments', p))
   return {account_id: row.account_id, repeated: false, counted, in_doubt, payment, balance_needed: r.balance_needed, had_hold: row.hold_id !== null, commitment: row.commitment_id ? one(tx, 'commitments', row.commitment_id) : null}
+}
+
+// ---- Payments beside the transfers of the wallet
+// A confirmed match is kept with the payment: matched/DAY/TIME/BLOCK/HASH/TRANSACTION/LOG/AMOUNT/final or open. Nothing of it but the day leaves
+// this computer. The amount is that of the whole transfer, so what is left of it is known without asking the network again.
+export type Match = {time: string, block: string, hash: string, tx: string, log: string, amount: string, final: boolean}
+const MATCH = /^matched\/([0-9]{4}-[0-9]{2}-[0-9]{2})\/([0-9]{2}:[0-9]{2}:[0-9]{2})\/([0-9]+)\/(0x[0-9a-f]{64})\/(0x[0-9a-f]{64})\/([0-9]+)\/([0-9]+)\/(final|open)$/
+export const matchOf = (p: Row): Match | null => { const m = MATCH.exec(p.external_ref ?? ''); return m && {time: `${m[1]}T${m[2]}Z`, block: m[3], hash: m[4], tx: m[5], log: m[6], amount: m[7], final: m[8] === 'final'} }
+const refOf = (m: Match) => MATCHED + [m.time.slice(0, 10), m.time.slice(11, 19), m.block, m.hash, m.tx, m.log, m.amount, m.final ? 'final' : 'open'].join('/')
+const sameTransfer = (a: {tx: string, log: string}, b: {tx: string, log: string}) => a.tx === b.tx && a.log === b.log
+function newestMatches(tx: Tx, account_id: string): Match[] {
+  const open = new Map<string, Match>()
+  for (const p of tx.all(`SELECT external_ref FROM payments WHERE account_id = ? AND status = 'recorded' AND external_ref LIKE 'matched/%/open' ORDER BY rowid DESC LIMIT 200`, account_id)) { const m = matchOf(p); if (m && open.size < 20) open.set(m.hash, m) }
+  return [...open.values()]
+}
+const matchedRows = (tx: Tx, account_id: string) => tx.all(`SELECT * FROM payments WHERE account_id = ? AND status = 'recorded' AND external_ref LIKE 'matched/%' ORDER BY rowid`, account_id).flatMap(p => { const m = matchOf(p); return m ? [{p, m}] : [] })
+const usedOf = (rows: {p: Row, m: Match}[], t: {tx: string, log: string}) => rows.filter(x => sameTransfer(x.m, t)).reduce((a, x) => a + BigInt(x.p.amount), 0n)
+
+// Also once a minute, and written down before anything is sent. This is only a line in the history: no figure and no number changes.
+// anchor: the reading that the balance is from. Only if its block is on the chain that the transfers are read from, their blocks can be compared.
+export type Anchor = SeenBlock & {seq: number, final: boolean}
+export function beginComparing(tx: Tx, w: Wallet, unit: CoinName): {account_id: string, wait_ms: number, ms: number, line: number, anchor: Anchor | null} {
+  const account_id = accountOf(tx, unit), network = networkOf(tx)
+  if (network !== null && network !== w.setting) throw new Refusal('other_network', null, {network, wanted: w.setting})
+  const link = linkedTo(tx, w, account_id)
+  if (account_id === null || link !== 'same') throw new Refusal(link === 'other' ? 'other_wallet_compared' : 'read_first', 'unit')
+  const last = tx.get(`SELECT at FROM changes WHERE entity = 'comparison' ORDER BY seq DESC LIMIT 1`), passed = last ? Math.abs(tx.ms - Date.parse(last.at)) : READ_EVERY_MS
+  const b = currentBalance(tx.book(), account_id) as Row | null, anchor = b?.source === 'wallet' && b.block_hash ? {seq: b.seq, number: b.block_number, hash: b.block_hash, final: b.finality === 'final'} : null
+  if (passed < READ_EVERY_MS) return {account_id, wait_ms: READ_EVERY_MS - passed, ms: tx.ms, line: 0, anchor}
+  tx.run(`INSERT INTO changes (entity, entity_id, revision, kind, state, agent, run_id, at) VALUES ('comparison', ?, 1, 'begin', '{}', ?, ?, ?)`, newId('cmp'), tx.agent, tx.run_id, tx.now)
+  return {account_id, wait_ms: 0, ms: tx.ms, line: tx.get('SELECT max(seq) AS n FROM changes')!.n, anchor}
+}
+export type Seen = Extract<Extract<Moved, {ok: true}>['read'], {status: 'ok'}>
+export type Compared = Matching & {account_id: string, matched: {payment: Row, day: string}[], replaced: Row[], elsewhere: number, elsewhere_asked: number, not_read: string[], matched_outside: {payment: Row, day: string}[], rows: Map<string, Row>, left: Map<string, string>}
+const keyOf = (t: {tx: string, log: number | string}) => `${t.tx}/${t.log}`
+// read: the time that was read completely. It begins and ends as it was asked for, also if no block lies on that second.
+// until: the end of the time that was asked about. If less was read, the payments of the rest are named in not_read: nothing is known about
+// them. As everywhere, a payment belongs to the day that was stated for it. The day more or less counts only beside a transfer.
+// matched_outside: confirmed before, but the transfer is not in the blocks that were read. It is named if its stated day or its transfer lies
+// in the time asked about; without a stated day the transfer alone says when it was. elsewhere_asked: how many of `elsewhere` may be of that time.
+export function comparePayments(tx: Tx, account_id: string, seen: Seen, read: Range, until: string): Compared {
+  const rows = tx.all(`SELECT p.*, c.label AS label FROM payments p LEFT JOIN commitments c ON c.id = p.commitment_id WHERE p.account_id = ? AND p.status = 'recorded' ORDER BY p.rowid`, account_id)
+  const matched = matchedRows(tx, account_id), inRange = (m: Match) => BigInt(m.block) >= BigInt(seen.from.block) && BigInt(m.block) <= BigInt(seen.to.block)
+  const here = matched.filter(x => inRange(x.m)), stands = (m: Match) => seen.transfers.some(t => t.tx === m.tx && String(t.log) === m.log && t.hash === m.hash && t.amount === m.amount)
+  const open = rows.filter(p => !paidElsewhere(p) && !matched.some(x => x.p.id === p.id))
+  const left = new Map(seen.transfers.map(t => { const rest = BigInt(t.amount) - usedOf(matched, {tx: t.tx, log: String(t.log)}); return [keyOf(t), rest > 0n ? String(rest) : '0'] }))
+  const list = open as Paid[], found = matchPayments(list, seen.transfers.map(t => ({id: keyOf(t), time: t.time, left: left.get(keyOf(t))!})), read)
+  const named = new Set([...[...found.suggested, ...found.several, ...found.undecided].flatMap(x => x.payments), ...found.parts.map(x => x.payment)]), asked = (from: number, to = from) => from < Date.parse(until) && to >= Date.parse(read.from), stated = (p: Row) => asked(...timesOf(p as Paid).day)
+  const day = (x: {p: Row, m: Match}) => ({payment: x.p, day: x.m.time.slice(0, 10)}), elsewhere = rows.filter(paidElsewhere)
+  return {account_id, ...found, not_read: list.filter(p => !named.has(p.id) && timesOf(p).day[0] > Date.parse(read.to) && stated(p)).map(p => p.id),
+    matched_outside: matched.filter(x => !here.includes(x) && (asked(Date.parse(x.m.time)) || x.p.paid_at !== null && stated(x.p))).map(day),
+    matched: here.filter(x => stands(x.m)).map(day), replaced: here.filter(x => !stands(x.m)).map(x => x.p), elsewhere: elsewhere.length, elsewhere_asked: elsewhere.filter(stated).length, rows: new Map(rows.map(p => [p.id, p])), left}
+}
+// The user says that these payments are this transfer. Only then is it kept. The transfer comes from a list that this program read a
+// moment ago; nobody can name one in words. If the balance was read from the wallet, the block says whether it contains the payments: but
+// only if both blocks are known to be on one chain. Block numbers alone say nothing, because the last blocks can be replaced.
+// compared: the reading that the balance was from when the transfers were read. anchor: the same, if its block was still there. head: their
+// newest block. A reading after it contains every final transfer, but only if both its number and its time say that it was later, and it
+// was begun after the comparison, `line`. Before that, no endpoint can have seen a later block: then its number and its time are wrong.
+// Of a balance that was read after the transfers nobody has looked for the block. So what was saved about it and the payments stays.
+export function confirmMatch(tx: Tx, w: Wallet, q: {account_id: string, payment_ids: string[], transfer: Seen['transfers'][number], compared: number | null, anchor: number | null, line: number, head: {number: string, time: string}}) {
+  if (linkedTo(tx, w, q.account_id) !== 'same' || networkOf(tx) !== w.setting) throw new Refusal('other_wallet_compared', 'transfer_id')
+  const {transfer: t} = q, match: Match = {time: t.time, block: t.block, hash: t.hash, tx: t.tx, log: String(t.log), amount: t.amount, final: t.finality === 'final'}
+  const rows = q.payment_ids.map(id => one(tx, 'payments', id)), all = matchedRows(tx, q.account_id), same = (p: Row) => { const m = matchOf(p); return m !== null && sameTransfer(m, match) && m.hash === match.hash }
+  for (const p of rows) {
+    if (p.account_id !== q.account_id) throw new Refusal('match_other_currency', 'payment_ids', {id: p.id})
+    if (p.status !== 'recorded') throw new Refusal('match_undone', 'payment_ids', {id: p.id})
+    if (paidElsewhere(p)) throw new Refusal('match_elsewhere', 'payment_ids', {id: p.id})
+    if (matchOf(p) && !same(p)) throw new Refusal('match_exists', 'payment_ids', {id: p.id})
+  }
+  const fresh = rows.filter(p => !same(p)), left = BigInt(t.amount) - usedOf(all, match), sum = fresh.reduce((a, p) => a + BigInt(p.amount), 0n)
+  if (sum > left) throw new Refusal('match_too_large', 'payment_ids', {payments: fresh.map(p => p.id), left: String(left > 0n ? left : 0n)})
+  const b = currentBalance(tx.book(), q.account_id) as Row | null, at = b?.source === 'wallet' && b.block_number ? BigInt(b.block_number) : null, moved: string[] = [], unsure: string[] = []
+  const after = at !== null && BigInt(t.block) <= at      // by the number, the balance contains the transfer. The time of its block has to say the same
+  const differ = at !== null && (after ? b!.block_time < t.time : b!.block_time > t.time)
+  const sure = at !== null && !differ && (b!.block_hash === t.hash || q.anchor === b!.seq || match.final && (savedFrom(tx, b!.seq) ?? 0) > q.line && at > BigInt(q.head.number) && b!.block_time >= q.head.time)
+  // Not compared with this balance. Read after the transfer: what the user said stays. Read before it: only a "no" can stay.
+  const apart = at !== null && !sure && !differ && q.compared !== b!.seq && b!.block_hash !== t.hash, newer = apart && after && BigInt(t.block) < at!, before = apart && !after
+  for (const p of fresh) {
+    const in_balance = at === null || newer || before && p.in_balance === 'no' ? p.in_balance : !sure ? 'unknown' : after ? 'yes' : 'no'
+    if (at !== null && !sure && in_balance === 'unknown' && !newer) unsure.push(p.id); else if (in_balance !== p.in_balance) moved.push(p.id)
+    tx.change('payments', p.id, {external_ref: refOf(match), ...(in_balance === p.in_balance ? {} : {in_balance, in_balance_seq: in_balance === 'yes' ? b!.seq : null})}, 'match')
+  }
+  return {account_id: q.account_id, repeated: !fresh.length, payments: q.payment_ids.map(id => one(tx, 'payments', id)), moved, unsure, newer: newer && fresh.length > 0, kept: before ? fresh.filter(p => !unsure.includes(p.id)).map(p => p.id) : [], why: differ ? 'differ' as const : before ? 'before' as const : 'gone' as const, left: String(left - sum)}
+}
+// The way back. What the block said about the payment goes with it, so until the user or a new reading says more it is doubtful.
+export function takeBackMatch(tx: Tx, ids: string[]) {
+  const rows = ids.map(id => one(tx, 'payments', id)), account_id = rows[0].account_id as string, b = currentBalance(tx.book(), account_id) as Row | null
+  if (rows.some(p => p.account_id !== account_id)) throw new Refusal('match_other_currency', 'payment_ids')
+  const had = rows.filter(p => p.status === 'recorded' && matchedDay(p) !== null), doubtful: string[] = []
+  for (const p of had) {
+    const unknown = b?.source === 'wallet'          // also after a file was opened, where only the day of the match is known
+    if (unknown) doubtful.push(p.id)
+    tx.change('payments', p.id, {external_ref: null, ...(unknown ? {in_balance: 'unknown', in_balance_seq: null} : {})}, 'unmatch')
+  }
+  return {account_id, repeated: !had.length, payments: ids.map(id => one(tx, 'payments', id)), doubtful}
 }
 
 // ---- Budgets
@@ -406,7 +637,9 @@ export function view(tx: Tx, account_id: string, book: Book = tx.book(), touched
   const p = position(book, account_id, tx.now), week = schedule(book, account_id, tx.now, 7)
   const later = schedule({...book, commitments: book.commitments.filter(c => week.groups[c.id] === 'due_later')}, account_id, tx.now, 30)
   const balance_needed = book.payments.some(x => x.account_id === account_id && x.status === 'voided' && x.in_balance === 'yes')      // the balance contains a payment that was undone
-  return {position: p, open: Object.keys(week.groups).length, as_of: tx.now, balance_needed,
+  const reading = p.balance?.source === 'wallet' ? newestReading(tx, account_id)! : null, attempt = laterReading(tx, account_id, p.balance?.seq ?? 0), account = tx.get('SELECT chain_id, address FROM accounts WHERE id = ?', account_id)!, newest = walletOf(tx)
+  return {position: p, open: Object.keys(week.groups).length, as_of: tx.now, balance_needed, reading, failed: attempt?.state === 'failed' ? attempt : null, asked: attempt?.state === 'asked' ? attempt : null, network: networkOfChain(account.chain_id) as Network | null,
+    old_wallet: reading !== null && !!account.address && !!newest && account.address !== newest,         // the other coin was read from another wallet since
     budgets: budgetsFor(tx, book, p.unit, touched, all), started: startedInDoubt(book, account_id).map(h => ({id: h.id, amount: h.amount})),
     schedule: {overdue: week.overdue, due_in_days_0_to_7: week.due_within, due_in_days_8_to_30: later.due_within, due_after_day_30: later.due_later, without_due_date: week.undated}}
 }
@@ -490,57 +723,76 @@ export const listChecks = (tx: Tx, limit: number) => tx.all('SELECT * FROM check
 export function info(tx: Tx) {
   const count = (sql: string) => tx.get(`SELECT count(*) AS n FROM ${sql}`)!.n as number
   const {workspace_id, created_at} = tx.get('SELECT workspace_id, created_at FROM meta')!
-  return {workspace_id, created_at, format: tx.get('PRAGMA user_version')!.user_version as number, units: tx.all('SELECT DISTINCT unit FROM accounts ORDER BY unit').map(r => r.unit as string),
+  return {workspace_id, created_at, network: networkOf(tx), format: tx.get('PRAGMA user_version')!.user_version as number, units: tx.all('SELECT DISTINCT unit FROM accounts ORDER BY unit').map(r => r.unit as string),
     commitments: count('commitments'), payments: count('payments'), checks: count('checks'), budgets: count('budgets'), holds: tx.book().holds.filter(h => h.state === 'active' || h.state === 'paying').length}
 }
 
 // ---- The records file
 // Accounts beside the usual one of a unit, and closed ones, cannot be reached by these tools, so a file with them is refused.
+// left_out: a part of other records. It is opened only if the caller says that this is known.
 const SUPPORTED = FEATURES.filter(f => f !== 'closed_accounts' && f !== 'several_accounts_in_one_unit')
-export function exportRecords(tx: Tx) {
-  const pick = (table: string) => tx.all(`SELECT * FROM ${table} ORDER BY rowid`), {workspace_id} = tx.get('SELECT workspace_id FROM meta')!
+// A match that the user confirmed is kept as matched/DAY. What stands behind the day stays here. From a file only the day is known.
+const MATCHED = 'matched/', OURS = /^(elsewhere|matched\/[0-9]{4}-[0-9]{2}-[0-9]{2}(\/.*)?)$/
+export const matchedDay = (p: Row): string | null => p.status !== 'recorded' ? null : /^matched\/([0-9]{4}-[0-9]{2}-[0-9]{2})(\/|$)/.exec(p.external_ref ?? '')?.[1] ?? null
+// unit: only this currency, with everything that belongs to it. Nothing is linked across two currencies, so nothing has to be divided. The file
+// then names the other currencies that are saved here, without a figure.
+export function exportRecords(tx: Tx, unit: string | null = null) {
+  const accounts = tx.all('SELECT id, unit FROM accounts ORDER BY rowid'), mine = new Set(accounts.filter(a => unit === null || a.unit === unit).map(a => a.id))
+  if (unit !== null && !mine.size) throw new Refusal('nothing_in_unit', 'unit')
+  const left_out = [...new Set(accounts.filter(a => !mine.has(a.id)).map(a => a.unit as string))].sort()
+  const pick = (table: string) => tx.all(`SELECT * FROM ${table} ORDER BY rowid`).filter(r => table === 'budgets' ? unit === null || r.unit === unit : mine.has(table === 'accounts' ? r.id : r.account_id)), {workspace_id} = tx.get('SELECT workspace_id FROM meta')!
   const without = (row: Row, ...names: string[]) => Object.fromEntries(Object.entries(row).filter(([k]) => !names.includes(k)))
   const newest = (table: string, account_id: string, more = '') => tx.get(`SELECT * FROM ${table} WHERE account_id = ? ${more} ORDER BY seq DESC LIMIT 1`, account_id)
   // Everything a row holds is handed over, also what the file has no place for: the writer then refuses it by name.
+  // Left out on purpose: the address of a wallet, the block a balance was read at, and the transaction of a payment. An address is private,
+  // and the others lead to it. The file says the network, the time of the block, and which payments were matched or paid from elsewhere.
   // Holds that have ended are history, as earlier balances and checks are. Nothing that counts hangs on them. The caller says how many.
-  const all = tx.book().holds, ended = all.filter(h => h.state !== 'active' && h.state !== 'paying').length, texts = new Map(pick('holds').map(h => [h.id, h]))
-  const newest_seq = (account_id: string) => newest('balances', account_id, `AND status = 'ok'`)?.seq ?? 0
+  const all = tx.book().holds.filter(h => mine.has(h.account_id)), ended = all.filter(h => h.state !== 'active' && h.state !== 'paying').length, texts = new Map(pick('holds').map(h => [h.id, h]))
+  const network = networkOf(tx), newest_seq = (account_id: string) => newest('balances', account_id, `AND status = 'ok'`)?.seq ?? 0
   const live = all.filter(h => h.state === 'active' || h.state === 'paying').map(h => ({...without(h, 'boot_id', 'up_ms', 'paying_key', 'paying_after', 'run_id', 'agent'), label: texts.get(h.id)!.label,
     left_ms: h.state === 'active' ? timeLeft(h, tx.up) : h.left_ms, newer_balance: h.state === 'paying' && newest_seq(h.account_id) > h.paying_after!}))
   const file = {
     format: RECORDS_FORMAT, version: RECORDS_VERSION, scale: RECORDS_SCALE, workspace_id,
-    revision: tx.get('SELECT revision FROM meta')!.revision, saved_at: tx.now,
+    revision: tx.get('SELECT revision FROM meta')!.revision, saved_at: tx.now, ...(left_out.length ? {left_out} : {}), ...(isTestNetwork(network) && !pick('accounts').some(a => a.address !== null) ? {trial_network: network} : {}),
     accounts: pick('accounts').map(a => {
       const b = newest('balances', a.id, `AND status = 'ok'`), r = newest('reserves', a.id)
-      return {...a, is_default: a.is_default === 1, balance: b ? {amount: b.amount, as_of: b.as_of, recorded_at: b.recorded_at} : null, reserve: r && r.amount !== null ? {amount: r.amount, recorded_at: r.recorded_at} : null}
+      const later = b?.source === 'wallet' ? laterReading(tx, a.id, b.seq) : null        // a reading that waits for an answer did not fail
+      return {...without(a, 'chain_id', 'address', 'asset_ref', 'asset_decimals'), is_default: a.is_default === 1, ...(a.address === null ? {} : {network: networkOfChain(a.chain_id), wallet_unit: a.unit}),
+        ...(later?.state === 'failed' ? {failed_reading: {at: later.at, reason: later.reason}} : {}),
+        balance: b ? {amount: b.amount, as_of: b.as_of, recorded_at: b.recorded_at, ...(b.source === 'typed' ? {} : {source: b.source})} : null, reserve: r && r.amount !== null ? {amount: r.amount, recorded_at: r.recorded_at} : null}
     }),
-    commitments: pick('commitments').map(c => without(c, 'from_hold')), payments: pick('payments').map(p => without(p, 'in_balance_seq', 'agent', 'run_id', 'hold_id')), budgets: pick('budgets'), holds: live
+    commitments: pick('commitments').map(c => without(c, 'from_hold')), payments: pick('payments').map(p => ({...without(p, 'in_balance_seq', 'agent', 'run_id', 'hold_id', ...(OURS.test(p.external_ref ?? '') ? ['external_ref'] : [])), ...(paidElsewhere(p) ? {paid_elsewhere: true} : matchedDay(p) ? {match: {day: matchedDay(p)}} : {})})), budgets: pick('budgets'), holds: live
   }
   const written = writeRecords(file as unknown as Records, tx.now)
   if (!written.ok) throw new Refusal(written.code === 'unsupported' ? 'export_unsupported' : 'export_failed', null, {reason: written.code, place: written.field, names: written.names})
   return {...written, ended_holds: ended}
 }
-export function importRecords(tx: Tx, text: string) {
-  if (tx.get('SELECT 1 FROM changes LIMIT 1')) throw new Refusal('workspace_not_empty')
+export function importRecords(tx: Tx, text: string, one_currency_only = false) {
+  if (tx.get(`SELECT 1 FROM changes WHERE entity NOT IN ('reading', 'comparison') LIMIT 1`)) throw new Refusal('workspace_not_empty')     // an attempt saved nothing
   const read = readRecords(text, {supports: SUPPORTED}, tx.now)
   if (!read.ok) throw new Refusal('file_refused', 'path', {reason: read.code, place: read.field, names: read.names})
-  const {records} = read
+  const {records} = read, {left_out} = read.contents
+  if (left_out && !one_currency_only) throw new Refusal('part_of_records', 'one_currency_only', {left_out, unit: read.contents.units[0]})
   const seqs = new Map<string, number>()
-  for (const {balance, reserve, is_default, ...a} of records.accounts) {
-    tx.insert('accounts', {...a, is_default: 1})
+  for (const {balance, reserve, is_default, network, wallet_unit, failed_reading, ...a} of records.accounts) {
+    // The file says the network but not the wallet. So the network is kept, and the next reading asks about the payments.
+    const chain = WALLET_NETWORKS.find(n => n.setting === network), coin = chain?.coins[a.unit as CoinName]
+    tx.insert('accounts', {...a, is_default: 1, ...(chain && coin ? {chain_id: chain.chainId, address: '', asset_ref: coin.contract?.toLowerCase() ?? 'native', asset_decimals: coin.decimals} : {})})
     if (balance) seqs.set(a.id, tx.insert('balances', {account_id: a.id, source: 'typed', status: 'ok', ...balance, agent: null, run_id: tx.run_id}).seq)
+    if (failed_reading) tx.insert('balances', {account_id: a.id, source: 'wallet', status: 'failed', amount: null, error_code: failed_reading.reason, agent: null, run_id: tx.run_id, recorded_at: failed_reading.at})
     if (reserve) tx.insert('reserves', {account_id: a.id, ...reserve, agent: null, run_id: tx.run_id})
   }
+  if (records.trial_network) tx.run(`INSERT INTO changes (entity, entity_id, revision, kind, state, agent, run_id, at) VALUES ('network', ?, 1, 'trial', '{}', ?, ?, ?)`, records.trial_network, tx.agent, tx.run_id, tx.now)
   for (const b of records.budgets ?? []) tx.insert('budgets', b)
   for (const c of records.commitments) tx.insert('commitments', {budget_id: null, budget_period: null, ...c, from_hold: null, source_ns: null, source_id: null})
-  for (const p of records.payments) tx.insert('payments', {budget_id: null, budget_period: null, ...p, hold_id: null, external_ref: null, agent: null, run_id: tx.run_id,
+  for (const {match, paid_elsewhere, ...p} of records.payments) tx.insert('payments', {budget_id: null, budget_period: null, ...p, hold_id: null, external_ref: paid_elsewhere ? ELSEWHERE : match ? MATCHED + match.day : null, agent: null, run_id: tx.run_id,
     in_balance_seq: p.in_balance === 'yes' ? seqs.get(p.account_id) ?? null : null})
   // A hold goes on with the time it had left when the file was made. It belongs to nobody who runs now, and nobody can repeat the start of its payment.
   const from = newId('file')
   for (const {newer_balance, ...h} of records.holds ?? []) tx.insert('holds', {...h, agent: null, boot_id: tx.up.boot_id, up_ms: tx.up.up_ms, run_id: from,
     paying_key: h.state === 'paying' ? newId('key') : null, paying_after: h.state === 'paying' ? newer_balance ? 0 : seqs.get(h.account_id) ?? 0 : null})
-  // It is the same workspace, so it keeps its name and its number. The next change counts on from there.
-  tx.run('UPDATE meta SET workspace_id = ?', records.workspace_id)
-  tx.revision.set = records.revision
+  // It is the same workspace, so it keeps its name and its number. The next change counts on from there. A part is not that workspace: what is
+  // saved from here on is complete for this one, and must not pass for the records that the part came from.
+  if (!left_out) { tx.run('UPDATE meta SET workspace_id = ?', records.workspace_id); tx.revision.set = records.revision }
   return {...read.contents, saved_at: records.saved_at}
 }

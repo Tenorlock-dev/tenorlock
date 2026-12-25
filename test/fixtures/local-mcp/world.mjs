@@ -18,7 +18,7 @@ export function world(options = {}) {
   const time = options.time ?? {ms: options.ms ?? START, up: 1_000_000, boot: 'one'}          // `time`: the clock of another one, for two agents on one computer
   const file = options.file ?? join(TEMP, `w${++places}`, FILE)
   const clock = {now: () => time.ms, up: () => ({boot_id: time.boot, up_ms: time.up})}
-  const store = openStore({clock, ...options, file}), at = {store}
+  const {wallet = null, ...rest} = options, store = openStore({clock, ...rest, file}), at = {store, wallet, kept: new Map(), transfers: new Map()}
   const call = (name, args = {}) => callTool(name, args, at, time.ms)
   const ok = async (name, args) => { const r = await call(name, args); assert.equal(r.isError, undefined, `${name}: ${r.content[0].text}`); assert.equal(r.structuredContent.summary, r.content[0].text); return r.structuredContent }
   const no = async (name, args, ...codes) => { const r = await call(name, args); assert.equal(r.isError, true, `${name}: ${r.content[0].text}`); assert.deepEqual(r.structuredContent.problems.map(p => `${p.field} ${p.code}`), codes, r.content[0].text); return r.structuredContent }
@@ -29,7 +29,7 @@ export function world(options = {}) {
   const later = ms => { time.ms += ms; time.up += ms }
   const raw = work => { const db = new Database(file); try { return work(db) } finally { db.close() } }
   const available = async () => (await ok('get_overview', {unit: 'USD'})).positions[0].available
-  return {file, store, time, call, ok, no, add, number, balance, pay, later, raw, available, close: () => store.close()}
+  return {file, store, at, time, call, ok, no, add, number, balance, pay, later, raw, available, close: () => store.close()}
 }
 // The field for the next page of a list. Its name is also an option of the test runner, and a guard looks for that word.
 export const PAGE = Object.keys(LOCAL_TOOLS.list_payments.fields).at(-1)

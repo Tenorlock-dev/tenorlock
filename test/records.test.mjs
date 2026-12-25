@@ -220,7 +220,7 @@ test('RF14. one text of millions of characters is refused or read like any other
 
 test('RF15. nesting deeper than any records file is refused before it is built', () => {
   assert.deepEqual(readRecords('['.repeat(MAX_FILE_LENGTH), ALL, NOW), refusal('not_records'))
-  const deep = n => file('plain').replace('"version": 1', `"version": 2, "goals": ${'['.repeat(n)}${']'.repeat(n)}`)
+  const deep = n => file('plain').replace('"version": 1', `"version": 3, "goals": ${'['.repeat(n)}${']'.repeat(n)}`)
   assert.equal(readRecords(deep(MAX_DEPTH - 1), ALL, NOW).code, 'newer_version', 'a newer version is still called that')
   assert.equal(readRecords(deep(MAX_DEPTH), ALL, NOW).code, 'not_records')
   assert.ok(read(file('plain').replace('"Rent"', `"${'['.repeat(60)}"`)), 'brackets inside a text are text')
@@ -268,7 +268,7 @@ test('RF17. the small rules of the reader: quotes and spaces, the order of the r
   assert.equal(read(plain.replace('"Rent"', () => `"${label}"`)).records.commitments[0].label, JSON.parse(`"${label}"`), 'a text that looks like fields is a text')
   for (const space of ['', ' ', '\n\t\r ']) assert.deepEqual(readRecords(plain.replace('"scale": 18', `"scale"${space}: 18, "scale"${space}: 18`), ALL, NOW), refusal('duplicate_field', 'scale'))
   assert.deepEqual(readRecords('{"a": 1.0, "a": 2}', ALL, NOW), refusal('not_records'), 'first of all: is it a records file')
-  assert.equal(readRecords(plain.replace('"version": 1', '"version": 2, "a": 1.0, "a": 2'), ALL, NOW).code, 'newer_version')
+  assert.equal(readRecords(plain.replace('"version": 1', '"version": 3, "a": 1.0, "a": 2'), ALL, NOW).code, 'newer_version')
   // Of a payment above its commitment, only the covered part is finer than the program can calculate.
   const covered = file('paid-not-in-balance').replace('"covered": "700000000000000000000"', '"covered": "699999999999999999999"')
   assert.deepEqual(readRecords(covered, {supports: FEATURES, maxDecimals: 0}, NOW), lacks(['decimals', 1, 'payments[0].covered']))
@@ -320,4 +320,48 @@ test('RF19. a character this program does not know yet is no fault: the same lab
     assert.equal(read(file('plain').replace('"Rent"', `"${label}"`)).records.commitments[0].label, label)
   }
   for (const label of ['\u0301', '\u0301\u0302', '\u0301 \u0302', '\u20dd', '\u0903', '\u0301\u200d\u0301', '\u20dd\u200c\u20dd', '\u0301\u200d\u0301 \u0302', '\u0301\ufe0f']) assert.equal(labelProblem(label), 'characters', JSON.stringify(label))
+})
+
+test('RF20. version 2 is written only for a wallet, whatever version the caller names, and comparing two sets shows what is new', () => {
+  const wallet = read(file('wallet')).records, plain = read(file('plain')).records
+  for (const version of [1, 2]) {
+    assert.match(writeRecords({...wallet, version}, NOW).text, /"version": 2,/)
+    assert.equal(writeRecords({...plain, version}, NOW).text, file('plain'), 'without a wallet it is the same text as before')
+  }
+  assert.equal(read(file('wallet')).contents.network, 'robinhood')
+  const other = structuredClone(wallet)
+  delete other.accounts[0].failed_reading; delete other.payments[0].match; delete other.payments[1].paid_elsewhere; delete other.accounts[1].balance.source
+  for (const [a, b] of [[wallet, other], [other, wallet]]) {
+    const c = compareRecords(a, b)
+    assert.deepEqual([c.same, c.accounts.different.map(d => d.fields), c.payments.different.map(d => d.fields)], [false, [['failed_reading'], ['balance.source']], [['match'], ['paid_elsewhere']]])
+  }
+  assert.equal(compareRecords(wallet, structuredClone(wallet)).same, true)
+  // A program that knows the version but not what is new in it names exactly that.
+  const old = readRecords(file('wallet'), {supports: FEATURES.filter(f => !['wallet_readings', 'payment_matches', 'payments_elsewhere'].includes(f))}, NOW)
+  assert.deepEqual([old.code, old.names], ['unsupported', ['wallet_readings', 'payment_matches', 'payments_elsewhere']])
+})
+
+test('RF22. a file with one of several currencies says so, keeps it when saved again, and cannot get another currency', () => {
+  const r = read(file('one-currency')), {records} = r; assert.deepEqual([r.contents.left_out, r.contents.units, records.version], [['ETH', 'EUR'], ['USDG'], 2])
+  assert.equal(writeRecords({...records, version: 1, left_out: ['EUR', 'ETH']}, NOW).text, file('one-currency'), 'in alphabetical order, whatever the caller gives')
+  const old = readRecords(file('one-currency-typed'), {supports: FEATURES.filter(f => f !== 'left_out')}, NOW); assert.deepEqual([old.code, old.names], ['unsupported', ['left_out']])
+  const {left_out, ...whole} = read(file('one-currency-typed')).records; assert.equal(writeRecords(whole, NOW).text, file('plain')); assert.equal(compareRecords(whole, {...whole, left_out}).same, true, 'the rows are the same; contents says what is missing')
+  for (const accounts of [read(file('wallet-typed-on-testnet')).records, records]) { const x = structuredClone(accounts); delete x.left_out; x.accounts[0].unit = 'ETH'; const w = writeRecords(x, NOW); assert.deepEqual([w.ok, w.code, w.field], [false, 'contradiction', 'accounts[0].wallet_unit']) }
+  // A budget has no account, but a currency: it cannot be one that is said to be left out, nor a third one.
+  const budget = unit => ({id: 'bud_' + '9'.repeat(32), unit, account_id: null, label: null, limit_amount: '5', period: 'once', status: 'open', revision: 1, created_at: '2027-03-01T09:00:00Z'}), part = read(file('one-currency-typed')).records
+  for (const [unit, want] of [['CHF', 'budgets[0].unit'], ['EUR', 'budgets[0].unit'], ['USD', undefined]]) assert.equal(writeRecords({...part, budgets: [budget(unit)]}, NOW).field, want, unit)
+})
+
+test('RF23. figures of a trial without a currency of the wallet: the file says it, and a program that does not know that refuses it', () => {
+  const r = read(file('one-currency-of-a-trial')); assert.deepEqual([r.contents.network, r.records.trial_network, r.records.accounts[0].network], ['robinhood-testnet', 'robinhood-testnet', undefined])
+  const old = readRecords(file('one-currency-of-a-trial'), {supports: FEATURES.filter(f => f !== 'trial_network')}, NOW); assert.deepEqual([old.code, old.names], ['unsupported', ['trial_network']])
+  const {left_out, ...whole} = r.records, w = writeRecords(whole, NOW); assert.deepEqual([w.ok, JSON.parse(w.text).version, w.contents.network], [true, 2, 'robinhood-testnet'], 'also when nothing is left out')
+})
+
+test('RF21. an address, a block and a transaction have no place in version 2 either', () => {
+  for (const [from, to, name] of [['"network": "robinhood"', '"network": "robinhood", "address": "0x1"', 'wallet_accounts'], ['"source": "wallet"', '"source": "wallet", "block_number": "5"', 'wallet_accounts'],
+    ['"source": "wallet"', '"source": "wallet", "block_hash": "0x1"', 'wallet_accounts'], ['"in_balance"', '"external_ref": "0x1", "in_balance"', 'payment_references']]) {
+    const r = readRecords(file('wallet').replace(from, to), ALL, NOW)
+    assert.deepEqual([r.code, r.names], ['unsupported', [name]], to)
+  }
 })

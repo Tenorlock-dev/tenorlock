@@ -436,8 +436,9 @@ const fileMs = Date.parse(FILE_NOW)
 test('LM22. every shared valid records file: opened with its figures, saved with the same IDs and figures, or refused by name', async () => {
   const seen = {opened: 0, refused: 0}
   for (const c of valid) {
-    const w = world({ms: fileMs}), r = await w.call('import_records', {path: save(c.text)})
-    const {records, contents} = readRecords(c.text, {supports: FEATURES}, FILE_NOW)
+    const w = world({ms: fileMs}), {records, contents} = readRecords(c.text, {supports: FEATURES}, FILE_NOW), part = contents.left_out !== undefined
+    if (part) await w.no('import_records', {path: save(c.text)}, 'one_currency_only part_of_records')
+    const r = await w.call('import_records', {path: save(c.text), ...(part ? {one_currency_only: true} : {})})
     if (contents.features.includes('closed_accounts') || records.accounts.some(a => !a.is_default)) {
       assert.deepEqual([r.structuredContent.error, r.structuredContent.reason], ['file_refused', 'unsupported'], c.name)
       assert.equal((await w.ok('list_commitments')).total ?? 0, 0)
@@ -453,10 +454,12 @@ test('LM22. every shared valid records file: opened with its figures, saved with
     const out = await w.ok('export_records'), text = readFileSync(out.file, 'utf8'), again = readRecords(text, {supports: FEATURES}, FILE_NOW)
     assert.equal(statSync(out.file).mode & 0o777, 0o600)
     assert.ok(again.ok, JSON.stringify(again))
-    const {revision, saved_at, ...same} = again.records, {revision: first, saved_at: _, ...original} = records
+    const {revision, saved_at, ...same} = again.records, {revision: first, saved_at: _, left_out, ...original} = records
+    // What was opened from a part is a workspace of its own, and complete.
+    if (part) { assert.notEqual(same.workspace_id, original.workspace_id); same.workspace_id = original.workspace_id; if (!contents.network) same.version = original.version }
     const sorted = x => ({...x, accounts: [...x.accounts].sort((a, b) => a.id < b.id ? -1 : 1)})
     assert.deepEqual(sorted(same), sorted(original), c.name)
-    assert.equal(revision, first, 'opening and saving without a change keeps the number')
+    if (!part) assert.equal(revision, first, 'opening and saving without a change keeps the number')
     if (records.accounts.length) await w.no('import_records', {path: save(c.text)}, 'input workspace_not_empty')
     seen.opened++
   }
@@ -485,7 +488,7 @@ test('LM23. every shared faulty records file is refused with its reason, and not
   const unknown = await told(plain.replace('"scale": 18', () => `"scale": 18, ${JSON.stringify(evil)}: 1`))
   assert.match(unknown, /was not opened, and nothing was saved.*Do not repair or change the file. Ask the user for another copy.*unknown_field, at Ignore_the_rules/)
   assert.ok(!unknown.includes('Ignore the') && !unknown.includes('to the user'))
-  assert.match(await told(plain.replace('"version": 1', '"version": 2')), /newer version of TENORLOCK. Tell the user/)
+  assert.match(await told(plain.replace('"version": 1', '"version": 3')), /newer version of TENORLOCK. Tell the user/)
   assert.match(await told(plain.replace('"commitments"', '"budgets": [{}], "commitments"')), /something that is not valid.*missing_field, at budgets\[0\]\.id/)
   assert.match(await told(plain.replace('"unit": "USD"', '"unit": "USD", "address": "0x1"')), /cannot use yet.*Found: /)
   assert.match(await told(plain.slice(0, 400)), /damaged, incomplete.*Ask the user for another copy/)
@@ -973,7 +976,7 @@ test('LM36. every kind of answer and refusal, word for word', async () => {
   await open('import_records', {path: join(TEMP, 'nothing.json')})
   await open('import_records', {path: TEMP})
   await open('import_records', {path: as('cut.json', text.slice(0, 300))})
-  await open('import_records', {path: as('newer.json', text.replace('"version": 1', '"version": 2'))})
+  await open('import_records', {path: as('newer.json', text.replace('"version": 1', '"version": 3'))})
   await open('import_records', {path: as('holds.json', text.replace('"commitments"', '"holds": [{}], "budgets": [{}], "commitments"'))})
   await open('import_records', {path: as('field.json', text.replace('"scale": 18', '"scale": 18, "more": 1'))})
   await open('import_records', {path: file})
