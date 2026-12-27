@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0
+Commitments that come again, such as rent.
+
+- New tool `set_repeat`: save something that is due every month, every 3 or 6 months or every year, once. It can be changed from a month on, ended and continued, also from a later month. It pays nothing and sends no reminder.
+- A monthly entry is subtracted from 7 days before its due date, the others from 30 days before. Until then, answers name it as still to come.
+- If a payment fits today but money would be missing within 31 days, the answer says both. This holds for `check_with_records`, `hold_funds`, `start_payment`, `try_scenario` and `get_overview`. It assumes that no money comes in and that nothing else is spent. For programs, the same is in the new field `projection`. All earlier fields keep their meaning.
+- `record_payment` can record several payments in one step, all or none, for example after some time away.
+- `update_commitment` and `set_commitment_status` ask whether you mean one entry of a repeating commitment, or this and every later one.
+- If something you save looks like an entry of a repeating commitment, or the other way round, you are asked, so that it does not count twice.
+- `check_with_records` names an open commitment of the same amount, as `hold_funds` does. `list_payments` names the due date of an entry of a repeating commitment.
+- With a repeating commitment, no payment is checked, held or started while the clock of the computer is more than a day behind the newest entry.
+- Records from 0.2.0, 0.4.0 and 0.5.0 open as they are. If you save no repeating commitment, your figures and your records file stay as they were. Some answers say more clearly what to do. **As long as one runs, versions before 0.6.0 refuse the folder and its records files.** You are asked before the first one, and a backup is made. The README says how to update and how to go back.
+
 ## 0.5.0
 Reading a wallet balance, if you set it up.
 

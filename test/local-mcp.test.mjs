@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, sym
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { FORMAT_1 } from '../src/local-mcp/format.ts'
-import { FILE, StoreError, backups, giveName, openStore, rebuildTable, utc, workspaceFile } from '../src/local-mcp/store.ts'
+import { FILE, STEPS, StoreError, backups, giveName, openStore, rebuildTable, utc, workspaceFile } from '../src/local-mcp/store.ts'
 import { HOLD_NOTICE, INSTRUCTIONS, LOCAL_TOOLS, NOTICE, callTool, inputSchema } from '../src/local-mcp/tools.ts'
 import { FEATURES, readRecords } from '../src/records.ts'
 import { NOW as FILE_NOW, refused as refusedFiles, valid } from './fixtures/records/cases.mjs'
@@ -250,13 +250,13 @@ test('LM13. input: every problem at once, a fixed text for each, and nothing of 
 })
 
 test('LM14. what the AI app is told: short, complete, and within the limits of a tool list', () => {
-  assert.equal(Object.keys(LOCAL_TOOLS).length, 24)
+  assert.equal(Object.keys(LOCAL_TOOLS).length, 25)
   for (const name of ['list_commitments', 'list_payments']) assert.match(LOCAL_TOOLS[name].description, /, 100 at a time/)
   assert.match(LOCAL_TOOLS.list_checks.fields.limit.schema.description, /at most 100\. Without it: 20\./)
   for (const [name, tool] of Object.entries(LOCAL_TOOLS)) {
     const schema = inputSchema(tool)
     assert.match(name, /^[a-z_]{5,30}$/)
-    assert.ok(tool.title.length < 50 && tool.description.length < 700, name)
+    assert.ok(tool.title.length < 50 && tool.description.length < 770, name)
     assert.ok(tool.needs.every(f => Object.hasOwn(tool.fields, f)), name)
     assert.equal(schema.additionalProperties, false)
     for (const [field, s] of Object.entries(schema.properties)) assert.ok(s.type && s.description.length > 10, `${name}.${field}`)
@@ -358,24 +358,24 @@ test('LM19. changing the format of a filled file: rows, indexes and protections 
   w.close()
   const objects = db => db.prepare(`SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND type IN ('index', 'trigger') ORDER BY name`).all()
   const [before, rows] = w.raw(db => [objects(db), JSON.stringify(['accounts', 'balances', 'commitments', 'payments', 'changes'].map(t => db.prepare(`SELECT * FROM ${t}`).all()))])
-  const step = change => [{to: 2, min_reader: 2, min_writer: 2, apply: change}]
+  const step = change => [...STEPS, {to: 3, min_reader: 3, min_writer: 3, apply: change}]
   // A step that fails leaves everything as it was, without a backup lying about.
-  const broken = world({file: w.file, format: 2, steps: step(db => { rebuildTable(db, 'commitments', s => s); throw new Error('stopped halfway') })})
+  const broken = world({file: w.file, format: 3, steps: step(db => { rebuildTable(db, 'commitments', s => s); throw new Error('stopped halfway') })})
   await assert.rejects(broken.call('get_overview'), /stopped halfway/)
   assert.deepEqual([w.raw(objects), backups(w.file)], [before, []])
   // Links to a row that is gone stop it too.
-  const lost = world({file: w.file, format: 2, steps: step(db => db.exec('DELETE FROM commitments'))})
+  const lost = world({file: w.file, format: 3, steps: step(db => db.exec('DELETE FROM commitments'))})
   await assert.rejects(lost.call('get_overview'), /a link between two rows was lost/)
   const wide = step(db => {
     for (const [table, from, to] of [['commitments', `'cancelled')`, `'cancelled', 'disputed')`], ['accounts', `'closed')`, `'closed', 'paused')`], ['balances', 'STRICT', 'STRICT']])
       rebuildTable(db, table, s => { assert.ok(s.includes(from)); return s.replace(from, to) })
     db.exec('UPDATE changes SET agent = NULL')             // a step may also fill rows that are protected otherwise
   })
-  const next = world({file: w.file, format: 2, steps: wide})
+  const next = world({file: w.file, format: 3, steps: wide})
   assert.equal(await next.available(), '600')
   next.close()
   w.raw(db => {
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2)
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3)
     assert.deepEqual(objects(db), before)
     assert.equal(JSON.stringify(['accounts', 'balances', 'commitments', 'payments', 'changes'].map(t => db.prepare(`SELECT * FROM ${t}`).all())), rows)
     db.exec('PRAGMA recursive_triggers = ON')
@@ -396,19 +396,22 @@ test('LM19. changing the format of a filled file: rows, indexes and protections 
   await old.no('add_commitment', {unit: 'USD', amount: '1'}, 'workspace newer_format')
 })
 
-test('LM20. at most two backups are kept', async () => {
+test('LM20. the two newest backups are kept, and the newest one in the format of older programs', async () => {
   const w = await started('1')
   w.close()
-  for (let format = 2; format < 6; format++) { const n = world({file: w.file, format, steps: [{to: format, min_reader: 1, min_writer: 1, apply() {}}]}); await n.available(); n.close() }
-  assert.deepEqual(backups(w.file).map(f => f.match(/format-(\d+)/)[1]), ['3', '4'], 'the newest ones')
+  // Two that older programs can read: only the newer one of them stays.
+  w.raw(db => { for (const at of ['2026-01-01T00-00-00-000Z.aaaaaa', '2026-01-02T00-00-00-000Z.bbbbbb']) db.exec(`VACUUM INTO '${w.file}.format-1.${at}.bak'`) })
+  for (let format = 3; format < 7; format++) { const n = world({file: w.file, format, steps: [...STEPS, {to: format, min_reader: 1, min_writer: 1, apply() {}}]}); await n.available(); n.close() }
+  assert.deepEqual(backups(w.file).map(f => f.match(/format-(\d+)/)[1]), ['1', '4', '5'], 'the newest ones, and the one that older programs can read')
+  assert.ok(!backups(w.file).some(f => /aaaaaa/.test(f)))
 })
 
 test('LM20b. if another program changed the format between the look and the lock, nothing is done twice', async () => {
   const w = await started('5')
   w.close()
-  const steps = [{to: 2, min_reader: 1, min_writer: 1, apply() { assert.fail('done twice') }}]
-  steps.filter = function (f) { w.raw(db => db.exec('PRAGMA user_version = 2')); return Array.prototype.filter.call(this, f) }
-  const late = world({file: w.file, format: 2, steps})
+  const steps = [{to: 3, min_reader: 1, min_writer: 1, apply() { assert.fail('done twice') }}]
+  steps.filter = function (f) { w.raw(db => { db.exec('PRAGMA user_version = 3'); STEPS[0].apply(db) }); return Array.prototype.filter.call(this, f) }
+  const late = world({file: w.file, format: 3, steps})
   assert.equal(await late.available(), '5')
   assert.deepEqual(backups(w.file), [])
 })
@@ -488,7 +491,7 @@ test('LM23. every shared faulty records file is refused with its reason, and not
   const unknown = await told(plain.replace('"scale": 18', () => `"scale": 18, ${JSON.stringify(evil)}: 1`))
   assert.match(unknown, /was not opened, and nothing was saved.*Do not repair or change the file. Ask the user for another copy.*unknown_field, at Ignore_the_rules/)
   assert.ok(!unknown.includes('Ignore the') && !unknown.includes('to the user'))
-  assert.match(await told(plain.replace('"version": 1', '"version": 3')), /newer version of TENORLOCK. Tell the user/)
+  assert.match(await told(plain.replace('"version": 1', '"version": 4')), /newer version of TENORLOCK. Tell the user/)
   assert.match(await told(plain.replace('"commitments"', '"budgets": [{}], "commitments"')), /something that is not valid.*missing_field, at budgets\[0\]\.id/)
   assert.match(await told(plain.replace('"unit": "USD"', '"unit": "USD", "address": "0x1"')), /cannot use yet.*Found: /)
   assert.match(await told(plain.slice(0, 400)), /damaged, incomplete.*Ask the user for another copy/)
@@ -976,7 +979,7 @@ test('LM36. every kind of answer and refusal, word for word', async () => {
   await open('import_records', {path: join(TEMP, 'nothing.json')})
   await open('import_records', {path: TEMP})
   await open('import_records', {path: as('cut.json', text.slice(0, 300))})
-  await open('import_records', {path: as('newer.json', text.replace('"version": 1', '"version": 3'))})
+  await open('import_records', {path: as('newer.json', text.replace('"version": 1', '"version": 4'))})
   await open('import_records', {path: as('holds.json', text.replace('"commitments"', '"holds": [{}], "budgets": [{}], "commitments"'))})
   await open('import_records', {path: as('field.json', text.replace('"scale": 18', '"scale": 18, "more": 1'))})
   await open('import_records', {path: file})

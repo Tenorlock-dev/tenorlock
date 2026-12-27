@@ -5,6 +5,7 @@ import { RULES, RuleError, amendCommitment, budgetPeriods, budgetUse, checkAgain
   recordPayment, releaseHold, schedule, startPayment, startedInDoubt, timeLeft, total, undoPayment, type Answer, type Book, type Decision, type HoldRow, type InBalance, type Placed, type NewBalance, type PaymentChange } from '../claims.ts'
 import { DomainError } from '../core.ts'
 import { FEATURES, RECORDS_FORMAT, RECORDS_SCALE, RECORDS_VERSION, isTestNetwork, readRecords, writeRecords, type Network, type Records } from '../records.ts'
+import { clockBehind, entryLike, mayBeFor, monthIn, nextEntries, overdue, project, ruleOf, seriesOf, startOf, withRepeats, type Coming, type Entry, type Filled, type Repeat } from '../repeats.ts'
 import { ScenarioError, simulateLocal, type LocalChange } from '../scenarios.ts'
 import { matchPayments, timesOf, type Matching, type Paid, type Range } from './matching.ts'
 import type { CoinName, Moved, ReadFailure, Reading, SeenBlock, Wallet } from './network.ts'
@@ -22,17 +23,17 @@ const REPEAT_MS = 10 * 60_000, DAY_MS = 24 * 3_600_000, KEPT_CHECKS = 5000, MAX_
 
 export type Once = {request_key?: string, separate?: boolean}
 export const accountOf = (tx: Tx, unit: string): string | null => tx.get(`SELECT id FROM accounts WHERE unit = ? AND is_default = 1 AND status = 'open'`, unit)?.id ?? null
-const ensureAccount = (tx: Tx, unit: string): string => accountOf(tx, unit)
+export const ensureAccount = (tx: Tx, unit: string): string => accountOf(tx, unit)
   ?? tx.insert('accounts', {id: newId('acc'), unit, label: null, is_default: 1, status: 'open', revision: 1, created_at: tx.now}).id
 const NAMED = {commitments: 'commitment_id', payments: 'payment_id', holds: 'hold_id', budgets: 'budget_id'} as const
-const one = (tx: Tx, table: keyof typeof NAMED, id: string): Row => {
-  const row = tx.get(`SELECT * FROM ${table} WHERE id = ?`, id)
+export const one = (tx: Tx, table: keyof typeof NAMED, id: string): Row => {
+  const row = table === 'commitments' ? tx.commitment(id) : tx.get(`SELECT * FROM ${table} WHERE id = ?`, id)
   if (!row) throw new RuleError('not_found', NAMED[table], [id])
   return row
 }
-const unitOf = (tx: Tx, account_id: string): string => tx.get('SELECT unit FROM accounts WHERE id = ?', account_id)!.unit
+export const unitOf = (tx: Tx, account_id: string): string => tx.get('SELECT unit FROM accounts WHERE id = ?', account_id)!.unit
 // Everything a call names must be in one currency. What it names says which one; the field `unit` may repeat it.
-function oneUnit(unit: string | null, named: {field: string, id: string, unit: string}[]): string | null {
+export function oneUnit(unit: string | null, named: {field: string, id: string, unit: string}[]): string | null {
   for (const n of named) { if (unit !== null && unit !== n.unit) throw new RuleError('mixed_units', n.field, [n.id]); unit = n.unit }
   return unit
 }
@@ -41,9 +42,9 @@ function oneUnit(unit: string | null, named: {field: string, id: string, unit: s
 // state. Without a key, the same call twice within ten minutes by this same program is taken for a repeat, and refused
 // with what it made. `before` looks for the same thing told to another program or at another time.
 type Made = {entity: string, id: string}
-function once(tx: Tx, op: string, q: Once, body: unknown, make: () => Made, before?: () => string | undefined): {id: string, repeated: boolean}
-function once(tx: Tx, op: string, q: Once, body: unknown, make: () => Made | null, before?: () => string | undefined): {id: string | null, repeated: boolean}
-function once(tx: Tx, op: string, q: Once, body: unknown, make: () => Made | null, before: () => string | undefined = () => undefined): {id: string | null, repeated: boolean} {
+export function once(tx: Tx, op: string, q: Once, body: unknown, make: () => Made, before?: () => string | undefined): {id: string, repeated: boolean}
+export function once(tx: Tx, op: string, q: Once, body: unknown, make: () => Made | null, before?: () => string | undefined): {id: string | null, repeated: boolean}
+export function once(tx: Tx, op: string, q: Once, body: unknown, make: () => Made | null, before: () => string | undefined = () => undefined): {id: string | null, repeated: boolean} {
   const sha = createHash('sha256').update(op + '\n' + JSON.stringify(body)).digest('hex')
   const known = q.request_key === undefined ? undefined : tx.get('SELECT * FROM requests WHERE request_key = ?', q.request_key)
   if (known) {
@@ -59,7 +60,7 @@ function once(tx: Tx, op: string, q: Once, body: unknown, make: () => Made | nul
     const twin = tx.get(`SELECT entity, entity_id, at FROM requests WHERE run_id = ? AND body_sha256 = ?
       AND NOT EXISTS (SELECT 1 FROM payments WHERE id = entity_id AND status = 'voided')
       AND NOT EXISTS (SELECT 1 FROM holds WHERE id = entity_id AND state IN ('released', 'expired')) ORDER BY rowid DESC LIMIT 1`, tx.run_id, sha)
-    if (twin && Math.abs(tx.ms - Date.parse(twin.at)) < REPEAT_MS) throw new Refusal('possible_repeat', 'separate', {entity: twin.entity, id: twin.entity_id})
+    if (twin && Math.abs(tx.ms - Date.parse(twin.at)) < REPEAT_MS) throw new Refusal('possible_repeat', 'separate', {entity: twin.entity, id: twin.entity_id, ...(twin.entity === 'repeat' && !running(tx, seriesOf(twin.entity_id)).length ? {say: 'repeat_just_ended'} : {})})
     const other = before()
     if (other) throw new Refusal('possible_repeat', 'separate', {id: other, elsewhere: true})
   }
@@ -70,13 +71,74 @@ function once(tx: Tx, op: string, q: Once, body: unknown, make: () => Made | nul
   return {id, repeated: false}
 }
 
+// ---- Entries of repeats
+// The rules of repeats.ts say which entries there are and which of them count. A row is made only when somebody acts on one.
+export const MAX_REPEATS = 100          // that run at the same time
+export const running = (tx: Tx, series: string) => tx.repeats().filter(r => seriesOf(r.id) === series)
+export const storedIds = (tx: Tx) => tx.all('SELECT id FROM commitments').map(c => c.id as string)
+// Before anything is changed or linked to it, the entry becomes an ordinary row, just as its rule says it.
+export function keepEntry(tx: Tx, id: string): void {
+  const row = tx.commitment(id)
+  if (!row?.calculated) return
+  const {calculated, ...entry} = row
+  tx.insert('commitments', {...entry, source_ns: null, source_id: null}, 'entry')
+}
+// A repeat with a last month is over as soon as nothing is left to come. Then its last entries become ordinary rows, and nothing in the file
+// needs a program that knows repeats any more. This happens with a change that somebody makes, never by time alone.
+export function finishRepeat(tx: Tx, series: string): boolean {
+  const rules = running(tx, series)
+  if (!rules.length || rules.some(r => r.last === null)) return false
+  const stored = new Set(storedIds(tx)), open: {commitment_id: string}[] = []
+  // From the last one back. An open entry whose time has not come still needs its rule, also if somebody changed it or holds money for it:
+  // without the rule it would count at once.
+  for (const r of rules) for (const e of nextEntries(r, Infinity).reverse()) {
+    const c = tx.commitment(e.commitment_id)!
+    if (c.status === 'open' && c.due_at !== null && startOf(r, {id: c.id, due_at: c.due_at}) > tx.now.slice(0, 10)) return false
+    if (!stored.has(c.id)) open.unshift(e)
+  }
+  for (const e of open) { const {calculated, ...entry} = tx.commitment(e.commitment_id)!; tx.insert('commitments', {...entry, source_ns: null, source_id: null}, 'entry') }
+  // 'over': it ran to its last month. A rule that an end took away altogether has 'end' in the history.
+  for (const r of rules) tx.change('repeats', r.id, {status: 'ended'}, 'over')
+  return true
+}
+// A commitment is paid or cancelled. If it was the last thing its repeat was waiting for, the repeat is over with it.
+function settle(tx: Tx, id: string, change: Row, kind: string): Row {
+  const row = tx.change('commitments', id, change, kind)
+  if (row.status !== 'open') finishRepeat(tx, seriesOf(id))
+  return row
+}
+// The next entry of the same repeat that is still to be paid.
+export function nextAfter(tx: Tx, id: string): Next | null {
+  const month = monthIn(id)
+  return month === null ? null : openOnes(tx, running(tx, seriesOf(id)), 1, e => e > month)[0] ?? null
+}
+export type Next = {id: string, revision: number, amount: string, due: string, counts_from: string}
+// The open entries of these rules, the earliest first, at most as many as asked for.
+export function openOnes(tx: Tx, rules: readonly Repeat[], most: number, fits: (month: string) => boolean = () => true): Next[] {
+  const list: Next[] = []
+  for (const r of [...rules].sort((a, b) => a.first < b.first ? -1 : 1)) for (const e of nextEntries(r, 1200)) {
+    if (list.length === most) return list
+    if (!fits(e.month)) continue
+    const row = tx.commitment(e.commitment_id)!
+    if (row.status === 'open') list.push({id: row.id, revision: row.revision, amount: row.outstanding, due: row.due_at?.slice(0, 10) ?? e.due, counts_from: e.counts_from})
+  }
+  return list
+}
+// The time decides which entries count. If this computer's clock is behind what is already saved, some may be left out, and then no answer
+// may say that something fits. A line in the history says when the user last confirmed that the clock is right.
+export function clockIsBehind(tx: Tx, account_id: string | null): boolean {
+  if (account_id === null || !tx.repeats().some(r => r.account_id === account_id)) return false
+  return clockBehind(tx.get(`SELECT max(at) AS at FROM changes WHERE seq >= coalesce((SELECT max(seq) FROM changes WHERE entity = 'clock'), 0)`)?.at ?? null, tx.now)
+}
+const clockMustBeRight = (tx: Tx, account_id: string | null) => { if (clockIsBehind(tx, account_id)) throw new Refusal('clock_behind', null) }
+
 // ---- Commitments
 // Two agents may each save the same bill. Then it would count twice, and both would be told that it can be paid. So one with the same amount,
 // due date and label is asked about while it is open, and named if it was paid within the last 7 days. The amount is what is still owed or,
 // if a part is paid, what it was in all. Without a label nothing tells two bills apart from one told twice, so then nothing is said.
 function sameBills(tx: Tx, account_id: string, q: {amount: string, due_at: string | null, label: string | null}): Row[] {
   if (q.label === null) return []
-  const book = tx.book(), label = word(q.label)
+  const book = tx.stored(), label = word(q.label)
   return tx.all(`SELECT * FROM commitments WHERE account_id = ? AND due_at IS ? AND label IS NOT NULL AND status <> 'cancelled' ORDER BY rowid DESC`, account_id, q.due_at).filter(c => {
     if (word(c.label) !== label) return false
     const its = book.payments.filter(p => p.commitment_id === c.id && p.status === 'recorded')
@@ -85,33 +147,50 @@ function sameBills(tx: Tx, account_id: string, q: {amount: string, due_at: strin
 }
 export function addCommitment(tx: Tx, q: Once & {unit: string, amount: string, due_at: string | null, category: string, label: string | null, budget_id?: string}) {
   const account_id = ensureAccount(tx, q.unit)
-  let paid: Row[] = []
+  let paid: Row[] = [], beside: Row | null = null
   const {id, repeated} = once(tx, 'add_commitment', q, [q.unit, q.amount, q.due_at, q.category, q.label, ...(q.budget_id ? [q.budget_id] : [])], () => {
     const row = tx.insert('commitments', {id: newId('obl'), account_id, category: q.category, status: 'open', outstanding: q.amount, due_at: q.due_at, label: q.label,
-      ...commitmentBudget(tx.book(), account_id, q.budget_id ?? null, q.due_at), from_hold: null, source_ns: null, source_id: null, revision: 1, created_at: tx.now})
+      ...commitmentBudget(tx.stored(), account_id, q.budget_id ?? null, q.due_at), from_hold: null, source_ns: null, source_id: null, revision: 1, created_at: tx.now})
     return {entity: 'commitment', id: row.id}
   }, () => {
     const same = sameBills(tx, account_id, q)
     paid = same.filter(c => c.status === 'settled')
     const open = same.find(c => c.status === 'open')
     if (open) throw new Refusal('possible_repeat', 'separate', {say: 'commitment_exists', id: open.id})
+    // The same bill may be an entry of a repeat already, also if no row stands for it.
+    const rules = tx.repeats(), filled = rules.length ? tx.filled() : null
+    const entry = filled && entryLike(rules, {account_id, amount: q.amount, label: q.label, due_at: q.due_at}, [...filled.counted.filter(c => c.status === 'open'), ...filled.coming])
+    // With another name it is most likely something else, such as a second subscription: it is saved, and the answer names both.
+    if (entry && entry.strength !== 'hint') throw new Refusal('possible_repeat', 'separate', {say: 'repeat_has_it', id: entry.id})
+    beside = entry && one(tx, 'commitments', entry.id)
     return undefined
   })
-  return {account_id, repeated, paid, commitment: one(tx, 'commitments', id), agent: tx.get(`SELECT agent FROM changes WHERE entity = 'commitment' AND entity_id = ? ORDER BY seq LIMIT 1`, id)?.agent as string | null}
+  return {account_id, repeated, paid, beside: beside as Row | null, commitment: one(tx, 'commitments', id), agent: tx.get(`SELECT agent FROM changes WHERE entity = 'commitment' AND entity_id = ? ORDER BY seq LIMIT 1`, id)?.agent as string | null}
 }
-const current = (tx: Tx, id: string, revision: number) => {
+export const current = (tx: Tx, id: string, revision: number) => {
   const row = one(tx, 'commitments', id)
   if (row.revision !== revision) throw new Refusal('stale_revision', 'revision', {commitment: row})
   return row
 }
 // Payments of which another part counts for their commitment now.
-const recount = (tx: Tx, list: PaymentChange[]) => list.map(({id, ...change}) => tx.change('payments', id, change, 'count'))
-export function updateCommitment(tx: Tx, q: {id: string, revision: number, amount?: string, due_at?: string | null, label?: string | null, budget_id?: string | null}) {
+export const recount = (tx: Tx, list: PaymentChange[]) => list.map(({id, ...change}) => tx.change('payments', id, change, 'count'))
+// One entry of a repeat and the whole repeat look the same to somebody who says "my rent is 1050 now". So nothing is changed before it is
+// known which of the two is meant. Of an ordinary commitment there is only the one.
+export type AppliesTo = 'this_one' | 'from_this_one_on'
+export function mustApply(tx: Tx, id: string, applies_to: AppliesTo | undefined): void {
+  const rule = ruleOf(tx.repeats(), id)
+  if (rule && !applies_to) throw new Refusal('applies_to_needed', 'applies_to', {id})
+  if (!rule && applies_to === 'from_this_one_on') throw new Refusal('no_repeat', 'applies_to', {id})
+}
+export function updateCommitment(tx: Tx, q: {id: string, revision: number, amount?: string, due_at?: string | null, label?: string | null, budget_id?: string | null, applies_to?: AppliesTo}) {
+  current(tx, q.id, q.revision)
+  mustApply(tx, q.id, q.applies_to)
+  keepEntry(tx, q.id)
   const row = current(tx, q.id, q.revision)
   // Taking away a text changes no figure, so it is possible in every state. Everything else needs an open commitment.
   const only_label = q.label === null && q.amount === undefined && q.due_at === undefined && q.budget_id === undefined
   if (!only_label && row.status !== 'open') throw new Refusal('commitment_closed', 'commitment_id', {say: 'closed_label', commitment: row})
-  const {commitment: {id, kind, ...next}, payments} = only_label ? {commitment: {id: q.id, kind: 'label'}, payments: []} : amendCommitment(tx.book(), q.id, {outstanding: q.amount, due_at: q.due_at, budget_id: q.budget_id})
+  const {commitment: {id, kind, ...next}, payments} = only_label ? {commitment: {id: q.id, kind: 'label'}, payments: []} : amendCommitment(tx.stored(), q.id, {outstanding: q.amount, due_at: q.due_at, budget_id: q.budget_id})
   const patch = Object.fromEntries(Object.entries({...next, ...(q.label === undefined ? {} : {label: q.label})}).filter(([k, v]) => row[k] !== v))
   const counted = recount(tx, payments)      // an amount says what is owed beside everything paid so far
   if (!Object.keys(patch).length) return {account_id: row.account_id, counted, commitment: row, forget: q.label === null}      // a backup may still hold it
@@ -120,9 +199,12 @@ export function updateCommitment(tx: Tx, q: {id: string, revision: number, amoun
   if (forget) tx.run(`UPDATE requests SET body_sha256 = ? WHERE entity = 'commitment' AND entity_id = ?`, NO_HASH, id)      // a short text can be guessed from its hash
   return {account_id: row.account_id, counted, commitment, forget}
 }
-export function endCommitment(tx: Tx, q: {id: string, revision: number, to: 'cancelled' | 'open'}) {
-  const row = current(tx, q.id, q.revision), {commitment: {id, kind, ...change}, payments, check_outstanding} = closeCommitment(tx.book(), q.id, q.to), changed = recount(tx, payments)
-  return {account_id: row.account_id, counted: q.to === 'open' ? changed : [], in_doubt: check_outstanding.map(p => one(tx, 'payments', p)), commitment: tx.change('commitments', id, change, kind)}
+export function endCommitment(tx: Tx, q: {id: string, revision: number, to: 'cancelled' | 'open', applies_to?: AppliesTo}) {
+  current(tx, q.id, q.revision)
+  if (q.to === 'cancelled') mustApply(tx, q.id, q.applies_to)
+  keepEntry(tx, q.id)
+  const row = current(tx, q.id, q.revision), {commitment: {id, kind, ...change}, payments, check_outstanding} = closeCommitment(tx.stored(), q.id, q.to), changed = recount(tx, payments)
+  return {account_id: row.account_id, counted: q.to === 'open' ? changed : [], in_doubt: check_outstanding.map(p => one(tx, 'payments', p)), commitment: settle(tx, id, change, kind)}
 }
 
 // ---- Balance and reserve
@@ -141,13 +223,14 @@ const toldOn = (stated: string | null, told: string, week: number) => daysOf(sta
 const mayBeOneDay = (a: ReturnType<typeof daysOf>, b: ReturnType<typeof daysOf>) => a.first <= b.last && b.first <= a.last
 // A report that seems to come from the future was made before a clock was set back. When that was is unknown, so it counts as recent.
 const recent = (tx: Tx, told: string) => tx.ms - Date.parse(told) < DAY_MS
-export type SetBalance = Pick<NewBalance, 'amount' | 'seen' | 'as_of' | 'still_included' | 'correction'> & {unit: string, payments: Record<string, InBalance>, request_key?: string, said_date?: string}
+export type SetBalance = Pick<NewBalance, 'amount' | 'seen' | 'as_of' | 'still_included' | 'correction'> & {unit: string, payments: Record<string, InBalance>, request_key?: string, said_date?: string, clock_is_right?: boolean}
 export function setBalance(tx: Tx, q: SetBalance) {
+  if (q.clock_is_right) tx.run(`INSERT INTO changes (entity, entity_id, revision, kind, state, agent, run_id, at) VALUES ('clock', ?, 1, 'confirmed', '{}', ?, ?, ?)`, newId('clk'), tx.agent, tx.run_id, tx.now)
   const account_id = ensureAccount(tx, q.unit)
   let older: {amount: string, as_of: string} | null = null, unmatched: string[] = []
   // The number of the balance seen is no part of the comparison: by the time of a repeat it is out of date.
   const {id, repeated} = once(tx, 'set_balance', {request_key: q.request_key, separate: true}, [q.unit, q.amount, Object.entries(q.payments).sort(), q.said_date ?? null], () => {
-    const book = tx.book()
+    const book = tx.stored()
     // Only the day is known. If a payment that was in the old balance may be from the same day, nobody knows which came first.
     const same = q.as_of === null || q.still_included || q.correction ? [] : book.payments.filter(p => p.account_id === account_id && p.status === 'recorded' && p.in_balance === 'yes' && !p.paid_elsewhere && !Object.hasOwn(q.payments, p.id)
       && mayBeOneDay(daysOf(p.paid_at, p.created_at), daysOf(q.as_of, tx.now))).map(p => p.id)
@@ -190,7 +273,7 @@ export type MayRead = {change_wallet?: boolean, trial_records?: boolean, start_o
 function mayRead(tx: Tx, w: Wallet, account_id: string | null, q: MayRead): Link {
   const network = networkOf(tx), link = linkedTo(tx, w, account_id), before = walletOf(tx)
   if (network !== null && network !== w.setting) throw new Refusal('other_network', null, {network, wanted: w.setting})
-  if (network === null && isTestNetwork(w.setting) && !q.trial_records && ['commitments', 'payments', 'reserves', 'budgets', 'holds', `balances WHERE status = 'ok'`].some(t => tx.get(`SELECT 1 FROM ${t} LIMIT 1`))) throw new Refusal('trial_or_real', 'trial_records')
+  if (network === null && isTestNetwork(w.setting) && !q.trial_records && ['commitments', 'payments', 'reserves', 'budgets', 'holds', `balances WHERE status = 'ok'`].some(t => tx.get(`SELECT 1 FROM ${t} LIMIT 1`)) || network === null && isTestNetwork(w.setting) && !q.trial_records && tx.repeats().length) throw new Refusal('trial_or_real', 'trial_records')
   if (before && before !== w.address && !q.change_wallet) throw new Refusal('other_wallet', 'change_wallet')
   return link
 }
@@ -213,7 +296,7 @@ export function doesNotFit(tx: Tx, w: Wallet, {block, earlier}: Pick<Extract<Rea
   return known.some(x => (x.final || earlier[x.hash] !== false) && (BigInt(x.block) < BigInt(block.number) ? x.time > block.time : BigInt(x.block) > BigInt(block.number) && x.time < block.time))
 }
 export function beginReading(tx: Tx, w: Wallet, q: MayRead & {unit: CoinName}): Slot {
-  const account_id = accountOf(tx, q.unit), book = tx.book(), units = Object.keys(w.coins) as CoinName[]
+  const account_id = accountOf(tx, q.unit), book = tx.stored(), units = Object.keys(w.coins) as CoinName[]
   mayRead(tx, w, account_id, q)
   const last_try = tx.get(`SELECT seq, at FROM changes WHERE entity = 'reading' AND kind = 'begin' ORDER BY seq DESC LIMIT 1`), passed = last_try ? Math.abs(tx.ms - Date.parse(last_try.at)) : READ_EVERY_MS, mine = newestReading(tx, account_id)
   const seen = Object.fromEntries(units.map(u => { const a = accountOf(tx, u); return [u, a === null ? null : currentBalance(book, a)?.seq ?? null] })) as Slot['seen']
@@ -250,7 +333,7 @@ function laterReading(tx: Tx, account_id: string, seq: number): Later | null {
 }
 export type SaveReading = MayRead & {unit: CoinName, reading: Extract<Reading, {ok: true}>, seen: number | null, line: number, payments: Record<string, Answer>, still_included?: boolean, correction?: boolean}
 export function saveReading(tx: Tx, w: Wallet, q: SaveReading) {
-  const account_id = ensureAccount(tx, q.unit), book = tx.book(), last = currentBalance(book, account_id) as Row | null, link = mayRead(tx, w, account_id, q), start_over = q.start_over || outdated(tx, account_id), coin = q.reading.coins[q.unit], {block} = q.reading
+  const account_id = ensureAccount(tx, q.unit), book = tx.stored(), last = currentBalance(book, account_id) as Row | null, link = mayRead(tx, w, account_id, q), start_over = q.start_over || outdated(tx, account_id), coin = q.reading.coins[q.unit], {block} = q.reading
   if (!coin.ok) throw new Error('a failed reading cannot be saved')
   if ((last?.seq ?? null) !== q.seen) throw new Refusal('reading_overtaken', 'reading_id')
   // A payment that was matched with a transfer is in the balance as soon as the block of that transfer is. If that block is gone, or it
@@ -328,12 +411,14 @@ export function savePayment(tx: Tx, q: SavePayment) {
   // A hold that became a commitment is no hold of its own any more: its payments are payments of that commitment, whoever records them.
   const own_hold = hold && hold.state !== 'converted' ? hold.id as string : null
   let r: ReturnType<typeof recordPayment> | null = null
+  const entry = commitment_id !== null && ruleOf(tx.repeats(), commitment_id) ? one(tx, 'commitments', commitment_id) : null
   const paid = hold && !q.separate ? tx.get(`SELECT * FROM payments WHERE hold_id = ? AND status = 'recorded'`, hold.id) : undefined
   if (paid && paid.amount !== q.amount) throw new Refusal('possible_repeat', 'separate', {say: 'hold_already_paid', id: paid.id})
-  if (paid) return {account_id, repeated: true, payment: paid, conflicts: paid.conflict ? [paid.conflict as string] : [], commitment: paid.commitment_id ? one(tx, 'commitments', paid.commitment_id) : null, hold: heldRow(tx, hold!.id), like: [], bills: []}
+  if (paid) return {account_id, repeated: true, payment: paid, conflicts: paid.conflict ? [paid.conflict as string] : [], commitment: paid.commitment_id ? one(tx, 'commitments', paid.commitment_id) : null, hold: heldRow(tx, hold!.id), like: [], bills: [], maybe: [], owed: null, in_all: '0'}
   // The number of the balance is no part of the comparison: a repeat may carry another. The date is taken as it was said, not as the clock filled it in.
   const {id, repeated} = once(tx, 'record_payment', q, [unit, q.commitment_id, q.amount, hold?.id ?? null, budget?.id ?? null, q.said_date ?? null], () => {
-    const book = tx.book(), last = currentBalance(book, account_id)
+    if (commitment_id !== null) keepEntry(tx, commitment_id)
+    const book = tx.stored(), last = currentBalance(book, account_id)
     r = recordPayment(book, {account_id, amount: q.amount, now: tx.now, seen: q.seen, in_balance: q.in_balance, paid_at: q.paid_at, commitment_id: q.commitment_id, hold_id: q.hold_id, budget_id: q.budget_id, separate: q.separate, still_included: q.still_included,
       ...(last?.as_of ? {balance_until: daysOf(last.as_of, last.recorded_at).last + 'T23:59:59Z'} : {})})
     if (r.already !== null) return {entity: 'payment', id: r.already}
@@ -341,7 +426,7 @@ export function savePayment(tx: Tx, q: SavePayment) {
     const row = tx.insert('payments', {id: newId('pay'), account_id, ...paid, in_balance_seq: paid.in_balance === 'yes' ? q.seen : null, external_ref: paid_elsewhere ? ELSEWHERE : null,
       status: 'recorded', run_id: tx.run_id, revision: 1, created_at: tx.now})
     if (r.hold) tx.change('holds', r.hold.id, {state: r.hold.state}, 'settle')
-    if (r.commitment) { const {id, kind, ...change} = r.commitment; tx.change('commitments', id, change, kind) }
+    if (r.commitment) { const {id, kind, ...change} = r.commitment; settle(tx, id, change, kind) }
     return {entity: 'payment', id: row.id}
   }, () => {
     // The same from this same program a moment ago is asked about whatever the date.
@@ -354,13 +439,59 @@ export function savePayment(tx: Tx, q: SavePayment) {
   // Paid without naming a hold, although one for the same is still there: then the money is subtracted twice.
   const like = fresh && !hold ? tx.all(`SELECT id FROM holds WHERE account_id = ? AND commitment_id IS ? AND amount = ? AND state IN ('active', 'paying') ORDER BY rowid`, account_id, commitment_id, q.amount).map(x => x.id as string) : []
   return {account_id, repeated: repeated || !fresh, payment, conflicts: (fresh ? done.conflicts : payment.conflict ? [payment.conflict] : []) as string[], commitment: payment.commitment_id ? one(tx, 'commitments', payment.commitment_id) : null,
-    hold: hold && heldRow(tx, hold.id), like, bills: fresh && payment.commitment_id === null ? openBills(tx, account_id, q.amount) : []}
+    hold: hold && heldRow(tx, hold.id), like, bills: fresh && payment.commitment_id === null ? openBills(tx, account_id, q.amount) : [],
+    // Of a repeat: what was owed before this payment, because another amount than that is a question. And the open entries that a payment
+    // without a commitment may be for, although the amount is another one.
+    owed: fresh && entry?.status === 'open' ? entry.outstanding as string : null, in_all: paidInAll(tx, payment.commitment_id),
+    maybe: fresh && payment.commitment_id === null ? mayBeFor(tx.filled(), tx.repeats(), account_id, q.amount).filter(c => c.outstanding !== q.amount) as Row[] : []}
+}
+// All that is recorded as paid for this commitment. After a part payment, only the sum can be the amount from now on.
+const paidInAll = (tx: Tx, id: string | null): string => total(tx.all(`SELECT amount FROM payments WHERE commitment_id = ? AND status = 'recorded'`, id).map(p => p.amount))
+// Several payments in one step, for somebody who was away: all of them are recorded or none. One answer says whether the balance contains them.
+export type Caught = {commitment_id: string, amount?: string, paid_at: string | null, on_due_date: boolean}
+// A day that was, as the moment of its end. The present day, wherever on earth it has begun, means now. Null: it has not come yet. The last
+// second of a day stands for a day that has ended, so in that second the moment before it is taken.
+export function endOfDay(day: string, now: string): string | null {
+  const end = day + 'T23:59:59Z'
+  return end <= now ? end : day <= new Date(Date.parse(now) + 14 * 3_600_000).toISOString().slice(0, 10) ? now.replace('T23:59:59Z', 'T23:59:58Z') : null
+}
+export function saveSeveral(tx: Tx, q: Once & {list: Caught[], in_balance: Answer | null, seen: number | null, still_included?: boolean, said: unknown}) {
+  const rows = q.list.map(x => one(tx, 'commitments', x.commitment_id)), account_id = rows[0].account_id as string, unit = unitOf(tx, account_id)
+  oneUnit(unit, rows.map(r => ({field: 'several', id: r.id, unit: unitOf(tx, r.account_id)})))
+  const owed: Row[] = [], latest = new Map<string, Row>()      // entries of repeats of which another amount was paid than what was owed, and the latest entry of each repeat
+  const {id, repeated} = once(tx, 'record_several', q, q.said, () => {
+    const made: string[] = []
+    q.list.forEach((x, i) => {
+      const row = one(tx, 'commitments', x.commitment_id)
+      if (row.status !== 'open') throw new Refusal('commitment_closed', 'several', {say: 'several_closed', commitment: row})
+      const paid_at = x.on_due_date && row.due_at ? endOfDay(row.due_at.slice(0, 10), tx.now) : x.paid_at
+      if (x.on_due_date && paid_at === null) throw new Refusal('future_date', 'several', {say: 'not_due_yet', commitment: row})
+      const amount = x.amount ?? row.outstanding as string
+      const twin = q.separate ? undefined : alreadyRecorded(tx, {account_id, commitment_id: row.id, amount, paid_at, hold_id: null})
+      if (twin) throw new Refusal('possible_repeat', 'separate', {id: twin, elsewhere: true, several: true})
+      if (ruleOf(tx.repeats(), row.id) && row.id > (latest.get(seriesOf(row.id))?.id ?? '')) latest.set(seriesOf(row.id), row)
+      if (amount !== row.outstanding && ruleOf(tx.repeats(), row.id)) owed.push({id: row.id, label: row.label, due_at: row.due_at, amount, owed: row.outstanding})
+      keepEntry(tx, row.id)
+      const book = tx.stored(), last = currentBalance(book, account_id)
+      const r = recordPayment(book, {account_id, amount, now: tx.now, seen: q.seen, in_balance: q.in_balance, paid_at, commitment_id: row.id, still_included: q.still_included,
+        ...(last?.as_of ? {balance_until: daysOf(last.as_of, last.recorded_at).last + 'T23:59:59Z'} : {})})
+      if (r.already !== null || !r.commitment) throw new Error('a payment of an open commitment was not taken')
+      // Somebody holds money for it and may be about to pay. That is no case for a list.
+      if (r.conflicts.length) throw new Refusal('commitment_held', 'several', {say: 'several_held', id: row.id, holds: holdsOn(book, row.id).map(h => h.id)})
+      const {paid_elsewhere, ...paid} = r.payment, {id: c, kind, ...change} = r.commitment
+      made.push(tx.insert('payments', {id: newId('pay'), account_id, ...paid, in_balance_seq: paid.in_balance === 'yes' ? q.seen : null, external_ref: paid_elsewhere ? ELSEWHERE : null, status: 'recorded', run_id: tx.run_id, revision: 1, created_at: tx.now}).id)
+      settle(tx, c, change, kind)
+    })
+    return {entity: 'payments', id: made.join(',')}
+  })
+  const payments = id.split(',').map(p => one(tx, 'payments', p))
+  return {account_id, repeated, payments, other: owed.map(x => ({...x, in_all: paidInAll(tx, x.id), next: latest.get(seriesOf(x.id))!.id === x.id ? nextAfter(tx, x.id) : null})) as (Row & {next: Next | null})[], commitments: payments.map(p => one(tx, 'commitments', p.commitment_id))}
 }
 export function voidPayment(tx: Tx, id: string) {
   const row = one(tx, 'payments', id)
   if (row.status === 'voided') return {account_id: row.account_id, repeated: true, counted: [] as Row[], in_doubt: [] as Row[], payment: row, balance_needed: false, had_hold: row.hold_id !== null, commitment: row.commitment_id ? one(tx, 'commitments', row.commitment_id) : null}
   let r: ReturnType<typeof undoPayment>
-  try { r = undoPayment(tx.book(), id) } catch (e) {
+  try { r = undoPayment(tx.stored(), id) } catch (e) {
     if (e instanceof RuleError || !(e instanceof DomainError) || e.code !== 'amount_out_of_range') throw e
     throw new Refusal(e.code, 'payment_id', {say: 'undo_too_large', commitment: one(tx, 'commitments', row.commitment_id)})
   }
@@ -396,7 +527,7 @@ export function beginComparing(tx: Tx, w: Wallet, unit: CoinName): {account_id: 
   const link = linkedTo(tx, w, account_id)
   if (account_id === null || link !== 'same') throw new Refusal(link === 'other' ? 'other_wallet_compared' : 'read_first', 'unit')
   const last = tx.get(`SELECT at FROM changes WHERE entity = 'comparison' ORDER BY seq DESC LIMIT 1`), passed = last ? Math.abs(tx.ms - Date.parse(last.at)) : READ_EVERY_MS
-  const b = currentBalance(tx.book(), account_id) as Row | null, anchor = b?.source === 'wallet' && b.block_hash ? {seq: b.seq, number: b.block_number, hash: b.block_hash, final: b.finality === 'final'} : null
+  const b = currentBalance(tx.stored(), account_id) as Row | null, anchor = b?.source === 'wallet' && b.block_hash ? {seq: b.seq, number: b.block_number, hash: b.block_hash, final: b.finality === 'final'} : null
   if (passed < READ_EVERY_MS) return {account_id, wait_ms: READ_EVERY_MS - passed, ms: tx.ms, line: 0, anchor}
   tx.run(`INSERT INTO changes (entity, entity_id, revision, kind, state, agent, run_id, at) VALUES ('comparison', ?, 1, 'begin', '{}', ?, ?, ?)`, newId('cmp'), tx.agent, tx.run_id, tx.now)
   return {account_id, wait_ms: 0, ms: tx.ms, line: tx.get('SELECT max(seq) AS n FROM changes')!.n, anchor}
@@ -441,7 +572,7 @@ export function confirmMatch(tx: Tx, w: Wallet, q: {account_id: string, payment_
   }
   const fresh = rows.filter(p => !same(p)), left = BigInt(t.amount) - usedOf(all, match), sum = fresh.reduce((a, p) => a + BigInt(p.amount), 0n)
   if (sum > left) throw new Refusal('match_too_large', 'payment_ids', {payments: fresh.map(p => p.id), left: String(left > 0n ? left : 0n)})
-  const b = currentBalance(tx.book(), q.account_id) as Row | null, at = b?.source === 'wallet' && b.block_number ? BigInt(b.block_number) : null, moved: string[] = [], unsure: string[] = []
+  const b = currentBalance(tx.stored(), q.account_id) as Row | null, at = b?.source === 'wallet' && b.block_number ? BigInt(b.block_number) : null, moved: string[] = [], unsure: string[] = []
   const after = at !== null && BigInt(t.block) <= at      // by the number, the balance contains the transfer. The time of its block has to say the same
   const differ = at !== null && (after ? b!.block_time < t.time : b!.block_time > t.time)
   const sure = at !== null && !differ && (b!.block_hash === t.hash || q.anchor === b!.seq || match.final && (savedFrom(tx, b!.seq) ?? 0) > q.line && at > BigInt(q.head.number) && b!.block_time >= q.head.time)
@@ -456,7 +587,7 @@ export function confirmMatch(tx: Tx, w: Wallet, q: {account_id: string, payment_
 }
 // The way back. What the block said about the payment goes with it, so until the user or a new reading says more it is doubtful.
 export function takeBackMatch(tx: Tx, ids: string[]) {
-  const rows = ids.map(id => one(tx, 'payments', id)), account_id = rows[0].account_id as string, b = currentBalance(tx.book(), account_id) as Row | null
+  const rows = ids.map(id => one(tx, 'payments', id)), account_id = rows[0].account_id as string, b = currentBalance(tx.stored(), account_id) as Row | null
   if (rows.some(p => p.account_id !== account_id)) throw new Refusal('match_other_currency', 'payment_ids')
   const had = rows.filter(p => p.status === 'recorded' && matchedDay(p) !== null), doubtful: string[] = []
   for (const p of had) {
@@ -521,8 +652,8 @@ const heldRow = (tx: Tx, id: string) => holdNow(tx, one(tx, 'holds', id))
 // The other live holds for the same commitment, as an answer shows them.
 // Payments recorded for an open commitment that do not count fully for it. Only records from before that rule have them. Nothing is
 // changed there without a word, but whoever is about to pay has to know.
-const leftOut = (tx: Tx, commitment_id: string | null): Row[] => commitment_id === null || one(tx, 'commitments', commitment_id).status !== 'open' ? [] : notCounted(tx.book(), commitment_id) as Row[]
-const beside = (tx: Tx, commitment_id: string | null, except: string | null = null): Row[] => commitment_id === null ? [] : holdsOn(tx.book(), commitment_id).filter(h => h.id !== except).map(h => holdNow(tx, h as Row))
+const leftOut = (tx: Tx, commitment_id: string | null): Row[] => commitment_id === null || one(tx, 'commitments', commitment_id).status !== 'open' ? [] : notCounted(tx.stored(), commitment_id) as Row[]
+const beside = (tx: Tx, commitment_id: string | null, except: string | null = null): Row[] => commitment_id === null ? [] : holdsOn(tx.stored(), commitment_id).filter(h => h.id !== except).map(h => holdNow(tx, h as Row))
 const budgetOfHold = (tx: Tx, h: Row): Touched[] => { const from = h.commitment_id ? one(tx, 'commitments', h.commitment_id) : h; return from.budget_id ? [{id: from.budget_id, at: from.budget_period}] : [] }
 
 // Money that goes out without naming a commitment may be for one that is saved, or for something that another agent pays or has paid.
@@ -535,7 +666,8 @@ export type Alike = {kind: 'commitment' | 'payment' | 'hold', row: Row, label: s
 // Labels that look the same are the same: forms of one letter, capitals and spaces of any kind make no difference. What is saved stays as typed.
 const word = (label: string) => label.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase()
 function alike(tx: Tx, hold: Row, new_label: string | null = null): Alike[] {
-  const book = tx.book() as unknown as Record<'commitments' | 'payments' | 'holds', Row[]>, mine = (x: Row) => x.account_id === hold.account_id
+  // With the entries of repeats, also those that do not count yet: a payment made early is the same payment.
+  const {counted, coming} = tx.filled(), book = {...tx.stored(), commitments: [...counted, ...coming]} as unknown as Record<'commitments' | 'payments' | 'holds', Row[]>, mine = (x: Row) => x.account_id === hold.account_id
   const label = (list: Row[], id: string | null) => list.find(x => x.id === id)?.label ?? null
   const own: string | null = hold.commitment_id, words = [hold.label, new_label, label(book.commitments, own)].filter(x => x !== null).map(word), other = (x: Row) => own === null || x.commitment_id === null
   const paid = book.payments.filter(p => mine(p) && p.status === 'recorded' && other(p))
@@ -549,26 +681,31 @@ function alike(tx: Tx, hold: Row, new_label: string | null = null): Alike[] {
   return [...rows.filter(x => x.named), ...rows.filter(x => !x.named)]
 }
 // Open commitments of just this amount, so that the agent can name the one that is meant.
-const openBills = (tx: Tx, account_id: string, amount: string): Row[] => tx.all(`SELECT * FROM commitments WHERE account_id = ? AND outstanding = ? AND status = 'open' ORDER BY due_at IS NULL, due_at, rowid`, account_id, amount)
+function openBills(tx: Tx, account_id: string, amount: string): Row[] {
+  const {counted, coming} = tx.filled(), due = (c: Entry) => c.due_at ?? '~'
+  return [...counted, ...coming].filter(c => c.account_id === account_id && c.outstanding === amount && c.status === 'open').sort((a, b) => due(a) < due(b) ? -1 : due(a) > due(b) ? 1 : 0)
+}
 
 export type HoldFunds = Once & Asked & {ttl_ms: number, label: string | null}
 // Check and hold in one step. What does not fit is not held, and the answer is the same as that of a check.
 export function holdFunds(tx: Tx, q: HoldFunds) {
   const {unit, commitment, account_id} = asked(tx, q)
-  if (account_id === null) return {...keepCheck(tx, q, unit, null, commitment, null), hold: null, repeated: false, bills: []}
+  if (account_id === null) return {...keepCheck(tx, q, unit, null, commitment, null), hold: null, repeated: false}
+  clockMustBeRight(tx, account_id)
   let decision: Decision | null = null, book: Book
   const {id, repeated} = once(tx, 'hold_funds', q, [unit, q.commitment_id, q.budget_id, q.amount, q.budget_only, q.label], () => {
-    book = tx.book()
+    book = tx.book([q.commitment_id])
     const planned = planHold(book, {account_id, amount: q.amount, now: tx.now, commitment_id: q.commitment_id, budget_id: q.budget_id, budget_only: q.budget_only, ttl_ms: q.ttl_ms, separate: q.separate}, tx.up)
     decision = planned.decision
     if (!planned.hold) return null
+    if (q.commitment_id !== null) keepEntry(tx, q.commitment_id)
     return {entity: 'hold', id: tx.insert('holds', {id: newId('hld'), ...planned.hold, label: q.label, run_id: tx.run_id, revision: 1, created_at: tx.now}).id}
   })
   const hold = id === null ? null : heldRow(tx, id)
-  if (!repeated) return {...keepCheck(tx, q, unit, account_id, commitment, decision, id), hold, repeated, bills: q.commitment_id === null ? openBills(tx, account_id, q.amount) : []}
+  if (!repeated) return {...keepCheck(tx, q, unit, account_id, commitment, decision, id), hold, repeated}
   // What became of the hold since, because "nothing new was held" must not lead to a second payment.
-  return {unit, account_id, decision: null, commitment, hold, repeated, beside: [], left_out: [], bills: [], paid: tx.get(`SELECT 1 FROM payments WHERE hold_id = ? AND status = 'recorded'`, id) !== undefined,
-    made: hold!.state === 'converted' ? tx.get('SELECT id FROM commitments WHERE from_hold = ?', id)?.id as string : null, view: view(tx, account_id, tx.book(), budgetOfHold(tx, hold!))}
+  return {unit, account_id, decision: null, commitment, hold, repeated, beside: [], left_out: [], bills: [], coming: [] as Coming[], paid: tx.get(`SELECT 1 FROM payments WHERE hold_id = ? AND status = 'recorded'`, id) !== undefined,
+    made: hold!.state === 'converted' ? tx.get('SELECT id FROM commitments WHERE from_hold = ?', id)?.id as string : null, view: view(tx, account_id, tx.filled(), budgetOfHold(tx, hold!))}
 }
 const shownHold = (tx: Tx, id: string, more: Row = {}) => { const hold = heldRow(tx, id); return {account_id: hold.account_id as string, hold, touched: budgetOfHold(tx, hold), ...more} as {account_id: string, hold: Row, touched: Touched[]} & Row }
 // A file is a copy: the payment may have been made since, or the same hold may be in use where the file came from.
@@ -579,6 +716,7 @@ export function beginPayment(tx: Tx, q: {id: string, request_key: string, pay_an
   const row = one(tx, 'holds', q.id)
   // The same key from another program run is no proof that it is the same payer: agents choose alike.
   if (row.state === 'paying' && tx.get(`SELECT run_id FROM changes WHERE entity = 'hold' AND entity_id = ? AND kind = 'start_payment' ORDER BY seq DESC LIMIT 1`, q.id)?.run_id !== tx.run_id) throw new RuleError('already_started', 'hold_id', [q.id])
+  clockMustBeRight(tx, row.account_id)
   const book = tx.book(), r = startPayment(book, q.id, q.request_key, {now: tx.now, anyway: q.pay_anyway})
   const same = alike(tx, row), left_out = leftOut(tx, row.commitment_id)
   if (!r.repeat && !q.not_paid) {
@@ -593,13 +731,13 @@ export function beginPayment(tx: Tx, q: {id: string, request_key: string, pay_an
 export const lookAgain = (tx: Tx, id: string) => checkAgain(tx.book(), id, tx.now)
 export function prolongHold(tx: Tx, q: {id: string, ttl_ms: number}) {
   one(tx, 'holds', q.id)
-  const change = extendHold(tx.book(), q.id, q.ttl_ms, tx.up)
+  const change = extendHold(tx.stored(), q.id, q.ttl_ms, tx.up)
   tx.change('holds', q.id, change, 'extend')
   return shownHold(tx, q.id, {longer: change.left_ms > q.ttl_ms})
 }
 export function endHold(tx: Tx, q: {id: string, not_paid?: boolean, other_agent?: boolean, remove_label?: boolean}) {
   const row = one(tx, 'holds', q.id), only_label = q.remove_label === true && (row.state === 'settled' || row.state === 'converted')
-  const r = only_label ? {repeat: true, change: null} : releaseHold(tx.book(), q.id, {run_id: tx.run_id, not_paid: q.not_paid, other_run: q.other_agent})
+  const r = only_label ? {repeat: true, change: null} : releaseHold(tx.stored(), q.id, {run_id: tx.run_id, not_paid: q.not_paid, other_run: q.other_agent})
   if (r.change) tx.change('holds', q.id, r.change, 'release')
   if (q.remove_label && row.label !== null) { tx.change('holds', q.id, {label: null}, 'label'); tx.run('UPDATE requests SET body_sha256 = ? WHERE entity_id = ?', NO_HASH, q.id) }
   return shownHold(tx, q.id, {repeated: r.repeat, forget: q.remove_label === true})
@@ -608,7 +746,7 @@ export function endHold(tx: Tx, q: {id: string, not_paid?: boolean, other_agent?
 export function holdToCommitment(tx: Tx, q: {id: string, due_at: string | null, category: string, label: string | null, not_paid?: boolean}) {
   const row = one(tx, 'holds', q.id), made = row.state === 'converted' ? tx.get('SELECT * FROM commitments WHERE from_hold = ?', q.id) : undefined
   if (made) return shownHold(tx, q.id, {repeated: true, commitment: made, touched: made.budget_id ? [{id: made.budget_id, at: made.budget_period}] : []})
-  const r = commitHold(tx.book(), q.id, q.due_at)
+  const r = commitHold(tx.stored(), q.id, q.due_at)
   if (!q.not_paid) {
     // The question that start_payment would have asked: later the new commitment is named by its ID, and nobody would ask it again.
     const same = alike(tx, row, q.label)
@@ -625,27 +763,47 @@ export function listHolds(tx: Tx, q: {unit: string | null, status: 'live' | 'end
   const live = (h: {state: string}) => h.state === 'active' || h.state === 'paying', texts = new Map(tx.all('SELECT h.id, h.label, h.agent, h.created_at, c.label AS commitment_label, c.status AS commitment_status FROM holds h LEFT JOIN commitments c ON c.id = h.commitment_id').map(x => [x.id, x]))
   const unit = new Map(tx.all('SELECT id, unit FROM accounts').map(a => [a.id, a.unit]))
   // As they are at this moment, which may be later than what is stored.
-  const rows = tx.book().holds.filter(h => (q.unit === null || unit.get(h.account_id) === q.unit) && (q.status === 'all' || live(h) === (q.status === 'live'))).reverse()
-  const book = tx.book(), others = (h: HoldRow) => live(h) && h.commitment_id !== null && holdsOn(book, h.commitment_id).length > 1
+  const rows = tx.stored().holds.filter(h => (q.unit === null || unit.get(h.account_id) === q.unit) && (q.status === 'all' || live(h) === (q.status === 'live'))).reverse()
+  const book = tx.stored(), others = (h: HoldRow) => live(h) && h.commitment_id !== null && holdsOn(book, h.commitment_id).length > 1
   return {total: rows.length, rows: rows.slice(q.skip, q.skip + q.limit).map(h => holdNow(tx, {...h, ...texts.get(h.id), live: live(h), shared: others(h)}))}
 }
 
 // ---- Reading
 export type View = ReturnType<typeof view>
 // One account with everything an answer needs. Four periods that do not overlap, and those without a date.
-export function view(tx: Tx, account_id: string, book: Book = tx.book(), touched: Touched[] = [], all = false) {
-  const p = position(book, account_id, tx.now), week = schedule(book, account_id, tx.now, 7)
-  const later = schedule({...book, commitments: book.commitments.filter(c => week.groups[c.id] === 'due_later')}, account_id, tx.now, 30)
+export function view(tx: Tx, account_id: string, filled: Filled = tx.filled(), touched: Touched[] = [], all = false) {
+  const {book} = filled, p = position(book, account_id, tx.now), week = schedule(book, account_id, tx.now, 7)
   const balance_needed = book.payments.some(x => x.account_id === account_id && x.status === 'voided' && x.in_balance === 'yes')      // the balance contains a payment that was undone
   const reading = p.balance?.source === 'wallet' ? newestReading(tx, account_id)! : null, attempt = laterReading(tx, account_id, p.balance?.seq ?? 0), account = tx.get('SELECT chain_id, address FROM accounts WHERE id = ?', account_id)!, newest = walletOf(tx)
   return {position: p, open: Object.keys(week.groups).length, as_of: tx.now, balance_needed, reading, failed: attempt?.state === 'failed' ? attempt : null, asked: attempt?.state === 'asked' ? attempt : null, network: networkOfChain(account.chain_id) as Network | null,
     old_wallet: reading !== null && !!account.address && !!newest && account.address !== newest,         // the other coin was read from another wallet since
     budgets: budgetsFor(tx, book, p.unit, touched, all), started: startedInDoubt(book, account_id).map(h => ({id: h.id, amount: h.amount})),
-    schedule: {overdue: week.overdue, due_in_days_0_to_7: week.due_within, due_in_days_8_to_30: later.due_within, due_after_day_30: later.due_later, without_due_date: week.undated}}
+    schedule: periodsOf(tx, book, account_id), repeats: tx.repeats().some(r => r.account_id === account_id) ? aheadOf(tx, account_id, filled, {left: p.available, left_at_most: p.available_at_most, missing: p.missing}) : null}
 }
+function periodsOf(tx: Tx, book: Book, account_id: string) {
+  const week = schedule(book, account_id, tx.now, 7), later = schedule({...book, commitments: book.commitments.filter(c => week.groups[c.id] === 'due_later')}, account_id, tx.now, 30)
+  return {overdue: week.overdue, due_in_days_0_to_7: week.due_within, due_in_days_8_to_30: later.due_within, due_after_day_30: later.due_later, without_due_date: week.undated}
+}
+// Somebody may have changed an entry that is due in many years, and then every due date up to it is still to come. An answer lists the next ones
+// of each repeat and, after them, those that somebody acted on, and says how many are left out. The sums always contain all of them.
+const LISTED_AHEAD = 12, LISTED_CHANGED = 24
+export function shortened<T extends {id: string, stored: boolean, due_at: string}>(coming: readonly T[]): {list: T[], left_out: number, until: string} {
+  const seen = new Map<string, number>(), changed = new Map<string, number>(), next = (of: Map<string, number>, id: string) => { const n = (of.get(id) ?? 0) + 1; of.set(id, n); return n }
+  const list = coming.filter(c => next(seen, seriesOf(c.id)) <= LISTED_AHEAD || c.stored && next(changed, seriesOf(c.id)) <= LISTED_CHANGED)
+  return {list, left_out: coming.length - list.length, until: coming.reduce((a, c) => c.due_at > a ? c.due_at : a, '').slice(0, 10)}
+}
+// What an answer says about the repeats of an account: what is still to come and does not count yet, whether that is covered as well, and
+// which entries are overdue. left: what is available now, or after the payment that is asked about.
+export function aheadOf(tx: Tx, account_id: string, {book, counted, coming}: Filled, q: {left: string | null, left_at_most?: string | null, missing: readonly string[]}) {
+  const behind = clockIsBehind(tx, account_id), rules = tx.repeats(), series = new Map<string, string>()
+  for (const r of tx.all('SELECT id FROM repeats ORDER BY rowid')) if (!series.has(seriesOf(r.id))) series.set(seriesOf(r.id), r.id)
+  return {projection: project(coming, account_id, tx.now, behind ? {left: null, missing: ['clock']} : q), behind, nameOf: (id: string) => series.get(seriesOf(id))!,
+    later: periodsOf(tx, {...book, commitments: coming}, account_id), overdue: overdue({counted}, rules, tx.now).filter(c => c.account_id === account_id)}
+}
+export type Ahead = ReturnType<typeof aheadOf>
 export const views = (tx: Tx, unit: string | null) => {
-  const book = tx.book()
-  return tx.all(`SELECT id FROM accounts WHERE status = 'open' AND (? IS NULL OR unit = ?) ORDER BY unit, rowid`, unit, unit).map(a => view(tx, a.id, book, [], true))
+  const filled = tx.filled()
+  return tx.all(`SELECT id FROM accounts WHERE status = 'open' AND (? IS NULL OR unit = ?) ORDER BY unit, rowid`, unit, unit).map(a => view(tx, a.id, filled, [], true))
 }
 // What a decision says about the money, and what about the budget. Only what is new spending counts for the budget and the account.
 export function sides(d: Decision) {
@@ -668,16 +826,22 @@ function keepCheck(tx: Tx, q: Asked, unit: string, account_id: string | null, co
   const p = decision?.position, use = decision?.budget
   const result = {missing: decision ? decision.missing : ['balance', 'reserve'], balance: p?.balance?.amount ?? null, balance_number: p?.balance?.seq ?? null, reserve: p?.reserve ?? null,
     committed: p?.committed ?? null, available: p?.available ?? null, after: decision?.account?.after ?? null, shortfall: decision ? sides(decision).quoted?.shortfall ?? null : null,
-    ...(p && p.held !== '0' ? {held: p.held} : {}), ...(use ? {budget: {month: use.month, limit: use.limit, used: use.used, after: use.after}} : {}), ...(q.budget_only ? {budget_only: true} : {})}
+    ...(p && p.held !== '0' ? {held: p.held} : {}), ...(use ? {budget: {month: use.month, limit: use.limit, used: use.used, after: use.after}} : {}), ...(q.budget_only ? {budget_only: true} : {})} as Row
+  // An entry of a repeat that no row stands for: a question makes none, so the check cannot be linked to it. Its ID is kept with the figures.
+  const linked = q.commitment_id !== null && tx.get('SELECT 1 FROM commitments WHERE id = ?', q.commitment_id) !== undefined
+  if (q.commitment_id !== null && !linked) result.commitment_id = q.commitment_id
   tx.run('INSERT INTO checks (at, agent, run_id, unit, account_id, commitment_id, budget_id, hold_id, amount, verdict, rules, after_change, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(seq), 0) FROM changes), ?)',
-    tx.now, tx.agent, tx.run_id, unit, account_id, q.commitment_id, use?.budget_id ?? q.budget_id, hold_id, q.amount, decision?.verdict ?? 'unknown', RULES, JSON.stringify(result))
+    tx.now, tx.agent, tx.run_id, unit, account_id, linked ? q.commitment_id : null, use?.budget_id ?? q.budget_id, hold_id, q.amount, decision?.verdict ?? 'unknown', RULES, JSON.stringify(result))
   tx.run('DELETE FROM checks WHERE id <= (SELECT max(id) FROM checks) - ?', KEPT_CHECKS)
-  return {unit, account_id, decision, commitment, beside: beside(tx, q.commitment_id, hold_id), left_out: leftOut(tx, q.commitment_id), budget: use ? one(tx, 'budgets', use.budget_id) : null,
-    view: account_id === null ? null : view(tx, account_id, tx.book(), use ? [{id: use.budget_id, at: use.month ?? use.period}] : [])}
+  return {unit, account_id, decision, commitment, bills: account_id === null || q.commitment_id !== null ? [] : openBills(tx, account_id, q.amount), beside: beside(tx, q.commitment_id, hold_id), left_out: leftOut(tx, q.commitment_id), budget: use ? one(tx, 'budgets', use.budget_id) : null,
+    // After the payment that was asked about, with what is still to come beside it. The entry that it pays is not to come any more.
+    ahead: account_id === null || !tx.repeats().some(r => r.account_id === account_id) ? null : aheadOf(tx, account_id, tx.filled([q.commitment_id]), {left: decision?.account?.after ?? null, left_at_most: decision?.account?.after_at_most ?? null, missing: decision?.missing.length ? decision.missing : p?.missing ?? []}),
+    view: account_id === null ? null : view(tx, account_id, tx.filled(), use ? [{id: use.budget_id, at: use.month ?? use.period}] : [])}
 }
 export function check(tx: Tx, q: Asked) {
   const {unit, commitment, account_id} = asked(tx, q)
-  const decision = account_id === null ? null : decide(tx.book(), {account_id, amount: q.amount, now: tx.now, commitment_id: q.commitment_id, budget_id: q.budget_id, budget_only: q.budget_only})
+  clockMustBeRight(tx, account_id)
+  const decision = account_id === null ? null : decide(tx.book([q.commitment_id]), {account_id, amount: q.amount, now: tx.now, commitment_id: q.commitment_id, budget_id: q.budget_id, budget_only: q.budget_only})
   return keepCheck(tx, q, unit, account_id, commitment, decision)
 }
 // ---- What if
@@ -686,9 +850,12 @@ export type WhatIf = {unit: string | null, commitment_id: string | null, change:
 // What a saved record would refuse is refused here too, so that a what-if never shows a state that cannot be reached.
 export function whatIf(tx: Tx, q: WhatIf) {
   const {unit, commitment, account_id} = asked(tx, {unit: q.unit, commitment_id: q.commitment_id, budget_id: null})
-  if (account_id === null) return {unit, commitment, before: null, after: null, payment: null, holds: []}
-  const book = tx.book(), c = q.change, holds = commitment ? beside(tx, commitment.id, '') : [], held = holds.map(h => h.id), without = (v: ReturnType<typeof view>) => ({...v, budgets: []})
-  const before = without(view(tx, account_id, book)), budgets = book.budgets.some(b => b.unit === unit && b.status === 'open')
+  if (account_id === null) return {unit, commitment, before: null, after: null, payment: null, holds: [], ahead: null}
+  clockMustBeRight(tx, account_id)
+  // The change is tried on the stored rows, with the entry it is about beside them. Only then is it worked out which entries of repeats count.
+  const rules = tx.repeats(), stored = tx.stored(), book: Book = commitment?.calculated ? {...stored, commitments: [...stored.commitments, commitment as unknown as Entry]} : stored
+  const c = q.change, holds = commitment ? beside(tx, commitment.id, '') : [], held = holds.map(h => h.id), without = (v: ReturnType<typeof view>) => ({...v, budgets: []})
+  const before = without(view(tx, account_id)), budgets = book.budgets.some(b => b.unit === unit && b.status === 'open')
   if (commitment && commitment.status !== 'open') throw new RuleError('commitment_closed', 'commitment_id', [commitment.id])
   if (c?.kind === 'cancel') try { closeCommitment(book, c.id, 'cancelled') } catch (e) {
     if (e instanceof RuleError && e.code === 'commitment_held') throw new Refusal('commitment_held', 'commitment_id', {say: 'whatif_cancel_held', id: c.id, holds: held})      // a question is no reason to release a hold
@@ -698,33 +865,62 @@ export function whatIf(tx: Tx, q: WhatIf) {
   if (c?.kind === 'pay' && BigInt(c.amount) > BigInt(commitment!.outstanding)) throw new Refusal('more_than_open', 'amount', {id: c.id})
   try {
     const r = simulateLocal({book, account_id, now: tx.now, notice: ''}, [...(c ? [c] : []), ...(q.payment === null ? [] : [{kind: 'proposal' as const, amount: q.payment}])])
-    return {unit, commitment, before, after: without(view(tx, account_id, r.book)), payment: r.proposal, budgets, holds}
+    if (!rules.length) return {unit, commitment, before, after: without(view(tx, account_id, {...tx.filled(), book: r.book})), payment: r.proposal, budgets, holds, ahead: null}
+    const filled = withRepeats(r.book, rules, tx.now), after = without(view(tx, account_id, filled)), d = q.payment === null ? null : decide(filled.book, {account_id, amount: q.payment, now: tx.now})
+    const payment = d && {amount: d.amount, verdict: d.verdict, after: d.account?.after ?? null, after_at_most: d.account?.after_at_most ?? null, shortfall: d.account?.shortfall ?? null}, p = after.position
+    return {unit, commitment, before, after, payment, budgets, holds, ahead: after.repeats && (d ? aheadOf(tx, account_id, filled, {left: d.account?.after ?? null, left_at_most: d.account?.after_at_most ?? null, missing: d.missing.length ? d.missing : p.missing}) : after.repeats)}
   } catch (e) {
     if (!(e instanceof ScenarioError)) throw e
-    if (e.code === 'baseline_unavailable') return {unit, commitment, before, after: null, payment: null, budgets, holds}
+    if (e.code === 'baseline_unavailable') return {unit, commitment, before, after: null, payment: null, budgets, holds, ahead: null}
     if (e.code === 'commitment_held') throw new Refusal('commitment_held', 'commitment_id', {say: 'whatif_held', id: q.commitment_id, holds: held})
     if (e.code === 'negative_balance') throw new Refusal('below_zero', 'amount')
     if (e.code === 'invalid_amount') throw new Refusal('amount_out_of_range', 'amount')      // only the size is left: everything else was read before
     throw e
   }
 }
-export function listCommitments(tx: Tx, q: {unit: string | null, status: string | null, skip: number, limit: number}) {
+// One repeat with what is to be known about it. Its ID is that of its first rule and stays, its revision is the newest of all its rules.
+export type RepeatView = {id: string, revision: number, unit: string, amount: string, label: string | null, every_months: number, day: number, month: number, category: string, budget_id: string | null, last: string | null, days_before: number,
+  next: Next | null, then: Next[], changes: {month: string, amount: string, day: number, label: string | null}[], ended: boolean}
+export function repeatViews(tx: Tx, unit: string | null = null, series: string | null = null, ended = false): RepeatView[] {
+  if (!tx.get(`SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'repeats'`)) return []
+  const rows = tx.all(`SELECT r.*, a.unit FROM repeats r JOIN accounts a ON a.id = r.account_id WHERE (?1 IS NULL OR a.unit = ?1) ORDER BY r.rowid`, unit), present = tx.now.slice(0, 7)
+  const ids = [...new Set(rows.map(r => seriesOf(r.id)))].filter(x => series === null || x === series)
+  return ids.flatMap(x => {
+    const all = rows.filter(r => seriesOf(r.id) === x), on = all.filter(r => r.status === 'running').sort((a, b) => a.first < b.first ? -1 : 1), of = on.length ? on : all
+    if (!on.length && series === null && !ended) return []
+    // The rule that holds now: the one of the next open entry, but none that is over already.
+    const [next = null, ...then] = openOnes(tx, on as Repeat[], 3), month = next !== null && monthIn(next.id)! > present ? monthIn(next.id)! : present
+    const now = of.filter(r => r.first <= month).pop() ?? of[0]
+    return [{id: all[0].id, revision: Math.max(...all.map(r => r.revision)), unit: now.unit, amount: now.amount, label: now.label, every_months: now.every_months, day: now.day, month: Number(now.first.slice(5)), category: now.category, budget_id: now.budget_id, days_before: now.days_before,
+      last: of[of.length - 1].last, next, then, changes: on.filter(r => r.first > now.first).map(r => ({month: r.first, amount: r.amount, day: r.day, label: r.label})), ended: !on.length}]
+  })
+}
+export function listCommitments(tx: Tx, q: {unit: string | null, status: string | null, skip: number, limit: number}): {total: number, closed: number, rows: Row[], coming: Row[], left_out: number, until: string, repeats: RepeatView[], ended: number, behind: boolean} {
+  const rules = tx.repeats(), every = repeatViews(tx, q.unit, null, true), of = {behind: [...new Set(every.map(r => r.unit))].some(u => clockIsBehind(tx, accountOf(tx, u))), repeats: every.filter(r => !r.ended || q.status === null), ended: every.filter(r => r.ended).length}
+  if (rules.length) {
+    const {counted, coming} = tx.filled(), unit = new Map(tx.all('SELECT id, unit FROM accounts').map(a => [a.id, a.unit as string])), budget = new Map(tx.all('SELECT id, label FROM budgets').map(b => [b.id, b.label]))
+    const full = (c: Entry): Row => { const r = ruleOf(rules, c.id); return {...c, unit: unit.get(c.account_id), budget_label: budget.get(c.budget_id!) ?? null, ...(r ? {repeats_every: r.every_months} : {})} }, mine = (c: Row) => q.unit === null || c.unit === q.unit
+    const order = (a: Row, b: Row) => a.unit !== b.unit ? a.unit < b.unit ? -1 : 1 : (a.due_at ?? '~') < (b.due_at ?? '~') ? -1 : (a.due_at ?? '~') > (b.due_at ?? '~') ? 1 : 0
+    const all = counted.map(full).filter(mine), rows = all.filter(c => q.status === null || c.status === q.status).sort(order)
+    const ahead = shortened(q.status === null || q.status === 'open' ? coming.filter(c => q.unit === null || unit.get(c.account_id) === q.unit) : [])
+    return {total: rows.length, closed: all.filter(c => c.status !== 'open').length, rows: rows.slice(q.skip, q.skip + q.limit), coming: ahead.list.map(c => ({...full(c), counts_from: c.counts_from})), left_out: ahead.left_out, until: ahead.until, ...of}
+  }
   const where = `FROM commitments c JOIN accounts a ON a.id = c.account_id WHERE (?1 IS NULL OR a.unit = ?1) AND (?2 IS NULL OR c.status = ?2)`
   return {total: tx.get(`SELECT count(*) AS n ${where}`, q.unit, q.status)!.n as number, closed: tx.get(`SELECT count(*) AS n ${where} AND c.status <> 'open'`, q.unit, null)!.n as number,
-    rows: tx.all(`SELECT c.*, a.unit, (SELECT label FROM budgets b WHERE b.id = c.budget_id) AS budget_label ${where} ORDER BY a.unit, c.due_at IS NULL, c.due_at, c.rowid LIMIT ?3 OFFSET ?4`, q.unit, q.status, q.limit, q.skip)}
+    rows: tx.all(`SELECT c.*, a.unit, (SELECT label FROM budgets b WHERE b.id = c.budget_id) AS budget_label ${where} ORDER BY a.unit, c.due_at IS NULL, c.due_at, c.rowid LIMIT ?3 OFFSET ?4`, q.unit, q.status, q.limit, q.skip), coming: [], left_out: 0, until: '', ...of}
 }
 export function listPayments(tx: Tx, q: {commitment_id: string | null, unit: string | null, status: string | null, skip: number, limit: number}) {
   if (q.commitment_id !== null) one(tx, 'commitments', q.commitment_id)
   const where = `FROM payments p JOIN accounts a ON a.id = p.account_id LEFT JOIN commitments c ON c.id = p.commitment_id WHERE (?1 IS NULL OR p.commitment_id = ?1) AND (?2 IS NULL OR p.status = ?2) AND (?3 IS NULL OR a.unit = ?3)`
   return {total: tx.get(`SELECT count(*) AS n ${where}`, q.commitment_id, q.status, q.unit)!.n as number,
-    rows: tx.all(`SELECT p.*, a.unit, c.label, EXISTS (SELECT 1 FROM balances b WHERE b.account_id = p.account_id AND b.status = 'ok') AS balance_saved ${where} ORDER BY p.rowid DESC LIMIT ?4 OFFSET ?5`, q.commitment_id, q.status, q.unit, q.limit, q.skip)}
+    rows: tx.all(`SELECT p.*, a.unit, c.label, c.due_at, EXISTS (SELECT 1 FROM balances b WHERE b.account_id = p.account_id AND b.status = 'ok') AS balance_saved ${where} ORDER BY p.rowid DESC LIMIT ?4 OFFSET ?5`, q.commitment_id, q.status, q.unit, q.limit, q.skip)}
 }
 export const listChecks = (tx: Tx, limit: number) => tx.all('SELECT * FROM checks ORDER BY id DESC LIMIT ?', limit)
 export function info(tx: Tx) {
   const count = (sql: string) => tx.get(`SELECT count(*) AS n FROM ${sql}`)!.n as number
   const {workspace_id, created_at} = tx.get('SELECT workspace_id, created_at FROM meta')!
   return {workspace_id, created_at, network: networkOf(tx), format: tx.get('PRAGMA user_version')!.user_version as number, units: tx.all('SELECT DISTINCT unit FROM accounts ORDER BY unit').map(r => r.unit as string),
-    commitments: count('commitments'), payments: count('payments'), checks: count('checks'), budgets: count('budgets'), holds: tx.book().holds.filter(h => h.state === 'active' || h.state === 'paying').length}
+    commitments: count('commitments'), payments: count('payments'), checks: count('checks'), budgets: count('budgets'), repeats: new Set(tx.repeats().map(r => seriesOf(r.id))).size, holds: tx.stored().holds.filter(h => h.state === 'active' || h.state === 'paying').length}
 }
 
 // ---- The records file
@@ -747,7 +943,7 @@ export function exportRecords(tx: Tx, unit: string | null = null) {
   // Left out on purpose: the address of a wallet, the block a balance was read at, and the transaction of a payment. An address is private,
   // and the others lead to it. The file says the network, the time of the block, and which payments were matched or paid from elsewhere.
   // Holds that have ended are history, as earlier balances and checks are. Nothing that counts hangs on them. The caller says how many.
-  const all = tx.book().holds.filter(h => mine.has(h.account_id)), ended = all.filter(h => h.state !== 'active' && h.state !== 'paying').length, texts = new Map(pick('holds').map(h => [h.id, h]))
+  const all = tx.stored().holds.filter(h => mine.has(h.account_id)), ended = all.filter(h => h.state !== 'active' && h.state !== 'paying').length, texts = new Map(pick('holds').map(h => [h.id, h]))
   const network = networkOf(tx), newest_seq = (account_id: string) => newest('balances', account_id, `AND status = 'ok'`)?.seq ?? 0
   const live = all.filter(h => h.state === 'active' || h.state === 'paying').map(h => ({...without(h, 'boot_id', 'up_ms', 'paying_key', 'paying_after', 'run_id', 'agent'), label: texts.get(h.id)!.label,
     left_ms: h.state === 'active' ? timeLeft(h, tx.up) : h.left_ms, newer_balance: h.state === 'paying' && newest_seq(h.account_id) > h.paying_after!}))
@@ -761,18 +957,21 @@ export function exportRecords(tx: Tx, unit: string | null = null) {
         ...(later?.state === 'failed' ? {failed_reading: {at: later.at, reason: later.reason}} : {}),
         balance: b ? {amount: b.amount, as_of: b.as_of, recorded_at: b.recorded_at, ...(b.source === 'typed' ? {} : {source: b.source})} : null, reserve: r && r.amount !== null ? {amount: r.amount, recorded_at: r.recorded_at} : null}
     }),
-    commitments: pick('commitments').map(c => without(c, 'from_hold')), payments: pick('payments').map(p => ({...without(p, 'in_balance_seq', 'agent', 'run_id', 'hold_id', ...(OURS.test(p.external_ref ?? '') ? ['external_ref'] : [])), ...(paidElsewhere(p) ? {paid_elsewhere: true} : matchedDay(p) ? {match: {day: matchedDay(p)}} : {})})), budgets: pick('budgets'), holds: live
+    commitments: pick('commitments').map(c => without(c, 'from_hold')), payments: pick('payments').map(p => ({...without(p, 'in_balance_seq', 'agent', 'run_id', 'hold_id', ...(OURS.test(p.external_ref ?? '') ? ['external_ref'] : [])), ...(paidElsewhere(p) ? {paid_elsewhere: true} : matchedDay(p) ? {match: {day: matchedDay(p)}} : {})})), budgets: pick('budgets'), holds: live, repeats: tx.repeats().filter(r => mine.has(r.account_id))
   }
   const written = writeRecords(file as unknown as Records, tx.now)
   if (!written.ok) throw new Refusal(written.code === 'unsupported' ? 'export_unsupported' : 'export_failed', null, {reason: written.code, place: written.field, names: written.names})
-  return {...written, ended_holds: ended}
+  return {...written, contents: counted(written.contents, file as unknown as Records), ended_holds: ended}
 }
+// A repeat that was changed has several rules in the file. For a person it is one.
+const counted = <T extends {repeats?: number}>(contents: T, {repeats}: Records): T => repeats ? {...contents, repeats: new Set(repeats.map(r => seriesOf(r.id))).size} : contents
 export function importRecords(tx: Tx, text: string, one_currency_only = false) {
   if (tx.get(`SELECT 1 FROM changes WHERE entity NOT IN ('reading', 'comparison') LIMIT 1`)) throw new Refusal('workspace_not_empty')     // an attempt saved nothing
   const read = readRecords(text, {supports: SUPPORTED}, tx.now)
   if (!read.ok) throw new Refusal('file_refused', 'path', {reason: read.code, place: read.field, names: read.names})
   const {records} = read, {left_out} = read.contents
   if (left_out && !one_currency_only) throw new Refusal('part_of_records', 'one_currency_only', {left_out, unit: read.contents.units[0]})
+  if (new Set((records.repeats ?? []).map(r => seriesOf(r.id))).size > MAX_REPEATS) throw new Refusal('too_many_repeats', 'path', {say: 'too_many_in_file'})
   const seqs = new Map<string, number>()
   for (const {balance, reserve, is_default, network, wallet_unit, failed_reading, ...a} of records.accounts) {
     // The file says the network but not the wallet. So the network is kept, and the next reading asks about the payments.
@@ -787,6 +986,9 @@ export function importRecords(tx: Tx, text: string, one_currency_only = false) {
   for (const c of records.commitments) tx.insert('commitments', {budget_id: null, budget_period: null, ...c, from_hold: null, source_ns: null, source_id: null})
   for (const {match, paid_elsewhere, ...p} of records.payments) tx.insert('payments', {budget_id: null, budget_period: null, ...p, hold_id: null, external_ref: paid_elsewhere ? ELSEWHERE : match ? MATCHED + match.day : null, agent: null, run_id: tx.run_id,
     in_balance_seq: p.in_balance === 'yes' ? seqs.get(p.account_id) ?? null : null})
+  for (const r of records.repeats ?? []) tx.insert('repeats', {...r, counts_from: r.counts_from ?? null, budget_id: r.budget_id ?? null, status: 'running'})
+  // The file was saved at a time that has not come here yet. That is kept as a line, because it says that this clock may be behind.
+  if (records.repeats && records.saved_at > tx.now) tx.run(`INSERT INTO changes (entity, entity_id, revision, kind, state, agent, run_id, at) VALUES ('file', ?, 1, 'opened', '{}', ?, ?, ?)`, newId('opn'), tx.agent, tx.run_id, records.saved_at)
   // A hold goes on with the time it had left when the file was made. It belongs to nobody who runs now, and nobody can repeat the start of its payment.
   const from = newId('file')
   for (const {newer_balance, ...h} of records.holds ?? []) tx.insert('holds', {...h, agent: null, boot_id: tx.up.boot_id, up_ms: tx.up.up_ms, run_id: from,
@@ -794,5 +996,5 @@ export function importRecords(tx: Tx, text: string, one_currency_only = false) {
   // It is the same workspace, so it keeps its name and its number. The next change counts on from there. A part is not that workspace: what is
   // saved from here on is complete for this one, and must not pass for the records that the part came from.
   if (!left_out) { tx.run('UPDATE meta SET workspace_id = ?', records.workspace_id); tx.revision.set = records.revision }
-  return {...read.contents, saved_at: records.saved_at}
+  return {...counted(read.contents, records), saved_at: records.saved_at}
 }

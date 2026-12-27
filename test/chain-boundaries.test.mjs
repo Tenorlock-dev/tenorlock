@@ -44,7 +44,8 @@ test('BD2. the rules, the records and the what-if figures reach nothing but the 
   const engine = ['src/assets.ts', 'src/core.ts']
   assert.deepEqual(reach('src/core.ts'), engine)
   assert.deepEqual(reach('src/claims.ts'), ['src/claims.ts', ...engine].sort())
-  assert.deepEqual(reach('src/records.ts'), [...engine, 'src/records.ts'])
+  assert.deepEqual(reach('src/repeats.ts'), ['src/claims.ts', ...engine, 'src/repeats.ts'].sort())
+  assert.deepEqual(reach('src/records.ts'), ['src/claims.ts', ...engine, 'src/records.ts', 'src/repeats.ts'].sort())
   assert.deepEqual(reach('src/scenarios.ts'), ['src/claims.ts', ...engine, 'src/scenarios.ts'].sort())
 })
 

@@ -1,0 +1,3124 @@
+{
+ "about": "Common stories for \"a repeat goes on\" and \"its end moves later\". Every story begins on 2026-12-26 with: 1000 USD every month on day 5, first due 2027-01-05, no last month, and the day does not change. Expected: after the last step. open: every open month from 2027-01 to 2027-10 with what is still owed and its due day, also those that do not count yet. opened: months that the last step opened again and that the answer names. stay_cancelled: months that the answer to the last step names as cancelled. A step with refused: true must be refused and change nothing. Figures written by hand.",
+ "steps": {
+  "change_one": "only this month gets another amount",
+  "change_from": "from this month on another amount, or another day",
+  "end_with": "last month",
+  "cancel_from_this_one_on": "this month and all later ones fall away",
+  "cancel_one": "a person cancels only this month",
+  "open_one": "a person opens this month again",
+  "goes_on": "take the end away, no month named",
+  "goes_on_from": "begin again from this month",
+  "hold_and_release": "put money on hold for it and release it",
+  "pay": "record a payment for it",
+  "export_and_import": "save a file and open it in an empty place",
+  "undo_payment": "undo the latest payment of this month",
+  "pay_new_amount": "record a payment of this amount for it, that settles it, and say that from the next one on every one has this amount"
+ },
+ "cases": [
+  {
+   "name": "Break of several months, corrected to an earlier month",
+   "steps": [
+    {
+     "do": "cancel_from_this_one_on",
+     "month": "2027-05"
+    },
+    {
+     "do": "goes_on_from",
+     "month": "2027-09"
+    },
+    {
+     "do": "goes_on_from",
+     "month": "2027-06"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-06",
+     "2027-07",
+     "2027-08"
+    ],
+    "stay_cancelled": [
+     "2027-05"
+    ]
+   }
+  },
+  {
+   "name": "Break, then a change from June on: nothing is opened, every month of the break is named",
+   "steps": [
+    {
+     "do": "cancel_from_this_one_on",
+     "month": "2027-05"
+    },
+    {
+     "do": "goes_on_from",
+     "month": "2027-09"
+    },
+    {
+     "do": "change_from",
+     "month": "2027-06",
+     "amount": "1000"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": [
+     "2027-06",
+     "2027-07",
+     "2027-08"
+    ]
+   }
+  },
+  {
+   "name": "The same, June opened by hand, then again from June: the rest of the break comes back, no \"there is no break\"",
+   "steps": [
+    {
+     "do": "cancel_from_this_one_on",
+     "month": "2027-05"
+    },
+    {
+     "do": "goes_on_from",
+     "month": "2027-09"
+    },
+    {
+     "do": "open_one",
+     "month": "2027-06"
+    },
+    {
+     "do": "goes_on_from",
+     "month": "2027-06"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-07",
+     "2027-08"
+    ],
+    "stay_cancelled": [
+     "2027-05"
+    ]
+   }
+  },
+  {
+   "name": "Break, then 1200 from June on, then again from June",
+   "steps": [
+    {
+     "do": "cancel_from_this_one_on",
+     "month": "2027-05"
+    },
+    {
+     "do": "goes_on_from",
+     "month": "2027-09"
+    },
+    {
+     "do": "change_from",
+     "month": "2027-06",
+     "amount": "1200"
+    },
+    {
+     "do": "goes_on_from",
+     "month": "2027-06"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1200",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-06",
+     "2027-07",
+     "2027-08"
+    ],
+    "stay_cancelled": [
+     "2027-05"
+    ]
+   }
+  },
+  {
+   "name": "Break, then day 20 from June on, then again from June",
+   "steps": [
+    {
+     "do": "cancel_from_this_one_on",
+     "month": "2027-05"
+    },
+    {
+     "do": "goes_on_from",
+     "month": "2027-09"
+    },
+    {
+     "do": "change_from",
+     "month": "2027-06",
+     "day": 20
+    },
+    {
+     "do": "goes_on_from",
+     "month": "2027-06"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 20
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 20
+     },
+     {
+      "month": "2027-08",
+      "amount": "1000",
+      "day": 20
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 20
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 20
+     }
+    ],
+    "opened": [
+     "2027-06",
+     "2027-07",
+     "2027-08"
+    ],
+    "stay_cancelled": [
+     "2027-05"
+    ]
+   }
+  },
+  {
+   "name": "The end moves later: a changed month in between comes back with its own amount",
+   "steps": [
+    {
+     "do": "change_one",
+     "month": "2027-03",
+     "amount": "1100"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-02"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-06"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-03"
+    ],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "The end moves later: a month that only had a hold comes back",
+   "steps": [
+    {
+     "do": "hold_and_release",
+     "month": "2027-04"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-03"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-08"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-04"
+    ],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "The end moves later: what a person cancelled stays cancelled and is named",
+   "steps": [
+    {
+     "do": "cancel_one",
+     "month": "2027-04"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-02"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-06"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": [
+     "2027-04"
+    ]
+   }
+  },
+  {
+   "name": "The end is taken away: a changed month comes back with its own amount",
+   "steps": [
+    {
+     "do": "change_one",
+     "month": "2027-03",
+     "amount": "1100"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-02"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-03"
+    ],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "Own amount before the end, then the repeat is changed after the end: the later word holds",
+   "steps": [
+    {
+     "do": "change_one",
+     "month": "2027-04",
+     "amount": "1100"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-02"
+    },
+    {
+     "do": "change_from",
+     "month": "2027-02",
+     "amount": "1200"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1200",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-04"
+    ],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "A break, later an end in the same repeat, then the end is taken away: only the months of the end come back",
+   "steps": [
+    {
+     "do": "change_one",
+     "month": "2027-08",
+     "amount": "1100"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-01"
+    },
+    {
+     "do": "goes_on_from",
+     "month": "2027-04"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-06"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-08"
+    ],
+    "stay_cancelled": [
+     "2027-02",
+     "2027-03"
+    ]
+   }
+  },
+  {
+   "name": "The months of a break lie after an end that is taken away: the break stays",
+   "steps": [
+    {
+     "do": "change_one",
+     "month": "2027-05",
+     "amount": "1100"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-05"
+    },
+    {
+     "do": "goes_on_from",
+     "month": "2027-09"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-04"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-05"
+    ],
+    "stay_cancelled": [
+     "2027-06",
+     "2027-07",
+     "2027-08"
+    ]
+   }
+  },
+  {
+   "name": "What an end cancelled before the month of the new beginning belongs to the break",
+   "steps": [
+    {
+     "do": "change_one",
+     "month": "2027-03",
+     "amount": "1100"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-01"
+    },
+    {
+     "do": "goes_on_from",
+     "month": "2027-05"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-06"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": [
+     "2027-02",
+     "2027-03",
+     "2027-04"
+    ]
+   }
+  },
+  {
+   "name": "1200 from August, an end in April, 1050 from February, then it goes on: 1050 in August",
+   "steps": [
+    {
+     "do": "change_from",
+     "month": "2027-08",
+     "amount": "1200"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-04"
+    },
+    {
+     "do": "change_from",
+     "month": "2027-02",
+     "amount": "1050"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1050",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "1200 from August, an end in April, then it goes on: 1200 in August",
+   "steps": [
+    {
+     "do": "change_from",
+     "month": "2027-08",
+     "amount": "1200"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-04"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1200",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "Again from a month that a person cancelled: refused, nothing changes",
+   "steps": [
+    {
+     "do": "cancel_one",
+     "month": "2027-03"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-01"
+    },
+    {
+     "do": "goes_on_from",
+     "month": "2027-03",
+     "refused": true
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     }
+    ]
+   }
+  },
+  {
+   "name": "The way out: open that month first, then again from it",
+   "steps": [
+    {
+     "do": "cancel_one",
+     "month": "2027-03"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-01"
+    },
+    {
+     "do": "goes_on_from",
+     "month": "2027-03",
+     "refused": true
+    },
+    {
+     "do": "open_one",
+     "month": "2027-03"
+    },
+    {
+     "do": "goes_on_from",
+     "month": "2027-03"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "It runs and nothing is cancelled: there is no break, refused",
+   "steps": [
+    {
+     "do": "goes_on_from",
+     "month": "2027-03",
+     "refused": true
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ]
+   }
+  },
+  {
+   "name": "A partly paid month comes back with its rest",
+   "steps": [
+    {
+     "do": "pay",
+     "month": "2027-02",
+     "amount": "400"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-01"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "600",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-02"
+    ],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "A paid month stays paid",
+   "steps": [
+    {
+     "do": "pay",
+     "month": "2027-02",
+     "amount": "1000"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-01"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "After opening a file nobody knows who cancelled: the end moves later, nothing is opened, all is named",
+   "steps": [
+    {
+     "do": "change_one",
+     "month": "2027-03",
+     "amount": "1100"
+    },
+    {
+     "do": "change_one",
+     "month": "2027-04",
+     "amount": "1100"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-02"
+    },
+    {
+     "do": "export_and_import"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-06"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": [
+     "2027-03",
+     "2027-04"
+    ]
+   }
+  },
+  {
+   "name": "A month whose payment was undone, that nobody changed, comes back",
+   "steps": [
+    {
+     "do": "pay",
+     "month": "2027-02",
+     "amount": "1000"
+    },
+    {
+     "do": "undo_payment",
+     "month": "2027-02"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-01"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-02"
+    ],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "Own amount, day 20 from January on after the end: the amount stays, the day is the later word",
+   "steps": [
+    {
+     "do": "change_one",
+     "month": "2027-04",
+     "amount": "1100"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-02"
+    },
+    {
+     "do": "change_from",
+     "month": "2027-01",
+     "day": 20
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 20
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 20
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 20
+     },
+     {
+      "month": "2027-04",
+      "amount": "1100",
+      "day": 20
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 20
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 20
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 20
+     },
+     {
+      "month": "2027-08",
+      "amount": "1000",
+      "day": 20
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 20
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 20
+     }
+    ],
+    "opened": [
+     "2027-04"
+    ],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "Partly paid, then 1200 from January on after the end: 1200 less what was paid",
+   "steps": [
+    {
+     "do": "pay",
+     "month": "2027-03",
+     "amount": "400"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-01"
+    },
+    {
+     "do": "change_from",
+     "month": "2027-01",
+     "amount": "1200"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "800",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1200",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-03"
+    ],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "More was paid than the later amount: nothing is owed, so the month stays as it is and is named",
+   "steps": [
+    {
+     "do": "pay",
+     "month": "2027-03",
+     "amount": "400"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-01"
+    },
+    {
+     "do": "change_from",
+     "month": "2027-01",
+     "amount": "300"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "300",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "300",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "300",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "300",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "300",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "300",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "300",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "300",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "300",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": [
+     "2027-03"
+    ]
+   }
+  },
+  {
+   "name": "An end moves earlier, then later, then goes away: what the first end had cancelled comes back too",
+   "steps": [
+    {
+     "do": "change_one",
+     "month": "2027-06",
+     "amount": "1100"
+    },
+    {
+     "do": "change_one",
+     "month": "2027-03",
+     "amount": "900"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-05"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-02"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-04"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-06"
+    ],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "1200 from August, the end moves from April to June, then goes away: 1200 in August",
+   "steps": [
+    {
+     "do": "change_from",
+     "month": "2027-08",
+     "amount": "1200"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-04"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-06"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1200",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "1200 from August, ended, moved later to September: August has 1200 at once",
+   "steps": [
+    {
+     "do": "change_from",
+     "month": "2027-08",
+     "amount": "1200"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-04"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-09"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1200",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "A change between two ends holds for what the first one had taken out",
+   "steps": [
+    {
+     "do": "change_from",
+     "month": "2027-08",
+     "amount": "1200"
+    },
+    {
+     "do": "change_one",
+     "month": "2027-07",
+     "amount": "700"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-06"
+    },
+    {
+     "do": "change_from",
+     "month": "2027-03",
+     "amount": "1050"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-04"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1050",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-07"
+    ],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "Opened again by a person after the end, then cancelled by them: it stays cancelled",
+   "steps": [
+    {
+     "do": "change_one",
+     "month": "2027-03",
+     "amount": "1100"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-02"
+    },
+    {
+     "do": "open_one",
+     "month": "2027-03"
+    },
+    {
+     "do": "cancel_one",
+     "month": "2027-03"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": [
+     "2027-03"
+    ]
+   }
+  },
+  {
+   "name": "Changed for later ones to the amount of the repeat: the planned 1200 is gone as well",
+   "steps": [
+    {
+     "do": "change_from",
+     "month": "2027-08",
+     "amount": "1200"
+    },
+    {
+     "do": "change_one",
+     "month": "2027-03",
+     "amount": "1100"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-04"
+    },
+    {
+     "do": "change_from",
+     "month": "2027-03",
+     "amount": "1000"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "From a file with a break: only the end is taken away, the break and what the end cancelled stay cancelled and are named",
+   "steps": [
+    {
+     "do": "change_one",
+     "month": "2027-08",
+     "amount": "1100"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-01"
+    },
+    {
+     "do": "goes_on_from",
+     "month": "2027-04"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-06"
+    },
+    {
+     "do": "export_and_import"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": [
+     "2027-02",
+     "2027-03",
+     "2027-08"
+    ]
+   }
+  },
+  {
+   "name": "From a file, everything that is cancelled is named, also what a payment had stored",
+   "steps": [
+    {
+     "do": "pay",
+     "month": "2027-02",
+     "amount": "1000"
+    },
+    {
+     "do": "undo_payment",
+     "month": "2027-02"
+    },
+    {
+     "do": "change_one",
+     "month": "2027-04",
+     "amount": "1100"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-01"
+    },
+    {
+     "do": "export_and_import"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1000",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": [
+     "2027-02",
+     "2027-04"
+    ]
+   }
+  },
+  {
+   "name": "Paid more than the entry, \"from the next one on\", while it is ended; another amount was planned from April: the later word holds",
+   "steps": [
+    {
+     "do": "change_from",
+     "month": "2027-04",
+     "amount": "1050"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-02"
+    },
+    {
+     "do": "pay_new_amount",
+     "month": "2027-01",
+     "amount": "1200"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-02",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1200",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "Paid more than the entry, \"from the next one on\", while it is ended; April had its own amount",
+   "steps": [
+    {
+     "do": "change_one",
+     "month": "2027-04",
+     "amount": "700"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-02"
+    },
+    {
+     "do": "pay_new_amount",
+     "month": "2027-01",
+     "amount": "1200"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-02",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1200",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-04"
+    ],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "Paid more than the entry, \"from the next one on\", then the end moves later to June",
+   "steps": [
+    {
+     "do": "change_from",
+     "month": "2027-04",
+     "amount": "1050"
+    },
+    {
+     "do": "change_one",
+     "month": "2027-05",
+     "amount": "700"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-02"
+    },
+    {
+     "do": "pay_new_amount",
+     "month": "2027-01",
+     "amount": "1200"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-06"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-02",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1200",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-05"
+    ],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "Paid less than the entry, \"from the next one on\", while it is ended; another amount was planned from April: the later word holds",
+   "steps": [
+    {
+     "do": "change_from",
+     "month": "2027-04",
+     "amount": "1050"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-02"
+    },
+    {
+     "do": "pay_new_amount",
+     "month": "2027-01",
+     "amount": "900"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-02",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "900",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "Paid less than the entry, \"from the next one on\", while it is ended; April had its own amount",
+   "steps": [
+    {
+     "do": "change_one",
+     "month": "2027-04",
+     "amount": "700"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-02"
+    },
+    {
+     "do": "pay_new_amount",
+     "month": "2027-01",
+     "amount": "900"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-02",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "900",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-04"
+    ],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "Paid less than the entry, \"from the next one on\", then the end moves later to June",
+   "steps": [
+    {
+     "do": "change_from",
+     "month": "2027-04",
+     "amount": "1050"
+    },
+    {
+     "do": "change_one",
+     "month": "2027-05",
+     "amount": "700"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-02"
+    },
+    {
+     "do": "pay_new_amount",
+     "month": "2027-01",
+     "amount": "900"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-06"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-02",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "900",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "900",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-05"
+    ],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "Paid exactly while it is ended: nothing is said about the later ones, so all is as planned",
+   "steps": [
+    {
+     "do": "change_from",
+     "month": "2027-04",
+     "amount": "1050"
+    },
+    {
+     "do": "change_one",
+     "month": "2027-05",
+     "amount": "700"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-02"
+    },
+    {
+     "do": "pay",
+     "month": "2027-01",
+     "amount": "1000"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "700",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1050",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1050",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-05"
+    ],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "Paid more, \"from the next one on\", and a month after the end is partly paid: 1200 less 400",
+   "steps": [
+    {
+     "do": "pay",
+     "month": "2027-04",
+     "amount": "400"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-02"
+    },
+    {
+     "do": "pay_new_amount",
+     "month": "2027-01",
+     "amount": "1200"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-02",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "800",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1200",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1200",
+      "day": 5
+     }
+    ],
+    "opened": [
+     "2027-04"
+    ],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "An own amount for one month, then the same amount from that month on",
+   "steps": [
+    {
+     "do": "change_one",
+     "month": "2027-03",
+     "amount": "1100"
+    },
+    {
+     "do": "change_from",
+     "month": "2027-03",
+     "amount": "1100"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1100",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": []
+   }
+  },
+  {
+   "name": "An own amount for one month, an end, then the same amount from that month on, then it goes on",
+   "steps": [
+    {
+     "do": "change_from",
+     "month": "2027-06",
+     "amount": "1300"
+    },
+    {
+     "do": "change_one",
+     "month": "2027-02",
+     "amount": "1100"
+    },
+    {
+     "do": "end_with",
+     "month": "2027-04"
+    },
+    {
+     "do": "change_from",
+     "month": "2027-02",
+     "amount": "1100"
+    },
+    {
+     "do": "goes_on"
+    }
+   ],
+   "expected": {
+    "open": [
+     {
+      "month": "2027-01",
+      "amount": "1000",
+      "day": 5
+     },
+     {
+      "month": "2027-02",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-03",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-04",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-05",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-06",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-07",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-08",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-09",
+      "amount": "1100",
+      "day": 5
+     },
+     {
+      "month": "2027-10",
+      "amount": "1100",
+      "day": 5
+     }
+    ],
+    "opened": [],
+    "stay_cancelled": []
+   }
+  }
+ ]
+}

@@ -51,8 +51,8 @@ test('NPK1. the build gives the same bytes twice, from the one engine and the sh
   const code = readFileSync(join(a, FILE), 'utf8')
   assert.ok(code === readFileSync(join(b, FILE), 'utf8'))
   assert.deepEqual(own, ['packages/mcp/main.ts', 'packages/mcp/package.json', 'src/chain/address.ts', 'src/chain/balance.ts', 'src/chain/keccak.ts', 'src/chain/rpc.ts', 'src/chain/transfers.ts', 'src/claims.ts', 'src/core.ts',
-    'src/local-mcp/format.ts', 'src/local-mcp/matching.ts', 'src/local-mcp/network.ts', 'src/local-mcp/networks.ts', 'src/local-mcp/server.ts', 'src/local-mcp/store.ts',
-    'src/local-mcp/tools.ts', 'src/local-mcp/workspace.ts', 'src/public-mcp/check-payment.ts', 'src/public-mcp/server.ts', 'src/records.ts', 'src/scenarios.ts'])
+    'src/local-mcp/format.ts', 'src/local-mcp/matching.ts', 'src/local-mcp/network.ts', 'src/local-mcp/networks.ts', 'src/local-mcp/repeating.ts', 'src/local-mcp/server.ts', 'src/local-mcp/store.ts',
+    'src/local-mcp/tools.ts', 'src/local-mcp/workspace.ts', 'src/public-mcp/check-payment.ts', 'src/public-mcp/server.ts', 'src/records.ts', 'src/repeats.ts', 'src/scenarios.ts'])
   assert.match(code, /^#!\/usr\/bin\/env node\n/)
   assert.deepEqual([...code.matchAll(/^import .* from ["']([^"']+)["']/gm)].map(m => m[1]), ['node:process', 'node:crypto', 'node:fs', 'node:os', 'node:path', 'node:dns', 'node:net'])
   // Of the last two only how names are looked up and how long a connection may take. Nothing is opened with them.

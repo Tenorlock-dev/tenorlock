@@ -1,4 +1,4 @@
-// The TENORLOCK records file, versions 1 and 2: one person's commitments, recorded payments, balances and reserves as JSON text.
+// The TENORLOCK records file, versions 1 to 3: one person's commitments, recorded payments, balances and reserves as JSON text.
 // Every program that opens or saves such a file uses this module, so there is one format and one set of checks.
 // Pure, like core.ts: no storage, no clock. It reads, checks and writes. Which rows count is decided elsewhere.
 //
@@ -15,20 +15,25 @@
 // things. Every earlier program refuses it as made by a newer version. Without them the file is version 1, the same text as before.
 // Budgets and money on hold were added later, under names that every earlier program refuses. They are written only when there
 // are any: a file without them is the same text as before and opens everywhere.
+// Version 3 has repeating commitments, as rules. It is written only while there is such a rule, and may have everything that version 2 has.
+// Every earlier program refuses it as made by a newer version: without the rules it would show too much money. The entries that nobody has
+// acted on are not in the file. repeats.ts works them out, the same ones in every program. A repeat that is over is not in the file either.
 // A program must decode a file strictly as UTF-8 (TextDecoder with fatal: true) and refuse what cannot be decoded.
 import { CATEGORIES, DomainError, STATUSES, parseAtomic, parseInstant, utcInstant, type Category, type Status } from './core.ts'
+import { MAX_DAYS_BEFORE, STEPS, entryOf, hasMonth, isMonth, monthIn, placesOf, ruleOf, sameRhythm, seriesOf, startFits, type Repeat } from './repeats.ts'
 
 export const RECORDS_FORMAT = 'tenorlock-records'
 export const RECORDS_VERSION = 1
 export const WALLET_VERSION = 2           // only for a file that says something about a wallet, or that is a part; writeRecords() chooses
+export const REPEATS_VERSION = 3          // only for a file with repeating commitments
 export const RECORDS_SCALE = 18            // every amount: whole number as text, 1 = 0.000000000000000001 of the unit
 export const MAX_LABEL = 60                // characters, the same in every program
 export const MAX_ACCOUNTS = 100
 export const MAX_ROWS = 10_000             // commitments and payments, each
-export const MAX_FEW = 1000              // budgets and holds, each
+export const MAX_FEW = 1000              // budgets, holds and repeats, each
 export const MAX_HOLD_MS = 86_400_000    // a hold ends after at most 24 hours
-export const MAX_FILE_LENGTH = 14_000_000  // characters of the whole text, checked before anything is parsed; a full file has about 13 million
-export const MAX_DEPTH = 8                 // lists and entries inside each other. This version needs 4; the rest is for a newer one to be recognised
+export const MAX_FILE_LENGTH = 16_000_000  // characters of the whole text, checked before anything is parsed; a full file has at most about 14 million
+export const MAX_DEPTH = 8                 // lists and entries inside each other. This one needs 4; the rest is for a newer one to be recognised
 export const MAX_REVISION = 1_000_000_000_000   // far below the highest whole number, so that the next save is always possible
 export const CLOCK_TOLERANCE_MS = 300_000  // two computers rarely agree exactly on the time
 
@@ -84,16 +89,17 @@ export type Hold = {
 // Between two programs it proves nothing. Both go on counting from the same file, so neither the higher number nor the later
 // saved_at shows which set is newer or what the other one lacks. compareRecords() shows that.
 export type Records = {
-  format: typeof RECORDS_FORMAT, version: typeof RECORDS_VERSION | typeof WALLET_VERSION, scale: typeof RECORDS_SCALE,
+  format: typeof RECORDS_FORMAT, version: typeof RECORDS_VERSION | typeof WALLET_VERSION | typeof REPEATS_VERSION, scale: typeof RECORDS_SCALE,
   workspace_id: string, revision: number, saved_at: string, accounts: Account[], commitments: Commitment[], payments: Payment[],
   budgets?: Budget[], holds?: Hold[],                                                // left out when there are none
+  repeats?: Repeat[],                                                                // the same. Only in version 3; the type is in repeats.ts
   trial_network?: Network                                                            // only of a test network, and only if no account says it: the figures are from a trial, not real money
   left_out?: string[]                                                                // this file has one currency; the records it came from also have these
 }
 
 // What a valid file may contain beyond one open account with dated commitments and their payments.
 export const FEATURES = ['undated_commitments', 'payments_in_doubt', 'payments_without_commitment', 'several_units',
-  'several_accounts_in_one_unit', 'closed_accounts', 'settled_without_payment', 'holds', 'budgets', 'wallet_readings', 'payment_matches', 'payments_elsewhere', 'left_out', 'trial_network'] as const
+  'several_accounts_in_one_unit', 'closed_accounts', 'settled_without_payment', 'holds', 'budgets', 'wallet_readings', 'payment_matches', 'payments_elsewhere', 'left_out', 'trial_network', 'repeats'] as const
 export type Feature = typeof FEATURES[number]
 // Names kept free for later. No program can read them yet, so a file that uses one is refused whatever the program supports.
 export const RESERVED = ['wallet_accounts', 'payment_references', 'import_sources'] as const
@@ -102,7 +108,7 @@ export type Limit = 'decimals' | 'open_commitments'
 
 export type Program = {supports: readonly Feature[], maxDecimals?: number, maxOpenCommitments?: number}
 export type Contents = {
-  accounts: number, units: string[], commitments: Record<Status, number>, payments: Record<Payment['status'], number>, budgets?: number, holds?: number, network?: Network, left_out?: string[],
+  accounts: number, units: string[], commitments: Record<Status, number>, payments: Record<Payment['status'], number>, budgets?: number, holds?: number, repeats?: number, network?: Network, left_out?: string[],
   decimals: number, features: Feature[],
   times_in_future: string[],   // the places of all times but due dates that lie ahead of now: "check the clock of this computer"
   balance_needed: string[]     // the accounts whose balance still counts an undone payment and must be entered again
@@ -113,7 +119,8 @@ export type RefusalCode = 'too_large' | 'not_json' | 'duplicate_field' | 'not_re
   'invalid_label' | 'contradiction' | 'unsupported'
 // field: where the fault is, such as "commitments[2].due_at". names: only with 'unsupported', everything the program cannot read.
 // found: the same names with the number of entries that need them, and the place of the first one.
-//   decimals: the amounts with too many places. open_commitments: all open ones, and the first one that is too much.
+//   decimals: the amounts with too many places. open_commitments: all open ones, and the first one that is too much. A repeat counts as one,
+//   with all its entries: see placesOf().
 export type Found = {name: Feature | Reserved | Limit, count: number, first: string}
 export type Refusal = {ok: false, code: RefusalCode, field: string | null, names: Found['name'][], found?: Found[]}
 export type ReadResult = {ok: true, records: Records, contents: Contents} | Refusal
@@ -201,7 +208,7 @@ function walk(text: string, names: boolean): void {
 function checkHead(value: unknown): void {
   if (!isObject(value) || value.format !== RECORDS_FORMAT) return refuse('not_records')
   if (!Number.isSafeInteger(value.version) || (value.version as number) < 1) refuse('invalid_version', 'version')
-  if ((value.version as number) > WALLET_VERSION) refuse('newer_version', 'version')
+  if ((value.version as number) > REPEATS_VERSION) refuse('newer_version', 'version')
 }
 
 const HOLD_CONFLICTS = ['other_hold', 'late', 'separate_payment']     // these only arise with holds
@@ -211,8 +218,8 @@ type Fields = Record<string, Check>
 type ReservedFields = Record<string, Reserved | Feature>
 
 // Checks a whole value and returns a clean copy in a fixed order. Throws Refused for the first fault.
-// knows: whether the program uses holds, and budgets. If not, they are named as such and nothing is said about what is inside.
-type Knows = {holds: boolean, budgets: boolean}
+// knows: whether the program uses holds, budgets and repeats. If not, they are named as such and nothing is said about what is inside.
+type Knows = {holds: boolean, budgets: boolean, repeats: boolean}
 function check(value: unknown, now: string, knows: Knows): {records: Records, contents: Contents, found: Found[], amounts: Place[], open: string[]} {
   const latest = utcInstant(now) + CLOCK_TOLERANCE_MS
   const times_in_future: string[] = []
@@ -242,8 +249,8 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
   }
   const unit: Check = (v, at) => { if (typeof v !== 'string' || !/^[A-Z][A-Z0-9]{0,9}$/.test(v)) refuse('invalid_unit', at) }
   const label: Check = (v, at) => { if (labelProblem(v)) refuse('invalid_label', at) }
-  // What only version 2 has. In version 1 these names are as unknown as they are to an earlier program.
-  const wallet = isObject(value) && value.version === WALLET_VERSION
+  // What only version 2 or 3 has. In version 1 these names are as unknown as they are to an earlier program.
+  const wallet = isObject(value) && (value.version === WALLET_VERSION || value.version === REPEATS_VERSION), repeating = isObject(value) && value.version === REPEATS_VERSION
   // The currencies that this file does not hold, each once.
   const others: Check = (v, at) => {
     list(MAX_ACCOUNTS - 1, unit)(v, at)
@@ -252,6 +259,9 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
     if (twice >= 0) refuse('contradiction', `${at}[${twice}]`)
   }
   const day: Check = (v, at) => { if (typeof v !== 'string') refuse('invalid_time', at); past(v + 'T00:00:00Z', at) }
+  const calendarDay: Check = (v, at) => { if (typeof v !== 'string') refuse('invalid_time', at); instant(v + 'T00:00:00Z', at) }
+  const month: Check = (v, at) => { if (!isMonth(v)) refuse('invalid_time', at) }
+  const between = (least: number, most: number): Check => (v, at) => { if (!Number.isSafeInteger(v) || (v as number) < least || (v as number) > most) refuse('invalid_value', at) }
   const period: Check = (v, at) => { if (typeof v !== 'string' || !/^(all|undated|[0-9]{4}-(0[1-9]|1[0-2]))$/.test(v)) refuse('invalid_value', at) }
   const duration = (least: number): Check => (v, at) => { if (!Number.isSafeInteger(v) || (v as number) < least || (v as number) > MAX_HOLD_MS) refuse('invalid_value', at) }
 
@@ -286,7 +296,7 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
 
   checkHead(value)
   object({
-    format: oneOf([RECORDS_FORMAT]), version: oneOf([RECORDS_VERSION, WALLET_VERSION]), scale: oneOf([RECORDS_SCALE]),
+    format: oneOf([RECORDS_FORMAT]), version: oneOf([RECORDS_VERSION, WALLET_VERSION, REPEATS_VERSION]), scale: oneOf([RECORDS_SCALE]),
     workspace_id: id('wsp'), revision: counter, saved_at: past,
     accounts: list(MAX_ACCOUNTS, object({
       id: id('acc'), unit, label: orNull(label), is_default: oneOf([true, false]), status: oneOf(['open', 'closed']), revision: counter, created_at: past,
@@ -305,7 +315,7 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
       in_balance: oneOf(['yes', 'no', 'unknown']), status: oneOf(['recorded', 'voided']), revision: counter, created_at: past,
       conflict: (v, at) => { if (!knows.holds && HOLD_CONFLICTS.includes(v as string)) reserve('holds', at); else oneOf([null, 'already_settled', ...HOLD_CONFLICTS])(v, at) }
     }, {external_ref: 'payment_references', ...noBudget, ...(knows.holds ? {} : {hold_id: 'holds'})}, {...onBudget, ...(knows.holds ? {hold_id: ended} : {}), ...(wallet ? {match: object({day}), paid_elsewhere: oneOf([true])} : {})}))
-  }, {...(knows.holds ? {} : {holds: 'holds'}), ...(knows.budgets ? {} : {budgets: 'budgets'})}, {
+  }, {...(knows.holds ? {} : {holds: 'holds'}), ...(knows.budgets ? {} : {budgets: 'budgets'}), ...(repeating && !knows.repeats ? {repeats: 'repeats'} : {})}, {
     ...(wallet && {left_out: others, trial_network: oneOf(Object.keys(NETWORKS).filter(isTestNetwork))}),
     ...(knows.budgets && {budgets: list(MAX_FEW, object({
       id: id('bud'), unit, account_id: orNull(id('acc')), label: orNull(label), limit_amount: amount, period: oneOf(['once', 'month']), status: oneOf(['open', 'closed']),
@@ -314,16 +324,21 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
     ...(knows.holds && {holds: list(MAX_FEW, object({
       id: id('hld'), account_id: id('acc'), amount: aboveZero, commitment_id: orNull(id('obl')), budget_id: knows.budgets ? orNull(id('bud')) : unknown('budgets'), budget_period: knows.budgets ? orNull(period) : unknown('budgets'),
       state: oneOf(['active', 'paying']), ttl_ms: duration(1), left_ms: duration(0), newer_balance: oneOf([true, false]), label: orNull(label), revision: counter, created_at: past
-    }))})
+    }))}),
+    ...(repeating && knows.repeats && {repeats: list(MAX_FEW, object({
+      id: id('rep'), account_id: id('acc'), category: oneOf(CATEGORIES), amount: aboveZero, label: orNull(label), every_months: oneOf(STEPS), day: between(1, 31), first: month, last: orNull(month),
+      days_before: between(1, MAX_DAYS_BEFORE), revision: counter, created_at: past
+    }, knows.budgets ? {} : {budget_id: 'budgets'}, {counts_from: calendarDay, ...(knows.budgets ? {budget_id: id('bud')} : {})}))})
   })(value, '')
-  const file = value as unknown as Records, allBudgets = knows.budgets ? file.budgets ?? [] : [], allHolds = knows.holds ? file.holds ?? [] : []
+  const file = value as unknown as Records, allBudgets = knows.budgets ? file.budgets ?? [] : [], allHolds = knows.holds ? file.holds ?? [] : [], allRepeats = repeating && knows.repeats ? file.repeats ?? [] : []
 
   // Links between the rows. Each fault names the row that points to the wrong place.
   const accounts = new Map<string, Account>(), commitments = new Map<string, Commitment>(), payments = new Set<string>()
   const network = wallet ? file.accounts.find(a => a.network)?.network : undefined
   const left_out = wallet && file.left_out ? [...file.left_out].sort() : null
   if (file.trial_network && network) refuse('contradiction', 'trial_network')
-  if (wallet && !network && !left_out && !file.trial_network) refuse('contradiction', 'version')  // such a file is version 1, so it opens everywhere
+  if (wallet && !repeating && !network && !left_out && !file.trial_network) refuse('contradiction', 'version')  // such a file is version 1, so it opens everywhere
+  if (repeating && !file.repeats?.length) refuse('contradiction', 'version')                                    // the same: version 1 or 2
   if (left_out && new Set(file.accounts.map(a => a.unit)).size !== 1) refuse('contradiction', 'left_out')
   if (left_out) { const here = file.left_out!.indexOf(file.accounts[0].unit); if (here >= 0) refuse('contradiction', `left_out[${here}]`) }
   const defaults = new Set<string>(), paid = new Set<string>(), toCorrect = new Set<string>()
@@ -401,6 +416,30 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
     if (h.newer_balance && (h.state !== 'paying' || account.balance === null)) refuse('contradiction', at + '.newer_balance')
   })
 
+  // A repeat: its ID says its first month, its last month is one of its months, and two rules of one repeat have one rhythm and no month in common.
+  // An entry of a repeat that is stored belongs to the same account, and its ID ends with a month.
+  const series = new Map<string, Repeat[]>()
+  allRepeats.forEach((r, i) => {
+    const at = `repeats[${i}]`, others = series.get(seriesOf(r.id)) ?? []
+    if (allRepeats.findIndex(x => x.id === r.id) < i) refuse('duplicate_id', at + '.id')
+    if (monthIn(r.id) !== r.first) refuse('contradiction', at + '.first')
+    if (r.last !== null && !hasMonth({...r, last: null}, r.last)) refuse('contradiction', at + '.last')
+    if (!startFits(r)) refuse('contradiction', at + '.counts_from')
+    if (!accounts.has(r.account_id) || others.some(x => x.account_id !== r.account_id)) refuse(accounts.has(r.account_id) ? 'contradiction' : 'unknown_reference', at + '.account_id')
+    if (others.some(x => !sameRhythm(x, r))) refuse('contradiction', at + '.every_months')
+    if (others.some(x => (x.last === null || r.first <= x.last) && (r.last === null || x.first <= r.last))) refuse('contradiction', at + '.first')
+    if (knows.budgets && r.budget_id) {
+      const b = budgets.get(r.budget_id) ?? refuse('unknown_reference', at + '.budget_id')
+      if (b.unit !== unitOf(r.account_id) || (b.account_id !== null && b.account_id !== r.account_id)) refuse('contradiction', at + '.budget_id')
+    }
+    series.set(seriesOf(r.id), [...others, r])
+  })
+  if (series.size) file.commitments.forEach((c, i) => {
+    const rules = series.get(seriesOf(c.id))
+    if (rules && monthIn(c.id) === null) refuse('contradiction', `commitments[${i}].id`)
+    if (rules && rules[0].account_id !== c.account_id) refuse('contradiction', `commitments[${i}].account_id`)
+  })
+
   const where = <T>(rows: T[], name: string, test: (row: T, i: number) => boolean) => rows.flatMap((row, i) => test(row, i) ? [`${name}[${i}]`] : [])
   const units = [...new Set(file.accounts.map(a => a.unit))]
   const uses: Record<Feature, string[]> = {
@@ -416,10 +455,11 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
     wallet_readings: where(file.accounts, 'accounts', a => !!a.network),
     payment_matches: where(file.payments, 'payments', p => !!p.match),
     payments_elsewhere: where(file.payments, 'payments', p => !!p.paid_elsewhere),
-    left_out: (left_out ?? []).map((_, i) => `left_out[${i}]`), trial_network: file.trial_network ? ['trial_network'] : []
+    left_out: (left_out ?? []).map((_, i) => `left_out[${i}]`), trial_network: file.trial_network ? ['trial_network'] : [],
+    repeats: where(allRepeats, 'repeats', () => true)
   }
   const found: Found[] = [
-    ...(['holds', 'budgets', ...RESERVED] as const).flatMap(name => { const r = reserved.get(name); return r ? [{name, count: r.listed ?? r.rows.size, first: r.first}] : [] }),
+    ...(['holds', 'budgets', 'repeats', ...RESERVED] as const).flatMap(name => { const r = reserved.get(name); return r ? [{name, count: r.listed ?? r.rows.size, first: r.first}] : [] }),
     ...FEATURES.filter(f => uses[f].length).map(name => ({name, count: uses[name].length, first: uses[name][0]}))
   ]
   const amounts: Place[] = []
@@ -429,6 +469,7 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
   file.payments.forEach((p, i) => { add(p.amount, `payments[${i}].amount`); add(p.covered, `payments[${i}].covered`) })
   allBudgets.forEach((b, i) => add(b.limit_amount, `budgets[${i}].limit_amount`))
   allHolds.forEach((h, i) => add(h.amount, `holds[${i}].amount`))
+  allRepeats.forEach((r, i) => add(r.amount, `repeats[${i}].amount`))
   const contents: Contents = {
     accounts: file.accounts.length, units: units.sort(),
     commitments: {open: 0, settled: 0, cancelled: 0}, payments: {recorded: 0, voided: 0},
@@ -441,11 +482,12 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
   if (left_out) contents.left_out = left_out
   if (allBudgets.length) contents.budgets = allBudgets.length
   if (allHolds.length) contents.holds = allHolds.length
+  if (allRepeats.length) contents.repeats = allRepeats.length
 
   // A copy with a fixed order of fields, so the same records always give the same text.
   const counted = (row: {budget_id?: string | null, budget_period?: string | null}) => row.budget_id ? {budget_id: row.budget_id, budget_period: row.budget_period!} : {}
   const records: Records = {
-    format: RECORDS_FORMAT, version: network || left_out || file.trial_network ? WALLET_VERSION : RECORDS_VERSION, scale: RECORDS_SCALE, workspace_id: file.workspace_id, revision: file.revision, saved_at: file.saved_at,
+    format: RECORDS_FORMAT, version: allRepeats.length ? REPEATS_VERSION : network || left_out || file.trial_network ? WALLET_VERSION : RECORDS_VERSION, scale: RECORDS_SCALE, workspace_id: file.workspace_id, revision: file.revision, saved_at: file.saved_at,
     ...(left_out ? {left_out} : {}), ...(file.trial_network ? {trial_network: file.trial_network} : {}),
     accounts: file.accounts.map(a => ({
       id: a.id, unit: a.unit, label: a.label, is_default: a.is_default, status: a.status, revision: a.revision, created_at: a.created_at,
@@ -468,9 +510,13 @@ function check(value: unknown, now: string, knows: Knows): {records: Records, co
     ...(allHolds.length ? {holds: allHolds.map(h => ({
       id: h.id, account_id: h.account_id, amount: h.amount, commitment_id: h.commitment_id, budget_id: h.budget_id, budget_period: h.budget_period, state: h.state,
       ttl_ms: h.ttl_ms, left_ms: h.left_ms, newer_balance: h.newer_balance, label: h.label, revision: h.revision, created_at: h.created_at
+    }))} : {}),
+    ...(allRepeats.length ? {repeats: allRepeats.map(r => ({
+      id: r.id, account_id: r.account_id, category: r.category, amount: r.amount, label: r.label, every_months: r.every_months, day: r.day, first: r.first, last: r.last, days_before: r.days_before,
+      ...(r.counts_from ? {counts_from: r.counts_from} : {}), ...(r.budget_id ? {budget_id: r.budget_id} : {}), revision: r.revision, created_at: r.created_at
     }))} : {})
   }
-  return {records, contents, found, amounts, open: where(file.commitments, 'commitments', c => c.status === 'open')}
+  return {records, contents, found, amounts, open: placesOf(file.commitments, allRepeats)}
 }
 
 const failed = (error: unknown): Refusal => {
@@ -490,9 +536,9 @@ export function readRecords(text: string, program: Program, now: string): ReadRe
     try { value = JSON.parse(body) } catch { refuse('not_json') }    // foreign, damaged or cut off
     checkHead(value)
     walk(body, true)
-    const {records, contents, found, amounts, open} = check(value, now, {holds: program.supports.includes('holds'), budgets: program.supports.includes('budgets')})
+    const {records, contents, found, amounts, open} = check(value, now, {holds: program.supports.includes('holds'), budgets: program.supports.includes('budgets'), repeats: program.supports.includes('repeats')})
     const missing = found.filter(f => isReserved(f) || !(program.supports as readonly string[]).includes(f.name))
-    const {maxDecimals = RECORDS_SCALE, maxOpenCommitments = MAX_ROWS} = program
+    const {maxDecimals = RECORDS_SCALE, maxOpenCommitments = Infinity} = program
     const finer = amounts.filter(a => decimalsUsed(a.value) > maxDecimals)
     if (finer.length) missing.push({name: 'decimals', count: finer.length, first: finer[0].at})
     if (open.length > maxOpenCommitments) missing.push({name: 'open_commitments', count: open.length, first: open[maxOpenCommitments]})
@@ -504,7 +550,9 @@ export function readRecords(text: string, program: Program, now: string): ReadRe
 // and a row with something the file has no place for is refused instead of losing it. The version follows from what is in it.
 export function writeRecords(value: Records, now: string): WriteResult {
   try {
-    const {records, contents, found} = check({...value, version: value.left_out || value.trial_network || Array.isArray(value.accounts) && value.accounts.some(a => a?.network) ? WALLET_VERSION : RECORDS_VERSION}, now, {holds: true, budgets: true})
+    const {repeats, ...rest} = value, repeating = repeats !== undefined && !(Array.isArray(repeats) && !repeats.length)   // an empty list is left out
+    const version = repeating ? REPEATS_VERSION : value.left_out || value.trial_network || Array.isArray(value.accounts) && value.accounts.some(a => a?.network) ? WALLET_VERSION : RECORDS_VERSION
+    const {records, contents, found} = check({...rest, version, ...(repeating && {repeats})}, now, {holds: true, budgets: true, repeats: true})
     if (found.some(isReserved)) return unsupported(found.filter(isReserved))
     return {ok: true, text: JSON.stringify(records, null, 2) + '\n', contents}   // always shorter than MAX_FILE_LENGTH, see the row limits
   } catch (error) { return failed(error) }
@@ -516,11 +564,13 @@ export function writeRecords(value: Records, now: string): WriteResult {
 // `fields` names what a person entered or what counts, such as 'outstanding' or 'balance.amount'. The bookkeeping (revision and the
 // times of saving) is left out: two sets that differ in nothing else are the same records. Two times of saving do count, because
 // they stand in for a date nobody stated: 'balance.recorded_at' where as_of is null in both, 'created_at' where paid_at is.
+// An entry of a repeat that is stored in one set and only follows from the rule in the other is the same entry: it is compared with what the
+// rule says there. So a month that was paid in one of them shows as a difference of that month, not as a month that the other one lacks.
 export type Difference<T> = {first: T, second: T, fields: string[]}
 export type Compared<T> = {only_first: T[], only_second: T[], different: Difference<T>[]}
 export type Comparison = {
   same: boolean, same_workspace: boolean, accounts: Compared<Account>, commitments: Compared<Commitment>, payments: Compared<Payment>,
-  budgets?: Compared<Budget>, holds?: Compared<Hold>                                 // only if one of the two sets has any
+  budgets?: Compared<Budget>, holds?: Compared<Hold>, repeats?: Compared<Repeat>     // only if one of the two sets has any
 }
 export function compareRecords(first: Records, second: Records): Comparison {
   const compare = <T extends {id: string}>(a: T[], b: T[], view: (row: T, other: T) => Record<string, unknown>): Compared<T> => {
@@ -541,12 +591,22 @@ export function compareRecords(first: Records, second: Records): Comparison {
     'balance.amount': a.balance?.amount ?? null, 'balance.as_of': a.balance?.as_of ?? null,
     'balance.recorded_at': a.balance?.as_of === null && other.balance?.as_of === null ? a.balance.recorded_at : null, 'reserve.amount': a.reserve?.amount ?? null,
     'balance.source': a.balance?.source ?? null, network: a.network ?? null, failed_reading: a.failed_reading ? `${a.failed_reading.at} ${a.failed_reading.reason}` : null}))
-  const commitments = compare(first.commitments, second.commitments, ({revision, created_at, ...c}, other) => ({...c, ...budgetOf(c, other)}))
+  const filled = (set: Records, other: Records) => {
+    const have = new Set(set.commitments.map(c => c.id))
+    return [...set.commitments, ...other.commitments.flatMap(c => {
+      const r = have.has(c.id) || !set.repeats ? null : ruleOf(set.repeats, c.id)
+      if (!r) return []
+      const {budget_id, budget_period, from_hold, ...entry} = entryOf(r, monthIn(c.id)!, set.budgets)
+      return [{...entry, ...(budget_id ? {budget_id, budget_period: budget_period!} : {})} as Commitment]
+    })]
+  }
+  const commitments = compare(filled(first, second), filled(second, first), ({revision, created_at, ...c}, other) => ({...c, ...budgetOf(c, other)}))
   const payments = compare(first.payments, second.payments, ({revision, created_at, match, paid_elsewhere, ...p}, other) => ({...p, ...budgetOf(p, other),
     ...(match || other.match ? {match: match?.day ?? null} : {}), ...(paid_elsewhere || other.paid_elsewhere ? {paid_elsewhere: !!paid_elsewhere} : {}), created_at: p.paid_at === null && other.paid_at === null ? created_at : null}))
   const budgets = first.budgets || second.budgets ? compare(first.budgets ?? [], second.budgets ?? [], ({revision, created_at, ...b}) => b) : null
   // The time left always differs.
   const holds = first.holds || second.holds ? compare(first.holds ?? [], second.holds ?? [], ({revision, created_at, ttl_ms, left_ms, ...h}) => h) : null
-  const same = [accounts, commitments, payments, budgets, holds].every(c => !c || !c.only_first.length && !c.only_second.length && !c.different.length)
-  return {same, same_workspace: first.workspace_id === second.workspace_id, accounts, commitments, payments, ...(budgets && {budgets}), ...(holds && {holds})}
+  const repeats = first.repeats || second.repeats ? compare(first.repeats ?? [], second.repeats ?? [], ({revision, created_at, ...r}) => ({...r, budget_id: r.budget_id ?? null, counts_from: r.counts_from ?? null})) : null
+  const same = [accounts, commitments, payments, budgets, holds, repeats].every(c => !c || !c.only_first.length && !c.only_second.length && !c.different.length)
+  return {same, same_workspace: first.workspace_id === second.workspace_id, accounts, commitments, payments, ...(budgets && {budgets}), ...(holds && {holds}), ...(repeats && {repeats})}
 }

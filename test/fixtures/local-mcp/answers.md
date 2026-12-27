@@ -66,7 +66,7 @@ Saved: the commitment of 20 USD is cancelled. Available in USD is unknown: no ba
 [refused] Not done. status: The commitment is already in this state. Listed: commitment obl-3 of 20, cancelled, revision 2. No balance is saved.
 
 > update_commitment {"commitment_id":"obl-3","revision":2,"amount":"3"}
-[refused] Not done. commitment_id: This commitment is paid or cancelled. Only its label can be removed. Listed: commitment obl-3 of 20, cancelled, revision 2. No balance is saved.
+[refused] Not done. commitment_id: This commitment is paid or cancelled. Only its label can be removed. If it was paid and the amount or the day is wrong, take the payment back with undo_payment and record it again. If it was cancelled, open it again with set_commitment_status first. Listed: commitment obl-3 of 20, cancelled, revision 2. No balance is saved.
 
 > update_commitment {"commitment_id":"obl-3","revision":2,"remove":["label"]}
 Saved: the label of this cancelled commitment is removed, revision 3. The old label is gone from the file and its backups, but not from records files made earlier. Available in USD is unknown: no balance and no reserve saved. Committed 780 USD (3 commitments).
@@ -796,7 +796,7 @@ Held: hold hld-14 of 250 USD "January", active, ends in 60 minutes. An open comm
 Started: hold hld-14 of 250 USD "January", paying. It stays on hold until the payment is recorded or the hold is released. Also saved with the same amount: payment pay-13 "tax" of 250 USD (date not stated), recorded on 2026-12-23 at 12:00 UTC by "Booker"; commitment obl-13 "Tax" of 250 USD, due 2027-01-31, still open. If one of them is for the same thing, do not pay and ask the user. If the user has agreed to this payment, it can be made now, once, outside of TENORLOCK. Then use record_payment with this hold_id, or release_hold if nothing was paid. Available = balance 5000 USD (date not stated, saved 2026-12-23) - committed 850 USD (2 commitments) - held 250 USD - paid but not in the balance 650 USD - reserve 0 USD = 3250 USD. <hold notice>
 
 > check_with_records {"unit":"USD","amount":"250"}
-The payment of 250 USD fits: 3000 USD would be left above the reserve. Available = balance 5000 USD (date not stated, saved 2026-12-23) - committed 850 USD (2 commitments) - held 250 USD - paid but not in the balance 650 USD - reserve 0 USD = 3250 USD. <notice>
+An open commitment of the same amount is saved: commitment obl-13 "Tax" of 250 USD, due 2027-01-31. If this payment is for it, ask again with that commitment_id, or it counts twice. The payment of 250 USD fits: 3000 USD would be left above the reserve. Available = balance 5000 USD (date not stated, saved 2026-12-23) - committed 850 USD (2 commitments) - held 250 USD - paid but not in the balance 650 USD - reserve 0 USD = 3250 USD. <notice>
 
 > hold_funds {"commitment_id":"obl-13","amount":"250"}
 [refused] Not done. commitment_id: This commitment is already recorded as paid, see below. Do not pay. Nothing was changed. Tell the user. If that payment was never made, take it back with undo_payment first. Listed: payment pay-14 of 250 (date not stated); commitment obl-13 of 0, settled, revision 2. Saved now: balance 5000 USD, date not stated, balance_number 1.
@@ -858,7 +858,7 @@ Started: hold hld-20 of 700 USD, paying. It stays on hold until the payment is r
 ## A balance that may be from the day before
 
 > record_payment {"unit":"USD","amount":"200","in_balance":"yes","balance_number":1,"date":"2027-03-10"}
-[refused] Not done. still_included: The saved balance may be from the day before this payment. Only days are known, and they differ between time zones. Nothing was saved. Ask the user whether the balance was read after this payment. Only if it was, send still_included true. If it was not, send in_balance "no". Saved now: balance 800 USD, date 2027-03-09 or 2027-03-10, balance_number 1.
+[refused] Not done. still_included: The saved balance may be from the day before this payment. Only days are known, and they differ between time zones. Nothing was saved. Ask the user whether the balance was read after this payment. Only if it was, send still_included true. If it was not, send in_balance "no". If it was paid from another account, send in_balance "yes" and leave out the date. Saved now: balance 800 USD, date 2027-03-09 or 2027-03-10, balance_number 1.
 
 ## Long lists
 

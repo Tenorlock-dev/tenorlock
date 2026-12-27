@@ -8,7 +8,8 @@ import { basename, dirname, isAbsolute, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { holdsNow, type Book, type Uptime } from '../claims.ts'
 import { labelProblem } from '../records.ts'
-import { APPLICATION_ID, FORMAT, FORMAT_1 } from './format.ts'
+import { STEPS as RHYTHMS, entryOf, hasMonth, isMonth, monthIn, ruleOf, sameRhythm, seriesOf, startFits, withRepeats, type Entry, type Filled, type Repeat } from '../repeats.ts'
+import { APPLICATION_ID, FORMAT, FORMAT_1, FORMAT_2, REPEATS_FORMAT } from './format.ts'
 
 export type Row = Record<string, any>
 export type StoreCode = 'busy' | 'foreign_file' | 'newer_format' | 'damaged' | 'cannot_open' | 'cannot_save' | 'invalid_folder' | 'invalid_agent' | 'old_node'
@@ -19,7 +20,7 @@ export class StoreError extends Error {
 }
 
 export const FILE = 'workspace.db', VARIABLE = 'TENORLOCK_DATA_DIR', AGENT_VARIABLE = 'TENORLOCK_AGENT'
-export const NO_HASH = '0'.repeat(64)
+export const NO_HASH = '0'.repeat(64), SERIES = 24            // the characters of an ID that all rules and entries of a repeat share
 const KEPT_BACKUPS = 2, WAIT_MS = 5000
 
 // The usual place for the data of a program on each system. The variable names another folder.
@@ -58,6 +59,7 @@ function named(e: unknown, saving: boolean): unknown {
   const n = errcode(e), io = (e as {code?: unknown} | null)?.code
   if (n === 11) return new StoreError('damaged', e)
   if (n === 26) return new StoreError('foreign_file', e)
+  if ((e as {code?: unknown} | null)?.code === 'ERR_OUT_OF_RANGE') return new StoreError('damaged', e)      // a whole number that is too large to be read exactly
   if (n === 8 || n === 10 || n === 13 || n === 14) return new StoreError(saving ? 'cannot_save' : 'cannot_open', e)
   if (typeof io === 'string' && /^E(ACCES|PERM|ROFS|NOSPC|DQUOT|IO|NOTDIR|ISDIR|NOENT|EXIST|LOOP|NAMETOOLONG|MFILE|NFILE|FBIG)$/.test(io)) return new StoreError(saving ? 'cannot_save' : 'cannot_open', e)
   return e
@@ -94,18 +96,25 @@ export type Tx = {
   now: string, ms: number, up: Uptime, run_id: string, agent: string | null, created: boolean,
   noticed: boolean,                                                 // while reading: a hold is no longer as it is stored
   all(sql: string, ...values: any[]): Row[], get(sql: string, ...values: any[]): Row | undefined, run(sql: string, ...values: any[]): number,
-  revision: {changed: boolean, set: number | null},                 // set: the number an opened records file brings with it
-  insert(table: Table, row: Row, kind?: string): Row, change(table: Table, id: string, patch: Row, kind: string): Row, book(): Book
+  revision: {changed: boolean, set: number | null, rules: boolean},                 // set: the number an opened records file brings with it
+  insert(table: Table, row: Row, kind?: string): Row, change(table: Table, id: string, patch: Row, kind: string): Row,
+  // stored: the rows as they are. For everything that changes one of them. repeats: the rules that are running.
+  // filled: the same with the entries of repeats that count now, and those to come. For every question and every figure. include: entries
+  // that the question is about. book: the rows of filled. commitment: a stored one, or an entry as its rule says it.
+  stored(): Book, repeats(): Repeat[], filled(include?: readonly (string | null)[]): Filled, book(include?: readonly (string | null)[]): Book, commitment(id: string): Row | undefined
 }
+// Thrown when something is to be saved that the format of the file has no place for yet. The call is then undone, the file is changed, and
+// the call is made again.
+class FormatNeeded extends Error { to: number; constructor(to: number) { super('another format is needed'); this.to = to } }
 // In the field for the transaction of a payment: it was not paid from the wallet of its account, so there is none to look for.
 export const ELSEWHERE = 'elsewhere'
 // Only of a payment that counts, and only with "yes". A program before 0.5.0 leaves the mark on a payment that it takes back or answers
 // anew; there it says nothing any more.
 export const paidElsewhere = (p: Row): boolean => p.status === 'recorded' && p.in_balance === 'yes' && p.external_ref === ELSEWHERE
-type Table = 'accounts' | 'balances' | 'reserves' | 'budgets' | 'commitments' | 'holds' | 'payments'
+type Table = 'accounts' | 'balances' | 'reserves' | 'budgets' | 'commitments' | 'holds' | 'payments' | 'repeats'
 // The tables that name the agent which wrote a row, from the settings of the AI app. It is a name, not a proof.
 const SIGNED: readonly Table[] = ['balances', 'reserves', 'holds', 'payments']
-const ENTITY: Record<Table, string> = {accounts: 'account', balances: 'balance', reserves: 'reserve', budgets: 'budget', commitments: 'commitment', holds: 'hold', payments: 'payment'}
+const ENTITY: Record<Table, string> = {accounts: 'account', balances: 'balance', reserves: 'reserve', budgets: 'budget', commitments: 'commitment', holds: 'hold', payments: 'payment', repeats: 'repeat'}
 
 // A label is a text of the user. Only the fact that there is one, or that it changed, goes into the history.
 const forHistory = ({label, ...row}: Row) => ({...row, ...(label === undefined ? {} : {label: label === null ? null : 'set'})})
@@ -115,33 +124,51 @@ function transaction(db: DatabaseSync, clock: Clock, run_id: string, agent: stri
   const all = (sql: string, ...values: any[]) => db.prepare(sql).all(...values) as Row[]
   const get = (sql: string, ...values: any[]) => db.prepare(sql).get(...values) as Row | undefined
   const run = (sql: string, ...values: any[]) => { const r = db.prepare(sql).run(...values); return Number(r.changes) }
-  const revision: Tx['revision'] = {changed: false, set: null}
+  const revision: Tx['revision'] = {changed: false, set: null, rules: false}
   const log = (table: Table, id: string, row_revision: number, kind: string, row: Row) => {
     revision.changed = true
     run('INSERT INTO changes (entity, entity_id, revision, kind, state, agent, run_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', ENTITY[table], id, row_revision, kind, JSON.stringify(forHistory(row)), agent, run_id, now)
   }
+  const knows_repeats = () => Number(value(db, 'PRAGMA user_version')) >= REPEATS_FORMAT
+  // Asked after every change of a rule, in the same transaction: see format.ts.
+  const admit = (table: Table) => { if (table !== 'repeats') return; revision.rules = true; run(`UPDATE meta SET min_reader = n, min_writer = n FROM (SELECT CASE WHEN EXISTS (SELECT 1 FROM repeats WHERE status = 'running') THEN ${REPEATS_FORMAT} ELSE 1 END AS n)`) }
   const tx: Tx = {
     now, ms, up, run_id, agent, created, noticed: false, all, get, run, revision,
     insert(table, given, kind = 'create') {
+      if (table === 'repeats' && !knows_repeats()) throw new FormatNeeded(REPEATS_FORMAT)
       const row: Row = SIGNED.includes(table) ? {agent, ...given} : given
       const names = Object.keys(row)
       const {lastInsertRowid} = db.prepare(`INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).run(...names.map(n => row[n]))
       const saved = row.id === undefined ? {seq: Number(lastInsertRowid), ...row} : row
       log(table, String((saved as Row).id ?? (saved as Row).seq), row.revision ?? 1, kind, saved)
+      admit(table)
       return saved
     },
-    // Guarded by the revision read in this same transaction, and always with one line of history.
-    change(table, id, patch, kind) {
-      const before = get(`SELECT * FROM ${table} WHERE id = ?`, id)!, names = Object.keys(patch), revision = before.revision + 1
+    // Guarded by the revision read in this same transaction, and always with one line of history. Only a rule of a repeat brings its new
+    // revision with it: that one is above those of all rules of the repeat.
+    change(table, id, {revision: given, ...patch}, kind) {
+      const before = get(`SELECT * FROM ${table} WHERE id = ?`, id)!, names = Object.keys(patch), revision = given ?? before.revision + 1
+      if (revision <= before.revision) throw new Error('a revision went back')
       if (run(`UPDATE ${table} SET ${names.map(n => n + ' = ?').join(', ')}, revision = ? WHERE id = ? AND revision = ?`, ...names.map(n => patch[n]), revision, id, before.revision) !== 1)
         throw new Error('a row changed inside a transaction')
       const after = get(`SELECT * FROM ${table} WHERE id = ?`, id)!
       log(table, id, revision, kind, after)
+      admit(table)
       return after
+    },
+    repeats: () => knows_repeats() ? all(`SELECT * FROM repeats WHERE status = 'running' ORDER BY rowid`).map(({status, ...r}) => r as Repeat) : [],
+    filled(include = []) {
+      const book = tx.stored(), rules = tx.repeats()
+      return rules.length ? withRepeats(book, rules, now, include.filter(x => x !== null)) : {book, counted: book.commitments as Entry[], calculated: new Set(), coming: [], incomplete: []}
+    },
+    book: include => tx.filled(include).book,
+    commitment(id) {
+      const row = get('SELECT * FROM commitments WHERE id = ?', id), rule = row ? null : ruleOf(tx.repeats(), id)
+      return row ?? (rule ? {...entryOf(rule, monthIn(id)!, all('SELECT id, period FROM budgets') as {id: string, period: string}[]), calculated: true} : undefined)
     },
     // The rows the rules need: the newest usable balance and any later failed one, the newest reserve, everything else.
     // Holds are shown as they are at this moment, also while only reading.
-    book() {
+    stored() {
       const seen = get('SELECT boot_id, up_ms FROM meta') as Uptime
       const holds = holdsNow(all('SELECT * FROM holds ORDER BY rowid') as Book['holds'][number][], seen, up)
       if (holds.changed.length) tx.noticed = true
@@ -157,6 +184,32 @@ function transaction(db: DatabaseSync, clock: Clock, run_id: string, agent: stri
   return tx
 }
 
+// Whether a repeat is running in this file. As long as one is, older programs refuse the file.
+const repeating = (db: DatabaseSync) => Number(value(db, 'PRAGMA user_version')) >= REPEATS_FORMAT && db.prepare(`SELECT 1 FROM repeats WHERE status = 'running' LIMIT 1`).get() !== undefined
+// A rule with an impossible month would give no due dates, and the money for it would be missing from every figure without a word. So the
+// rules in the file are asked for the same as those of a records file, see records.ts. What the columns allow is already checked by SQLite.
+function checkRules(tx: Tx, bad: () => never = () => { throw new StoreError('damaged') }): void {
+  const day = (v: unknown) => typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v) && Number.isFinite(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v
+  const rules = tx.all(`SELECT r.*, a.unit, b.unit AS budget_unit, b.account_id AS budget_account FROM repeats r JOIN accounts a ON a.id = r.account_id LEFT JOIN budgets b ON b.id = r.budget_id ORDER BY r.rowid`), series = new Map<string, Row[]>()
+  for (const x of rules) {
+    const r = x as Repeat & Row, others = series.get(seriesOf(r.id)) ?? []
+    if (!isMonth(r.first) || monthIn(r.id) !== r.first || !RHYTHMS.includes(r.every_months) || r.last !== null && !isMonth(r.last)) bad()
+    if (r.counts_from !== null && !day(r.counts_from) || !startFits(r)) bad()
+    if (r.budget_id && (r.budget_unit !== r.unit || r.budget_account !== null && r.budget_account !== r.account_id)) bad()
+    if (others.some(o => o.account_id !== r.account_id || !sameRhythm(o as Repeat, r))) bad()
+    // Rules that have ended may lie over each other: they only wait for the user to go on with them.
+    if (r.status === 'running') {
+      if (r.last !== null && !hasMonth({...r, last: null}, r.last)) bad()
+      if (others.some(o => o.status === 'running' && (o.last === null || r.first <= o.last) && (r.last === null || o.first <= r.last))) bad()
+    }
+    series.set(seriesOf(r.id), [...others, r])
+  }
+  if (rules.some(r => r.status === 'running')) for (const c of tx.all('SELECT id, account_id FROM commitments')) {
+    const of = series.get(seriesOf(c.id))
+    if (of && (monthIn(c.id) === null || of[0].account_id !== c.account_id)) bad()
+  }
+}
+
 // What has expired is stored before anything else is decided, in every account, and with it the uptime of this moment.
 function beginWrite(tx: Tx): void {
   const seen = tx.get('SELECT boot_id, up_ms FROM meta') as Uptime
@@ -168,22 +221,25 @@ function beginWrite(tx: Tx): void {
 // ---- Changing the format of a file that is in use.
 // `apply` may rebuild tables. Every trigger is taken off before and put back after it, together with the indexes that a
 // rebuilt table lost, and the result is compared with the list from before: a rebuild loses them without a word.
-export type Step = {to: number, min_reader: number, min_writer: number, apply(db: DatabaseSync): void}
-const STEPS: readonly Step[] = []                    // there is one format so far
+// on_demand: not made when the file is opened, but when something is saved that needs it. Whoever does not use it keeps the file as it is.
+export type Step = {to: number, min_reader: number, min_writer: number, on_demand?: boolean, apply(db: DatabaseSync): void}
+export const STEPS: readonly Step[] = [{to: REPEATS_FORMAT, min_reader: 1, min_writer: 1, on_demand: true, apply: db => db.exec(FORMAT_2)}]
 export function rebuildTable(db: DatabaseSync, table: string, change: (sql: string) => string, columns = '*'): void {
   const sql = (db.prepare(`SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?`).get(table) as Row).sql as string
   db.exec(change(sql.replace(`CREATE TABLE ${table}`, `CREATE TABLE ${table}_new`)))
   db.exec(`INSERT INTO ${table}_new SELECT ${columns} FROM ${table}; DROP TABLE ${table}; ALTER TABLE ${table}_new RENAME TO ${table}`)
 }
-function upgrade(db: DatabaseSync, file: string, steps: readonly Step[]): void {
+// Answers with the copy that was made before. A file in which nothing was ever saved gets none.
+function upgrade(db: DatabaseSync, file: string, steps: readonly Step[], needed = 0): string | null {
   const version = Number(value(db, 'PRAGMA user_version')), todo = steps.filter(s => s.to > version)
-  if (!todo.length) return
-  const copy = backup(db, file, version)
+  if (needed > Math.max(version, ...todo.map(s => s.to))) throw new Error('there is no step to this format')
+  if (!needed && todo.every(s => s.on_demand)) return null
+  const copy = db.prepare('SELECT 1 FROM changes LIMIT 1').get() ? backup(db, file, version) : null, drop = () => { if (copy) rmSync(copy, {force: true}) }
   const objects = () => db.prepare(`SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND type IN ('index', 'trigger') ORDER BY name`).all() as Row[]
   db.exec('PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON')      // has no effect inside a transaction, so before it
   try {
     db.exec('BEGIN IMMEDIATE')
-    if (Number(value(db, 'PRAGMA user_version')) !== version) { db.exec('ROLLBACK'); rmSync(copy, {force: true}); return }   // another process was first
+    if (Number(value(db, 'PRAGMA user_version')) !== version) { db.exec('ROLLBACK'); drop(); return null }   // another process was first
     for (const step of todo) {
       const before = objects()
       for (const o of before) if (o.type === 'trigger') db.exec(`DROP TRIGGER ${o.name}`)
@@ -198,18 +254,36 @@ function upgrade(db: DatabaseSync, file: string, steps: readonly Step[]): void {
     if (db.prepare('PRAGMA foreign_key_check').all().length) throw new Error('a link between two rows was lost')
     db.exec('COMMIT')
     // Only now, and only older ones: another process may have made a copy at the same moment, and takes it away itself.
-    const all = backups(file)
-    for (const old of all.slice(0, Math.max(0, all.indexOf(copy) + 1 - KEPT_BACKUPS))) rmSync(old, {force: true})
-  } catch (e) { if (db.isTransaction) db.exec('ROLLBACK'); rmSync(copy, {force: true}); throw e } finally { db.exec('PRAGMA legacy_alter_table = OFF; PRAGMA foreign_keys = ON') }
+    if (copy) keepNewest(file, copy)
+    return copy
+  } catch (e) { if (db.isTransaction) db.exec('ROLLBACK'); drop(); throw e } finally { db.exec('PRAGMA legacy_alter_table = OFF; PRAGMA foreign_keys = ON') }
 }
 const time = (name: string) => name.replace(/^.*\.format-\d+\./, '')
 export const backups = (file: string): string[] => existsSync(dirname(file))
   ? readdirSync(dirname(file)).filter(n => n.startsWith(basename(file) + '.format-') && n.endsWith('.bak')).sort((a, b) => time(a) < time(b) ? -1 : 1).map(n => join(dirname(file), n)) : []
 function backup(db: DatabaseSync, file: string, version: number): string {
   const copy = `${file}.format-${version}.${new Date().toISOString().replace(/[:.]/g, '-')}.${randomBytes(3).toString('hex')}.bak`
-  writeFileSync(copy, '', {flag: 'wx', mode: 0o600})        // SQLite would create it readable for others
-  try { db.prepare('VACUUM INTO ?').run(copy) } catch (e) { rmSync(copy, {force: true}); throw e }     // busy: no empty copy stays behind
+  // Written under another name first, so that a file with the name of a backup is always complete, also if the program is stopped meanwhile.
+  const temporary = copy + UNFINISHED
+  try {
+    writeFileSync(temporary, '', {flag: 'wx', mode: 0o600})        // SQLite would create it readable for others
+    db.prepare('VACUUM INTO ?').run(temporary)
+    if (!giveName(temporary, copy)) throw new Error('the name of a new backup is taken')
+  } finally { for (const f of [temporary, temporary + '-journal']) rmSync(f, {force: true}) }     // busy: no empty copy stays behind
   return copy
+}
+// What a program left behind that was stopped while it made a backup. Another one may be at work on it now, so only an old one is taken away.
+const UNFINISHED = '.part', LEFT_AFTER_MS = 10 * 60_000
+function clearUnfinished(file: string): string[] {
+  const all = readdirSync(dirname(file)).filter(n => n.startsWith(basename(file) + '.format-') && (n.endsWith('.bak' + UNFINISHED) || n.endsWith('.bak' + UNFINISHED + '-journal'))).map(n => join(dirname(file), n))
+  return all.filter(f => { try { if (Date.now() - statSync(f).mtimeMs < LEFT_AFTER_MS) return true; rmSync(f, {force: true}); return false } catch { return existsSync(f) } })
+}
+// Takes the older backups away. A newer one than this is of another process, which does the same itself. The newest one that older programs
+// can read stays as well: it is the one for going back.
+function keepNewest(file: string, copy: string): void {
+  const all = backups(file), way_back = all.filter(f => Number(/\.format-(\d+)\.[^/\\]*$/.exec(f)?.[1]) < REPEATS_FORMAT).at(-1)
+  for (const old of all.slice(0, Math.max(0, all.indexOf(copy) + 1 - KEPT_BACKUPS))) if (old !== way_back) rmSync(old, {force: true})
+  clearUnfinished(file)
 }
 
 export type Options = {file: string, clock?: Clock, run_id?: string, steps?: readonly Step[], format?: number, wait_ms?: number, agent?: string | null}
@@ -217,7 +291,7 @@ export type Store = ReturnType<typeof openStore>
 // One of these per process. The file is opened with the first call that needs it and then stays open: opening and closing
 // it a second time would drop the locks this process holds on it.
 export function openStore({file, clock = systemClock, run_id = newId('run'), steps = STEPS, format = FORMAT, wait_ms = WAIT_MS, agent = null}: Options) {
-  let db: DatabaseSync | null = null, place = '', Database: typeof DatabaseSync | null = null, line: Promise<unknown> = Promise.resolve()
+  let db: DatabaseSync | null = null, place = '', Database: typeof DatabaseSync | null = null, line: Promise<unknown> = Promise.resolve(), copied: string | null = null
 
   // Which file the path leads to at this moment. A deleted file could still be read and would answer with figures that are gone.
   const placeNow = () => { try { const s = statSync(file, {bigint: true}); return `${s.dev} ${s.ino}` } catch { return '' } }
@@ -264,6 +338,12 @@ export function openStore({file, clock = systemClock, run_id = newId('run'), ste
     } catch (e) { opened.close(); throw e }
   }
 
+  // The records as they were before the transaction that is open on the other connection. It holds the lock, so nobody else has changed them since.
+  function backupBeside(): string {
+    const beside = new Database!(file, {timeout: 10, readOnly: true})
+    try { return backup(beside, file, Number(value(beside, 'PRAGMA user_version'))) } finally { beside.close() }
+  }
+
   // Asked in every transaction, because a newer program may change the file while this one is running.
   function admitted(on: DatabaseSync, writing: boolean) {
     if (Number(value(on, 'PRAGMA application_id')) !== APPLICATION_ID) throw new StoreError('damaged')       // emptied or overwritten since it was opened
@@ -276,34 +356,45 @@ export function openStore({file, clock = systemClock, run_id = newId('run'), ste
     const next = line.then(async () => {
       const until = performance.now() + wait
       const again = async (e: unknown) => { if (!isBusy(e) || performance.now() > until) throw e; await sleep(5 + Math.random() * 40) }
-      let failed: unknown
+      let failed: unknown, created = false, copy: string | null = null, upgraded = false
       for (;;) {
-        let created = false
         try {
-          created = !db && !found(create)
+          created ||= !db && !found(create)
           const on = await open(create)
           if (!on) return null
           on.exec(writing ? 'BEGIN IMMEDIATE' : 'BEGIN')
           admitted(on, writing)                    // in a reading transaction this takes the lock
-          const tx = transaction(on, clock, run_id, agent, created)
+          const tx = transaction(on, clock, run_id, agent, created), at_rest = !repeating(on)
+          if (Number(value(on, 'PRAGMA user_version')) >= REPEATS_FORMAT) checkRules(tx)
           let result: T | undefined, refusal: unknown = null
           if (!writing) result = work(tx)
           else {
+            const filled = at_rest && on.prepare('SELECT 1 FROM changes LIMIT 1').get() !== undefined
             beginWrite(tx)
             on.exec('SAVEPOINT work')
             // A refusal undoes the work, but not the expiries above: what has expired stays expired.
             tx.revision.changed = false              // a hold that ran out is no change of the records
             try {
               result = work(tx)
+              // What this program would not read again is never saved: one call that was accepted could lock all records.
+              if (tx.revision.rules) checkRules(tx, () => { throw new Error('a rule that could not be read again') })
               if (tx.revision.set !== null) tx.run('UPDATE meta SET revision = ?', tx.revision.set)
               else if (tx.revision.changed) tx.run('UPDATE meta SET revision = revision + 1')
-            } catch (e) { if (!on.isTransaction) throw e; on.exec('ROLLBACK TO work'); refusal = e }
+            } catch (e) {
+              if (!on.isTransaction) throw e
+              if (e instanceof FormatNeeded) { on.exec('ROLLBACK'); const before = upgrade(on, file, steps, e.to); if (before) { copied = before; upgraded = true }; continue }
+              on.exec('ROLLBACK TO work'); refusal = e
+            }
+            // The first repeat that runs keeps older programs out, also if there was one before. The user was told that a backup is made.
+            if (!refusal && filled && !upgraded && repeating(on)) copy = backupBeside()
           }
           on.exec('COMMIT')                        // busy while others still read: then all of it is done again
+          if (copy) { copied = copy; copy = null; try { keepNewest(file, copied) } catch { /* it is saved, and one backup more does no harm */ } }
           if (refusal) { failed = refusal; break }
           return result as T
         } catch (e) {
           if (db?.isTransaction) db.exec('ROLLBACK')
+          if (copy) { rmSync(copy, {force: true}); copy = null }
           if (errcode(e) === 8 || errcode(e) === 10) { db?.close(); db = null }              // the file was moved or deleted: open what is there now
           try { await again(e) } catch (final) { failed = final; break }
         }
@@ -325,16 +416,27 @@ export function openStore({file, clock = systemClock, run_id = newId('run'), ste
     write: async <T>(work: (tx: Tx) => T) => (await call(true, true, work)) as T,
     // Writes only into a workspace that exists. Null: there is none.
     writeIfThere: <T>(work: (tx: Tx) => T) => call(true, false, work),
+    // The copy that was made before the format of the file was changed, told once.
+    newCopy() { const copy = copied; copied = null; return copy },
     // Takes a label out of the backups as well. A backup that cannot be cleaned is deleted, because the user asked for the text to go.
     // Answers with the places where it may still be, and never fails: what was asked for is already saved.
-    async forget(id: string, table: 'commitments' | 'budgets' | 'holds' = 'commitments'): Promise<string[]> {
+    // Of a repeat, the ID is the part that its rules and its entries have in common: the label goes from all of them.
+    async forget(id: string, table: 'commitments' | 'budgets' | 'holds' | 'repeats' = 'commitments'): Promise<string[]> {
       const left: string[] = []
       let copies: string[]
-      try { copies = backups(file) } catch { return [dirname(file)] }
+      try { copies = backups(file); left.push(...clearUnfinished(file)) } catch { return [dirname(file)] }
       for (const copy of copies) {
         let old: DatabaseSync | null = null
-        try { old = new Database!(copy, {timeout: 1000}); configure(old); old.prepare(`UPDATE ${table} SET label = NULL WHERE id = ?`).run(id)
-          old.prepare(`UPDATE requests SET body_sha256 = ? WHERE entity_id = ?`).run(NO_HASH, id); old.close() }
+        try { old = new Database!(copy, {timeout: 1000}); configure(old)
+          if (table === 'repeats') {
+            const kept = old.prepare(`SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('repeats', 'commitments')`).all() as Row[]      // a copy from before has no repeats
+            for (const {name} of kept) old.prepare(`UPDATE ${name} SET label = NULL WHERE substr(id, 5, ${SERIES}) = ?`).run(id)
+            old.prepare(`UPDATE requests SET body_sha256 = ? WHERE substr(entity_id, 5, ${SERIES}) = ?`).run(NO_HASH, id)
+          } else {
+            old.prepare(`UPDATE ${table} SET label = NULL WHERE id = ?`).run(id)
+            old.prepare(`UPDATE requests SET body_sha256 = ? WHERE entity_id = ?`).run(NO_HASH, id)
+          }
+          old.close() }
         catch { try { old?.close() } catch { /* already closed */ } try { rmSync(copy, {force: true}) } catch { left.push(copy) } }
       }
       return left

@@ -1,9 +1,9 @@
-// The workspace file, format 1: one SQLite file for one person. Amounts are whole numbers as text, 1 = 0.000000000000000001 of the unit.
+// The workspace file: one SQLite file for one person. Amounts are whole numbers as text, 1 = 0.000000000000000001 of the unit.
 // The tables for budgets and holds are part of the format from the start, so that an older program already counts what a newer one writes.
 // Lists that may grow (source, period, op, kind, category) are checked in code, so a new value needs no change to a table.
 // Balances, reserves and changes can only be added to. No label is ever written to changes.
 export const APPLICATION_ID = 0x544c4b31        // marks the file as ours in its header: "TLK1"
-export const FORMAT = 1                         // user_version of the file
+export const FORMAT = 2                         // the newest user_version this program knows. A new file has 1; it becomes 2 with the first repeat
 
 export const FORMAT_1 = `
 CREATE TABLE meta (
@@ -112,4 +112,19 @@ CREATE TRIGGER reserves_no_update BEFORE UPDATE ON reserves BEGIN SELECT RAISE(A
 CREATE TRIGGER reserves_no_delete BEFORE DELETE ON reserves BEGIN SELECT RAISE(ABORT, 'append_only'); END;
 CREATE TRIGGER changes_no_update BEFORE UPDATE ON changes BEGIN SELECT RAISE(ABORT, 'append_only'); END;
 CREATE TRIGGER changes_no_delete BEFORE DELETE ON changes BEGIN SELECT RAISE(ABORT, 'append_only'); END;
+`
+
+// Format 2 only adds a table. The step is made when the first repeat is saved and not before, so a file without one stays as it was.
+// One row is one rule of repeats.ts. 'ended': it is over or was stopped, and stands here only so that the user can go on with it.
+// While a rule is running, a program that does not know repeats must not read the file: it would leave the coming months out and show too
+// much money. So min_reader and min_writer are 2 as long as one is running, and 1 again when none is.
+export const REPEATS_FORMAT = 2
+export const FORMAT_2 = `
+CREATE TABLE repeats (
+  id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), category TEXT NOT NULL,
+  amount TEXT NOT NULL CHECK (length(amount) BETWEEN 1 AND 36 AND amount NOT GLOB '*[^0-9]*' AND substr(amount, 1, 1) <> '0'),
+  label TEXT, every_months INTEGER NOT NULL CHECK (every_months BETWEEN 1 AND 12), day INTEGER NOT NULL CHECK (day BETWEEN 1 AND 31),
+  first TEXT NOT NULL, last TEXT, days_before INTEGER NOT NULL CHECK (days_before BETWEEN 1 AND 30), counts_from TEXT, budget_id TEXT REFERENCES budgets(id),
+  status TEXT NOT NULL CHECK (status IN ('running', 'ended')), revision INTEGER NOT NULL CHECK (revision >= 1), created_at TEXT NOT NULL
+) STRICT;
 `

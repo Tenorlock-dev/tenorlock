@@ -41,6 +41,14 @@ All figures are made up. Your AI app words the answer in its own way; the sums a
 >
 > **AI app:** Yes, 1,060 USD would be left above your reserve. That uses your balance from 23 December.
 
+**Something that comes every month**
+
+This needs saved records. Before the first repeating commitment is saved, you are also asked about older versions, see Updates. That question is left out here.
+
+> **You, on 25 December:** I have 1,500 USD and keep 200 in reserve. My rent is 1,000 every month, next on 4 January. Can I agree to pay 800?
+>
+> **AI app:** It fits today, with 500 USD left above your reserve. But the rent of 1,000 USD is due in 10 days. After that, 500 USD would be missing, if no money comes in.
+
 **Two agents and one budget**
 
 This needs enough money in the saved records too, with a balance and a reserve.
@@ -70,13 +78,13 @@ Choose one way.
 **With npx.** Nothing to install first. `npx` downloads the package and may contact the npm registry when it starts. Your AI app runs this command for you:
 
 ```
-npx -y @tenorlock-dev/mcp@0.5.0
+npx -y @tenorlock-dev/mcp@0.6.0
 ```
 
 **Installed once.** Choose this if the tool should start reliably without the internet:
 
 ```
-npm install -g @tenorlock-dev/mcp@0.5.0
+npm install -g @tenorlock-dev/mcp@0.6.0
 ```
 
 The command is then `tenorlock-mcp`.
@@ -86,13 +94,13 @@ The command is then `tenorlock-mcp`.
 **Claude Code.** With `--scope user` it works in all your folders, without it only in the present one.
 
 ```
-claude mcp add --scope user tenorlock -- npx -y @tenorlock-dev/mcp@0.5.0
+claude mcp add --scope user tenorlock -- npx -y @tenorlock-dev/mcp@0.6.0
 ```
 
 **Codex**
 
 ```
-codex mcp add tenorlock -- npx -y @tenorlock-dev/mcp@0.5.0
+codex mcp add tenorlock -- npx -y @tenorlock-dev/mcp@0.6.0
 ```
 
 **Claude Desktop,** in `claude_desktop_config.json`, **and Cursor,** in `~/.cursor/mcp.json`
@@ -102,7 +110,7 @@ codex mcp add tenorlock -- npx -y @tenorlock-dev/mcp@0.5.0
   "mcpServers": {
     "tenorlock": {
       "command": "npx",
-      "args": ["-y", "@tenorlock-dev/mcp@0.5.0"]
+      "args": ["-y", "@tenorlock-dev/mcp@0.6.0"]
     }
   }
 }
@@ -110,7 +118,7 @@ codex mcp add tenorlock -- npx -y @tenorlock-dev/mcp@0.5.0
 
 If the file already lists other servers, add only the `tenorlock` part. Restart the app afterwards.
 
-**VS Code:** open the command palette, choose "MCP: Add Server", then "Command (stdio)", and enter `npx -y @tenorlock-dev/mcp@0.5.0`.
+**VS Code:** open the command palette, choose "MCP: Add Server", then "Command (stdio)", and enter `npx -y @tenorlock-dev/mcp@0.6.0`.
 
 If you installed the package once, use `tenorlock-mcp` in place of `npx` and everything after it. In the settings files, `args` is then `[]`.
 
@@ -119,10 +127,10 @@ If you installed the package once, use `tenorlock-mcp` in place of `npx` and eve
 ### What we have tried
 | | `check_payment` | Saved records |
 |---|---|---|
-| Claude Code | Tried with version 0.1.0 and made-up figures | Tried with version 0.2.0. Budgets, holds and what-if questions: tried with version 0.4.0 and made-up figures |
+| Claude Code | Tried with version 0.1.0 and made-up figures | Tried with version 0.2.0. Budgets, holds and what-if questions: tried with version 0.4.0 and made-up figures. Repeating commitments: tried with version 0.6.0 on Linux and made-up figures |
 | Codex | Tried with version 0.1.0 and made-up figures | Tried with version 0.2.0 and made-up figures |
 | Linux | Tried with version 0.4.0 | Tried with version 0.4.0 |
-| Node.js 22.20, 24.15 and 26.13 | Tried with version 0.5.0 and made-up figures | Tried with version 0.5.0 and made-up figures |
+| Node.js 22.20, 24.15 and 26.13 | Tried with version 0.6.0 and made-up figures | Tried with version 0.6.0 and made-up figures |
 
 ## More examples
 These figures are made up, too.
@@ -180,8 +188,9 @@ With saved records, payments that you have made but that have not left your save
 |---|---|
 | `set_balance`, `set_reserve` | Save what you have now and what you want to keep |
 | `add_commitment`, `update_commitment` | Save something you have promised or owe, or change it |
+| `set_repeat` | Save something that comes again every month, every 3 or 6 months or every year, or change or end it |
 | `set_commitment_status` | Cancel a commitment, or open a cancelled one again |
-| `record_payment`, `undo_payment` | Record a payment you have made, or take a wrong entry back |
+| `record_payment`, `undo_payment` | Record a payment you have made, or several at once, or take a wrong entry back |
 | `check_with_records` | Check whether one more payment fits, with the saved figures |
 | `try_scenario` | Try a change on a copy: "what if?" Nothing is saved |
 | `set_budget` | Save a limit for spending, in all or for each month, or change it |
@@ -205,6 +214,22 @@ With saved records, payments that you have made but that have not left your save
 - **The balance is as right as your last entry or reading.** Every answer shows its date or its age. A balance you entered is called old after 7 days, a balance read from a wallet after 15 minutes. It still counts.
 - **A check keeps no money for you.** If two agents check at the same time, both can get the answer "fits" for the same money. A hold is for that, see the next section. Save a commitment as soon as you agree to it.
 - **Labels are optional.** Use a short word such as Rent, at most 60 characters, and no names of people.
+
+### Repeating commitments
+Rent, insurance or a subscription is entered once, with its amount, its first due date and how often it comes: every month, every 3 or 6 months, or every year. Each due date is then an entry of its own.
+
+- **It is an entry in your records.** It pays nothing and sends no reminder. The program does nothing until an AI app asks it.
+- **When it counts:** a monthly entry is subtracted from 7 days before its due date, the others from 30 days before. Until then, every answer that shows what is available also names what is still to come within 31 days.
+- **Two answers in one:** a payment can fit today and still leave too little for the rent next week. Then the answer says both. It assumes that no money comes in, that nothing else is spent and that your reserve stays.
+- **Once it counts, it counts until you record it as paid or cancel it.** After some time away, the answer names the due dates that are not recorded as paid, so that your AI app can ask you. You can record several in one step. If one of them cannot be recorded, none is.
+- **Changing one:** you are asked whether you mean only this due date, or this and every later one.
+- **After a break:** one that has ended can go on. Due dates that are over by then are named first, and you say whether they are still owed. It can also begin again in a later month. The due dates in between are then saved as cancelled.
+- **A due date you entered yourself:** if something you save looks like an entry of a repeating commitment, or the other way round, you are asked, so that it does not count twice. A payment recorded without its commitment is compared by its amount only.
+- **The 31st:** in a shorter month it is due on the last day. The amount and the day can change, the currency and the rhythm cannot. End it and save a new one for that.
+- **Budgets:** an entry counts on its budget for the whole month of its due date, also while it is not yet subtracted from what is available.
+- At most 100 repeating commitments can run at the same time. A records file with more is refused.
+- **The clock of the computer matters,** because due dates decide what counts. If it is more than a day behind the newest entry in your records, no payment is checked, held or started until the clock is right or you say that it is.
+- **Versions before 0.6.0 refuse the records** as long as a repeating commitment runs, because they would leave out what is still to come. See Updates.
 
 ### Several agents and shared budgets
 AI apps and agents on the same computer that use the same folder share balances, budgets and holds.
@@ -249,7 +274,7 @@ This works for a saved commitment that every agent names with its ID. **What an 
 **Names for your agents.** The setting `TENORLOCK_AGENT` gives an agent a name, at most 60 characters, that is saved beside its entries. Every app can set any name, so it proves nothing. Please use no names of people. In Claude Code, for example:
 
 ```
-claude mcp add tenorlock --scope user -e TENORLOCK_AGENT=Planner -- npx -y @tenorlock-dev/mcp@0.5.0
+claude mcp add tenorlock --scope user -e TENORLOCK_AGENT=Planner -- npx -y @tenorlock-dev/mcp@0.6.0
 ```
 
 ### Reading a wallet balance
@@ -274,13 +299,13 @@ All three are needed. Enter them yourself in the settings of your AI app, not in
 In Claude Code, first remove the old entry, then:
 
 ```
-claude mcp add tenorlock --scope user -e TENORLOCK_NETWORK=robinhood -e TENORLOCK_RPC_URL=public -e TENORLOCK_WALLET=your-public-address -- npx -y @tenorlock-dev/mcp@0.5.0
+claude mcp add tenorlock --scope user -e TENORLOCK_NETWORK=robinhood -e TENORLOCK_RPC_URL=public -e TENORLOCK_WALLET=your-public-address -- npx -y @tenorlock-dev/mcp@0.6.0
 ```
 
 In Codex:
 
 ```
-codex mcp add tenorlock --env TENORLOCK_NETWORK=robinhood --env TENORLOCK_RPC_URL=public --env TENORLOCK_WALLET=your-public-address -- npx -y @tenorlock-dev/mcp@0.5.0
+codex mcp add tenorlock --env TENORLOCK_NETWORK=robinhood --env TENORLOCK_RPC_URL=public --env TENORLOCK_WALLET=your-public-address -- npx -y @tenorlock-dev/mcp@0.6.0
 ```
 
 In VS Code, add the same `"env"` part to the `tenorlock` entry in the settings file in which VS Code saved it.
@@ -320,13 +345,14 @@ Then ask, for example: "Read my USDG balance."
 - AI apps on the same computer that use the same folder share the records.
 
 ### Copy, move and delete
-- **`export_records`** writes a new file into the folder `exports` beside the records. It contains commitments, payments, budgets, holds that have not ended, and the newest balance and reserve, but not the history, ended holds or earlier checks. It is not encrypted either. If a balance was read from a wallet, the file says so and names the network and the time, but not the address, the block or a transaction. If the last reading failed, the file also contains its time and the reason. For a program that keeps one currency, you can ask for a file with only one. It names the other currencies that are missing, without figures, and is no backup of all records.
+- **`export_records`** writes a new file into the folder `exports` beside the records. It contains commitments, repeating commitments, payments, budgets, holds that have not ended, and the newest balance and reserve, but not the history, ended holds or earlier checks. It is not encrypted either. If a balance was read from a wallet, the file says so and names the network and the time, but not the address, the block or a transaction. If the last reading failed, the file also contains its time and the reason. For a program that keeps one currency, you can ask for a file with only one. It names the other currencies that are missing, without figures, and is no backup of all records.
 - **`import_records`** opens such a file, but only while nothing is saved on this computer. It never combines two sets of records. It takes one account per currency and no closed accounts. If a file contains anything this version cannot use, the whole file is refused and the answer names the reason. Holds go on with the time they had left when the file was made. Before one of them is paid or turned into a commitment, you are asked whether it was paid since. A file with one currency out of several is opened only after you confirm it.
 - **Version 0.2.0 and other TENORLOCK programs that do not know budgets and holds** refuse a file that contains them. They may also refuse one if budgets or holds were used at some time. As soon as a budget or a hold was saved, version 0.2.0 can no longer write a file of your records, also after the hold has ended or the budget is closed.
 - **Versions 0.2.0 and 0.4.0** refuse a file of records that belong to a wallet, come from a trial on the test network, or are only one currency out of several.
+- **Versions before 0.6.0 and other TENORLOCK programs that do not know repeating commitments** refuse a file that contains one. End every repeating commitment first. When none runs any more, write the file again. See Updates.
 - **To delete everything,** close the AI apps that use TENORLOCK and delete the folder `tenorlock`. **This also deletes the files in `exports`,** so move those you want to keep.
 - **If you set `TENORLOCK_DATA_DIR`,** do not delete the whole folder when it holds anything else. Delete the files whose names begin with `workspace.db` (the records and their backups), and in `exports` the files whose names begin with `tenorlock-records-`.
-- **To remove a label,** ask for it, also after a commitment is paid or cancelled, a budget is closed or a hold has ended. The program deletes it from your records and from the copies it makes before a format change. Files you exported earlier still contain it.
+- **To remove a label,** ask for it, also after a commitment is paid or cancelled, a budget is closed or a hold has ended. The program deletes it from your records and from its backups. Files you exported earlier still contain it.
 - **If you set up a wallet,** its full address is in the records file and its backups. It stays there after you take the wallet out of the settings, until you delete the records.
 - **TENORLOCK has no copy** and cannot restore anything.
 
@@ -355,11 +381,13 @@ Then ask, for example: "Read my USDG balance."
 | "The wallet is read at most once a minute" or "The transfers are read at most once a minute" | Wait a moment and ask again |
 | "The endpoint refused because of too many requests" | This can happen when an endpoint is asked often in a short time, also with `public`. No figure was changed. Wait a few minutes, then try again |
 | "These records belong to another wallet" | Check the address in the settings. If you changed the wallet on purpose, say so. For a second wallet, use another folder |
+| "The clock of this computer is more than a day behind" | Correct the date and time of the computer. If they are right, say so, and save your balance again |
+| "The saved figures were changed by a newer version" | One of your AI apps uses an older version of this package. See Updates |
 | "Already started", for the payment of a hold | Another call may have paid. Check whether the payment was made before anyone pays. Then ask your AI app to record it, or to release the hold if nothing was paid |
 | "Do not pay" or "Do not pay yet" | The answer names the reason. For example, the commitment is already paid, another payment for it was started, something is short, or the hold comes from a records file. Decide yourself, then tell your AI app |
 | "SQLite is an experimental feature" in the log of the AI app | Harmless. Node.js 22 prints this line once |
 | "The saved figures cannot be opened" | Your records may still be there. Check that the folder exists, that its drive is connected and that you may read it |
-| "The file with the saved figures is damaged" | No figure from it is used. If you have an exported file: close the AI apps that use TENORLOCK, move the files whose names begin with `workspace.db` to another folder, start again and ask your AI app to open the exported file |
+| "The file with the saved figures is damaged" | No figure from it is used. If you have an exported file: close the AI apps that use TENORLOCK, move the files whose names begin with `workspace.db` to another folder, start again and ask your AI app to open the exported file. If you only have a backup, see "To use a backup" under Updates |
 | The records seem to be gone | Ask for `records_info`. Another AI app may use another folder |
 | The AI app calculates by itself | Ask it to "check this payment with TENORLOCK" |
 | The start fails or takes too long | `npx` may be trying to reach the npm registry. Check your internet connection and start the AI app again. For a reliable start without the internet, install the package once as shown above |
@@ -378,7 +406,19 @@ The commands above name a fixed version, so nothing new runs without you. `CHANG
 - **Other apps:** change the number in the settings and restart the app.
 - **Installed once:** run `npm install -g` from above.
 
-**From 0.2.0 or 0.4.0:** your records stay as they are, and nothing has to be converted. Update every AI app that uses the same folder. Once a balance was read from a wallet, versions 0.2.0 and 0.4.0 calculate nothing in that currency, save nothing in it and do not show the overview of all currencies. They still list payments, but show one that was not made from this wallet as contained in the balance. **To go back to one of these versions, first enter a balance yourself with version 0.5.0, for each currency whose balance was read from a wallet.** The older versions refuse to take it. Even then, they can no longer write a file of these records.
+**From an older version to 0.6.0:** your records stay as they are, and nothing has to be converted. As long as you save no repeating commitment, 0.5.0 and 0.6.0 can use the same folder side by side.
+
+**Before your first repeating commitment:**
+
+1. Update every AI app that uses the same folder to 0.6.0, and restart each of them.
+2. Save the repeating commitment. You are asked first whether you know that older versions then refuse the records.
+3. The program makes a backup beside the records before it adds anything. None of your records are deleted. The answer says where the backup is. The same happens whenever none was running and one begins to run. The two newest backups are kept, and the newest one that versions before 0.6.0 can read. Older ones are removed.
+
+**To use a backup:** close the AI apps that use TENORLOCK. Move the files whose names begin with `workspace.db` to another folder. Copy the backup back to the old place and name it `workspace.db`. Everything you entered after the backup was made is missing then.
+
+**To go back to an older version:** end every repeating commitment. Tell your AI app, for example: "The rent is paid for the last time in March". What was due until then is still owed and counts. If the last due date is still to come, the repeating commitment runs until that one is paid or cancelled. When none runs any more, older versions can use the folder again. They can also open a file you export then. If a balance was read from a wallet, 0.2.0 and 0.4.0 need the step in the next paragraph too.
+
+**From 0.2.0 or 0.4.0:** your records stay as they are, and nothing has to be converted. Update every AI app that uses the same folder. Once a balance was read from a wallet, versions 0.2.0 and 0.4.0 calculate nothing in that currency, save nothing in it and do not show the overview of all currencies. They still list payments, but show one that was not made from this wallet as contained in the balance. **To go back to one of these versions, first enter a balance yourself with version 0.5.0 or later, for each currency whose balance was read from a wallet.** The older versions refuse to take it. Even then, they can no longer write a file of these records.
 
 ## License and contact
 Apache License 2.0, see `LICENSE`. The licenses of the software built into this package are in `THIRD-PARTY-NOTICES.txt`.

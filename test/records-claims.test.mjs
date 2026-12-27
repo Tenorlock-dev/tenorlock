@@ -1,10 +1,11 @@
 // The records file and the rules about what counts, together: the shared cases give the figures written beside them.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { formatUnits } from '../src/core.ts'
-import { placeBalance, position, recordPayment, undoPayment } from '../src/claims.ts'
+import { formatUnits, parseHumanAmount } from '../src/core.ts'
+import { decide, placeBalance, position, recordPayment, undoPayment } from '../src/claims.ts'
 import { FEATURES, RECORDS_SCALE, readRecords, writeRecords } from '../src/records.ts'
-import { NOW, accountId, valid } from './fixtures/records/cases.mjs'
+import { project, withRepeats } from '../src/repeats.ts'
+import { NOW, accountId, questions, valid } from './fixtures/records/cases.mjs'
 
 const read = text => { const r = readRecords(text, {supports: FEATURES}, NOW); assert.ok(r.ok, JSON.stringify(r)); return r.records }
 const human = v => v === null ? null : formatUnits(v, RECORDS_SCALE)
@@ -17,11 +18,13 @@ const book = r => ({
   commitments: r.commitments.map(c => ({budget_id: null, budget_period: null, from_hold: null, ...c})),
   payments: r.payments.map(p => ({hold_id: null, budget_id: null, budget_period: null, ...p}))
 })
+// Entries of repeats are added before the rules are asked.
+const filled = (r, include) => withRepeats(book(r), r.repeats ?? [], NOW, include)
 const available = (r, n = 1) => human(position(book(r), accountId(n), NOW).available)
 
 test('RC1. every shared case gives its figures', () => {
   for (const c of valid) {
-    const b = book(read(c.text))
+    const b = filled(read(c.text)).book
     for (const [n, want] of Object.entries(c.figures)) {
       const p = position(b, accountId(n), NOW)
       assert.equal(human(p.available), want.available, `${c.name}, account ${n}`)
@@ -75,4 +78,16 @@ test('RC4. removing a balance: the file is refused as long as a recorded payment
   assert.equal(available(read(without.text)), null)
   // The next balance has to say again whether it contains the payment.
   assert.throws(() => placeBalance(book(read(without.text)), {account_id: accountId(1), amount: '1', now: NOW, seen: null, as_of: NOW}), {code: 'payments_not_placed'})
+})
+
+test('RC5. every question about a file with repeats gives both outcomes: today, and up to the end of the period', () => {
+  const atomic = v => String(parseHumanAmount(v, RECORDS_SCALE)), line = c => [c.due_at.slice(0, 10), c.label, human(c.outstanding), c.counts_from]
+  for (const q of questions) {
+    const id = accountId(1), {book: b, coming} = filled(read(valid.find(c => c.name === q.name).text), q.commitment_id ? [q.commitment_id] : [])
+    const d = q.verdict && decide(b, {account_id: id, amount: atomic(q.amount), now: NOW, commitment_id: q.commitment_id}), left = d ? d.account.after : position(b, id, NOW).available
+    assert.deepEqual([d && d.verdict, human(left)], [q.verdict, q.left_today], q.why)
+    const p = project(coming, id, NOW, {left, left_at_most: d ? d.account.after_at_most : left})
+    assert.deepEqual([p.from, p.until, p.outcome, human(p.left_at_end), human(p.short_by), p.first_short_on, p.upcoming.map(line), p.later.map(line)],
+      ['2027-03-10', '2027-04-10', q.outcome, q.left_at_end, q.short_by, q.first_short_on, q.upcoming, q.later], q.why)
+  }
 })

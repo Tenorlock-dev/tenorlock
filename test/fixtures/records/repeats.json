@@ -1,0 +1,239 @@
+{
+  "format": "tenorlock-records",
+  "version": 3,
+  "scale": 18,
+  "workspace_id": "wsp_00000000000000000000000000000001",
+  "revision": 7,
+  "saved_at": "2027-03-10T11:00:00Z",
+  "accounts": [
+    {
+      "id": "acc_00000000000000000000000000000001",
+      "unit": "USD",
+      "label": null,
+      "is_default": true,
+      "status": "open",
+      "revision": 1,
+      "created_at": "2027-03-01T09:00:00Z",
+      "balance": {
+        "amount": "5000000000000000000000",
+        "as_of": "2027-03-08T08:00:00Z",
+        "recorded_at": "2027-03-08T08:05:00Z"
+      },
+      "reserve": {
+        "amount": "500000000000000000000",
+        "recorded_at": "2027-03-01T09:00:00Z"
+      }
+    }
+  ],
+  "commitments": [
+    {
+      "id": "obl_00000000000000000000000000000001",
+      "account_id": "acc_00000000000000000000000000000001",
+      "category": "promise",
+      "status": "open",
+      "outstanding": "300000000000000000000",
+      "due_at": "2027-03-31T23:59:59Z",
+      "label": "Rent",
+      "revision": 1,
+      "created_at": "2027-03-01T09:00:00Z"
+    },
+    {
+      "id": "obl_bbbbbbbbbbbbbbbbbbbbbbbb20270100",
+      "account_id": "acc_00000000000000000000000000000001",
+      "category": "promise",
+      "status": "settled",
+      "outstanding": "0",
+      "due_at": "2027-01-01T23:59:59Z",
+      "label": "Rent",
+      "revision": 2,
+      "created_at": "2027-01-01T09:00:00Z",
+      "budget_id": "bud_00000000000000000000000000000001",
+      "budget_period": "2027-01"
+    },
+    {
+      "id": "obl_bbbbbbbbbbbbbbbbbbbbbbbb20270200",
+      "account_id": "acc_00000000000000000000000000000001",
+      "category": "promise",
+      "status": "open",
+      "outstanding": "600000000000000000000",
+      "due_at": "2027-02-01T23:59:59Z",
+      "label": "Rent",
+      "revision": 2,
+      "created_at": "2027-01-01T09:00:00Z",
+      "budget_id": "bud_00000000000000000000000000000001",
+      "budget_period": "2027-02"
+    },
+    {
+      "id": "obl_bbbbbbbbbbbbbbbbbbbbbbbb20270400",
+      "account_id": "acc_00000000000000000000000000000001",
+      "category": "promise",
+      "status": "open",
+      "outstanding": "900000000000000000000",
+      "due_at": "2027-04-03T23:59:59Z",
+      "label": "Rent",
+      "revision": 2,
+      "created_at": "2027-01-01T09:00:00Z",
+      "budget_id": "bud_00000000000000000000000000000001",
+      "budget_period": "2027-04"
+    },
+    {
+      "id": "obl_dddddddddddddddddddddddd20270100",
+      "account_id": "acc_00000000000000000000000000000001",
+      "category": "debt",
+      "status": "cancelled",
+      "outstanding": "50000000000000000000",
+      "due_at": "2027-01-05T23:59:59Z",
+      "label": "Loan",
+      "revision": 2,
+      "created_at": "2027-01-01T09:00:00Z"
+    }
+  ],
+  "payments": [
+    {
+      "id": "pay_00000000000000000000000000000001",
+      "account_id": "acc_00000000000000000000000000000001",
+      "amount": "1000000000000000000000",
+      "paid_at": null,
+      "commitment_id": "obl_bbbbbbbbbbbbbbbbbbbbbbbb20270100",
+      "covered": "1000000000000000000000",
+      "in_balance": "yes",
+      "conflict": null,
+      "status": "recorded",
+      "revision": 1,
+      "created_at": "2027-01-01T09:00:00Z",
+      "budget_id": "bud_00000000000000000000000000000001",
+      "budget_period": "2027-01"
+    },
+    {
+      "id": "pay_00000000000000000000000000000002",
+      "account_id": "acc_00000000000000000000000000000001",
+      "amount": "400000000000000000000",
+      "paid_at": null,
+      "commitment_id": "obl_bbbbbbbbbbbbbbbbbbbbbbbb20270200",
+      "covered": "400000000000000000000",
+      "in_balance": "yes",
+      "conflict": null,
+      "status": "recorded",
+      "revision": 1,
+      "created_at": "2027-01-01T09:00:00Z",
+      "budget_id": "bud_00000000000000000000000000000001",
+      "budget_period": "2027-02"
+    }
+  ],
+  "budgets": [
+    {
+      "id": "bud_00000000000000000000000000000001",
+      "unit": "USD",
+      "account_id": null,
+      "label": "Home",
+      "limit_amount": "1500000000000000000000",
+      "period": "month",
+      "status": "open",
+      "revision": 1,
+      "created_at": "2027-01-01T09:00:00Z"
+    }
+  ],
+  "repeats": [
+    {
+      "id": "rep_bbbbbbbbbbbbbbbbbbbbbbbb20270100",
+      "account_id": "acc_00000000000000000000000000000001",
+      "category": "promise",
+      "amount": "1000000000000000000000",
+      "label": "Rent",
+      "every_months": 1,
+      "day": 1,
+      "first": "2027-01",
+      "last": "2027-02",
+      "days_before": 7,
+      "budget_id": "bud_00000000000000000000000000000001",
+      "revision": 2,
+      "created_at": "2027-01-01T09:00:00Z"
+    },
+    {
+      "id": "rep_bbbbbbbbbbbbbbbbbbbbbbbb20270300",
+      "account_id": "acc_00000000000000000000000000000001",
+      "category": "promise",
+      "amount": "1050000000000000000000",
+      "label": "Rent",
+      "every_months": 1,
+      "day": 3,
+      "first": "2027-03",
+      "last": null,
+      "days_before": 7,
+      "budget_id": "bud_00000000000000000000000000000001",
+      "revision": 3,
+      "created_at": "2027-01-01T09:00:00Z"
+    },
+    {
+      "id": "rep_dddddddddddddddddddddddd20270100",
+      "account_id": "acc_00000000000000000000000000000001",
+      "category": "debt",
+      "amount": "50000000000000000000",
+      "label": "Loan",
+      "every_months": 1,
+      "day": 5,
+      "first": "2027-01",
+      "last": "2027-02",
+      "days_before": 30,
+      "revision": 2,
+      "created_at": "2027-01-01T09:00:00Z"
+    },
+    {
+      "id": "rep_dddddddddddddddddddddddd20270300",
+      "account_id": "acc_00000000000000000000000000000001",
+      "category": "debt",
+      "amount": "50000000000000000000",
+      "label": "Loan",
+      "every_months": 1,
+      "day": 28,
+      "first": "2027-03",
+      "last": null,
+      "days_before": 30,
+      "counts_from": "2027-02-26",
+      "revision": 3,
+      "created_at": "2027-01-01T09:00:00Z"
+    },
+    {
+      "id": "rep_eeeeeeeeeeeeeeeeeeeeeeee20270300",
+      "account_id": "acc_00000000000000000000000000000001",
+      "category": "promise",
+      "amount": "240000000000000000000",
+      "label": "Insurance",
+      "every_months": 12,
+      "day": 31,
+      "first": "2027-03",
+      "last": null,
+      "days_before": 30,
+      "revision": 1,
+      "created_at": "2027-01-01T09:00:00Z"
+    },
+    {
+      "id": "rep_ffffffffffffffffffffffff20270400",
+      "account_id": "acc_00000000000000000000000000000001",
+      "category": "promise",
+      "amount": "25000000000000000000",
+      "label": "Gym",
+      "every_months": 1,
+      "day": 10,
+      "first": "2027-04",
+      "last": null,
+      "days_before": 7,
+      "revision": 1,
+      "created_at": "2027-01-01T09:00:00Z"
+    },
+    {
+      "id": "rep_aaaaaaaaaaaaaaaaaaaaaaaa20270900",
+      "account_id": "acc_00000000000000000000000000000001",
+      "category": "promise",
+      "amount": "12000000000000000000",
+      "label": "Domain",
+      "every_months": 12,
+      "day": 15,
+      "first": "2027-09",
+      "last": null,
+      "days_before": 30,
+      "revision": 1,
+      "created_at": "2027-01-01T09:00:00Z"
+    }
+  ]
+}

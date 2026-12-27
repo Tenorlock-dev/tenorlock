@@ -1,4 +1,4 @@
-// Shared cases for the records file, versions 1 and 2. Every program that opens or saves such a file runs all of them.
+// Shared cases for the records file, versions 1 to 3. Every program that opens or saves such a file runs all of them.
 //
 // valid:   files that can be read. "figures" are the results by account number, as people write them. available is null when
 //          something is not entered. available_if_included appears when nobody could say whether a payment is in the balance:
@@ -6,6 +6,8 @@
 //          A program that does not support one of the "features" must refuse the file and name exactly the ones it lacks.
 //          times_in_future: places of times ahead of NOW. The program opens the records and asks to check the computer's clock.
 //          balance_needed: accounts whose balance still counts an undone payment. The program asks for the balance again.
+//          With repeats, the entries that count at NOW are in the figures: withRepeats() in repeats.ts adds them.
+// questions: a payment that is asked about in one of the files with repeats, and both outcomes: today, and up to the end of the period.
 // refused: changes to a valid file that every program refuses, with the reason. Each change replaces the first match.
 // All cases are read at the time NOW.
 import { readFileSync } from 'node:fs'
@@ -47,8 +49,27 @@ export const valid = [
   {name: 'wallet-typed-on-testnet', figures: one('150'), features: ['wallet_readings']},
   {name: 'one-currency', figures: one('150'), features: ['payments_without_commitment', 'wallet_readings', 'payment_matches', 'payments_elsewhere', 'left_out']},
   {name: 'one-currency-typed', figures: one('150'), features: ['left_out']},
-  {name: 'one-currency-of-a-trial', figures: one('150'), features: ['left_out', 'trial_network']}
+  {name: 'one-currency-of-a-trial', figures: one('150'), features: ['left_out', 'trial_network']},
+  // Rent of 1000, due on 20 March, counts from 13 March.
+  {name: 'repeat', figures: one('1300'), features: ['repeats']},
+  // Counted: 300; the rent with 600 left of February and 1050 of March; the loan of February and, from 26 February, of 28 March; the insurance.
+  {name: 'repeats', figures: one('2210'), features: ['budgets', 'repeats']},
+  {name: 'repeat-and-wallet', figures: {1: {available: '145'}, 2: {available: '0.4'}}, decimals: 1, features: ['payments_without_commitment', 'several_units', 'wallet_readings', 'payment_matches', 'payments_elsewhere', 'repeats']}
 ].map(c => ({features: [], decimals: 0, times_in_future: [], balance_needed: [], ...c, text: text(c.name)}))
+
+// All amounts as people write them. upcoming: due day, label, amount, the day from which it counts. later: due after the period.
+const RENT = ['2027-03-20', 'Rent', '1000', '2027-03-13'], entry = (letter, month) => `obl_${letter.repeat(24)}${month.replace('-', '')}00`
+const COMING = [['2027-04-03', 'Rent', '900', '2027-03-27'], ['2027-04-10', 'Gym', '25', '2027-04-03']], LATER = [['2027-04-28', 'Loan', '50', '2027-03-29'], ['2027-09-15', 'Domain', '12', '2027-08-16'], ['2028-03-31', 'Insurance', '240', '2028-03-01']]
+export const questions = [
+  {why: 'fits today, and after the rent 500 are missing', name: 'repeat', amount: '800', verdict: 'fits', left_today: '500', outcome: 'shortfall', left_at_end: '-500', short_by: '500', first_short_on: '2027-03-20', upcoming: [RENT], later: []},
+  {why: 'covered to the last unit', name: 'repeat', amount: '300', verdict: 'fits', left_today: '1000', outcome: 'covered', left_at_end: '0', short_by: '0', first_short_on: null, upcoming: [RENT], later: []},
+  {why: 'does not fit today either', name: 'repeat', amount: '1301', verdict: 'does_not_fit', left_today: '-1', outcome: 'shortfall', left_at_end: '-1001', short_by: '1001', first_short_on: '2027-03-10', upcoming: [RENT], later: []},
+  {why: 'the rent itself, before it counts: it is subtracted once', name: 'repeat', amount: '1000', commitment_id: entry('b', '2027-03'), verdict: 'fits', left_today: '300', outcome: 'covered', left_at_end: '300', short_by: '0', first_short_on: null, upcoming: [], later: [['2027-04-20', 'Rent', '1000', '2027-04-13']]},
+  {why: 'nothing is paid', name: 'repeats', amount: '0', verdict: null, left_today: '2210', outcome: 'covered', left_at_end: '1285', short_by: '0', first_short_on: null, upcoming: COMING, later: LATER},
+  {why: 'the changed rent of April is the first that is too much', name: 'repeats', amount: '2000', verdict: 'fits', left_today: '210', outcome: 'shortfall', left_at_end: '-715', short_by: '715', first_short_on: '2027-04-03', upcoming: COMING, later: LATER},
+  {why: 'only the last one, due on the last day of the period', name: 'repeats', amount: '1300', verdict: 'fits', left_today: '910', outcome: 'shortfall', left_at_end: '-15', short_by: '15', first_short_on: '2027-04-10', upcoming: COMING, later: LATER},
+  {why: 'the overdue rent of February: it counts already, so paying it changes nothing', name: 'repeats', amount: '600', commitment_id: entry('b', '2027-02'), verdict: 'fits', left_today: '2210', outcome: 'covered', left_at_end: '1285', short_by: '0', first_short_on: null, upcoming: COMING, later: LATER}
+]
 
 const cut = (name, share) => { const t = text(name); return t.slice(0, Math.floor(t.length * share)) }
 const change = (name, from, to) => {
@@ -67,10 +88,13 @@ export const refused = [
   {why: 'another format', text: change('plain', '"tenorlock-records"', '"tenorlock.obligations/v1"'), code: 'not_records'},
   {why: 'a list', text: '[]', code: 'not_records'},
   {why: 'just null', text: 'null', code: 'not_records'},
-  {why: 'made by a newer version', text: change('plain', '"version": 1', '"version": 3,\n  "goals": []'), code: 'newer_version', field: 'version'},
+  {why: 'made by a newer version', text: change('plain', '"version": 1', '"version": 4,\n  "goals": []'), code: 'newer_version', field: 'version'},
   // version 2: what came from a wallet
   {why: 'a file about a wallet that calls itself version 1', text: change('wallet', '"version": 2', '"version": 1'), code: 'unknown_field', field: 'accounts[0].network'},
   {why: 'version 2 without a wallet', text: change('plain', '"version": 1', '"version": 2'), code: 'contradiction', field: 'version'},
+  {why: 'repeats in version 1', text: change('repeat', '"version": 3', '"version": 1'), code: 'unknown_field', field: 'repeats'},
+  {why: 'repeats in version 2', text: change('repeat', '"version": 3', '"version": 2'), code: 'unknown_field', field: 'repeats'},
+  {why: 'version 3 without a repeat', text: change('plain', '"version": 1', '"version": 3'), code: 'contradiction', field: 'version'},
   {why: 'an unknown network', text: change('wallet', '"network": "robinhood"', '"network": "Robinhood Chain"'), code: 'invalid_value', field: 'accounts[0].network'},
   {why: 'two networks in one file', text: change('wallet', '"network": "robinhood"', '"network": "robinhood-testnet"'), code: 'contradiction', field: 'accounts[1].network'},
   {why: 'a network for a currency that is on none', text: change('wallet', '"USDG"', '"USD"'), code: 'contradiction', field: 'accounts[0].network'},
@@ -193,4 +217,38 @@ export const refusedInside = [
   {why: 'who made the hold', text: both('"newer_balance": false', '"agent": "A", "newer_balance": false'), code: 'unknown_field', field: 'holds[0].agent'},
   {why: 'a payment that names a hold', text: both('"in_balance": "no"', '"hold_id": "hld_00000000000000000000000000000009", "in_balance": "no"'), code: 'unknown_reference', field: 'payments[0].hold_id'},
   {why: 'a payment without a month', text: change('budgets-and-holds', text('budgets-and-holds').slice(text('budgets-and-holds').indexOf('"payments"')), text('budgets-and-holds').slice(text('budgets-and-holds').indexOf('"payments"')).replace('"budget_period": "2027-03"', '"budget_period": "undated"')), code: 'contradiction', field: 'payments[0].budget_period'}
+].map(c => ({names: [], ...c}))
+
+// Faults inside repeats, for programs that use them. Every other program names what it lacks.
+const inside = (from, to, name = 'repeats') => change(name, from, to), only = (from, to) => change('repeat', from, to)
+export const refusedRepeats = [
+  {why: 'an empty list of repeats', text: only(/"repeats": \[[^\]]*\]/.exec(text('repeat'))[0], '"repeats": []'), code: 'contradiction', field: 'version'},
+  {why: 'an ID of the wrong kind', text: only('"rep_', '"obl_'), code: 'invalid_id', field: 'repeats[0].id'},
+  {why: 'another month in the ID', text: only('bbb20270300', 'bbb20270400'), code: 'contradiction', field: 'repeats[0].first'},
+  {why: 'the same rule twice', text: inside('"rep_bbbbbbbbbbbbbbbbbbbbbbbb20270300"', '"rep_bbbbbbbbbbbbbbbbbbbbbbbb20270100"'), code: 'duplicate_id', field: 'repeats[1].id'},
+  {why: 'two rules of one repeat for the same month', text: inside('"last": "2027-02"', '"last": "2027-03"'), code: 'contradiction', field: 'repeats[1].first'},
+  {why: 'two rules of one repeat without an end', text: inside('"last": "2027-02"', '"last": null'), code: 'contradiction', field: 'repeats[1].first'},
+  {why: 'two rules of one repeat with another rhythm', text: inside(/"every_months": 1,\s*"day": 3,/.exec(text('repeats'))[0], '"every_months": 3, "day": 3,'), code: 'contradiction', field: 'repeats[1].every_months'},
+  {why: 'two rules of one repeat in two accounts', text: change('repeat-and-wallet', '"repeats": [', `"repeats": [${JSON.stringify({id: 'rep_' + 'c'.repeat(24) + '20270100', account_id: accountId(2), category: 'promise', amount: '5', label: null, every_months: 1, day: 1, first: '2027-01', last: '2027-02', days_before: 7, revision: 1, created_at: '2027-01-01T09:00:00Z'})},`), code: 'contradiction', field: 'repeats[1].account_id'},
+  {why: 'every two months', text: only('"every_months": 1', '"every_months": 2'), code: 'invalid_value', field: 'repeats[0].every_months'},
+  {why: 'the 32nd', text: only('"day": 20', '"day": 32'), code: 'invalid_value', field: 'repeats[0].day'},
+  {why: 'the day as a text', text: only('"day": 20', '"day": "20"'), code: 'invalid_value', field: 'repeats[0].day'},
+  {why: 'a month that does not exist', text: only('"first": "2027-03"', '"first": "2027-13"'), code: 'invalid_time', field: 'repeats[0].first'},
+  {why: 'a date in place of a month', text: only('"last": null', '"last": "2027-05-20"'), code: 'invalid_time', field: 'repeats[0].last'},
+  {why: 'an end before the start', text: only('"last": null', '"last": "2027-02"'), code: 'contradiction', field: 'repeats[0].last'},
+  {why: 'an end in a month that is none of its months', text: inside(/"day": 15,\s*"first": "2027-09",\s*"last": null/.exec(text('repeats'))[0], '"day": 15, "first": "2027-09", "last": "2028-08"'), code: 'contradiction', field: 'repeats[6].last'},
+  {why: 'counts from the moment before: no number of days', text: only('"days_before": 7', '"days_before": 0'), code: 'invalid_value', field: 'repeats[0].days_before'},
+  {why: 'more days than a month has', text: only('"days_before": 7', '"days_before": 31'), code: 'invalid_value', field: 'repeats[0].days_before'},
+  {why: 'counts later than its rhythm says', text: inside('"counts_from": "2027-02-26"', '"counts_from": "2027-03-01"'), code: 'contradiction', field: 'repeats[3].counts_from'},
+  {why: 'counts earlier than so many days before', text: inside('"counts_from": "2027-02-26"', '"counts_from": "2027-02-25"'), code: 'contradiction', field: 'repeats[3].counts_from'},
+  {why: 'counts from a day that does not exist', text: inside('"counts_from": "2027-02-26"', '"counts_from": "2027-02-30"'), code: 'invalid_time', field: 'repeats[3].counts_from'},
+  {why: 'an amount of nothing', text: only('"amount": "1000000000000000000000"', '"amount": "0"'), code: 'zero_amount', field: 'repeats[0].amount'},
+  {why: 'an amount as a number', text: only('"amount": "1000000000000000000000"', '"amount": 1000'), code: 'invalid_amount', field: 'repeats[0].amount'},
+  {why: 'an unknown account', text: only('"account_id": "' + accountId(1), '"account_id": "' + accountId(2)), code: 'unknown_reference', field: 'repeats[0].account_id'},
+  {why: 'an unknown budget', text: inside(/"days_before": 7,\s*"budget_id": "bud_0*1"/.exec(text('repeats'))[0], '"days_before": 7, "budget_id": "bud_00000000000000000000000000000009"'), code: 'unknown_reference', field: 'repeats[0].budget_id'},
+  {why: 'an entry in another account than its repeat', text: inside('"id": "obl_bbbbbbbbbbbbbbbbbbbbbbbb20270100"', '"id": "obl_cccccccccccccccccccccccc20270300"', 'repeats').replaceAll('obl_bbbbbbbbbbbbbbbbbbbbbbbb20270100', 'obl_cccccccccccccccccccccccc20270300').replace(/"repeats": \[[^]*$/, `"repeats": [${JSON.stringify({id: 'rep_' + 'c'.repeat(24) + '20270300', account_id: accountId(2), category: 'promise', amount: '5', label: null, every_months: 1, day: 1, first: '2027-03', last: null, days_before: 7, revision: 1, created_at: '2027-03-01T09:00:00Z'})}]\n}`), code: 'unknown_reference', field: 'repeats[0].account_id'},
+  {why: 'an entry without a month', text: inside('"id": "obl_dddddddddddddddddddddddd20270100"', '"id": "obl_dddddddddddddddddddddddd20271300"'), code: 'contradiction', field: 'commitments[4].id'},
+  {why: 'a last payment, which the file does not know', text: only('"last": null', '"times": 3, "last": null'), code: 'unknown_field', field: 'repeats[0].times'},
+  {why: 'an amount that nobody knows', text: only('"amount": "1000000000000000000000"', '"amount": null'), code: 'invalid_amount', field: 'repeats[0].amount'},
+  {why: 'a label that looks empty', text: only('"Rent"', '"\u3164"'), code: 'invalid_label', field: 'repeats[0].label'}
 ].map(c => ({names: [], ...c}))
